@@ -1,0 +1,9 @@
+#pragma once
+
+// Generated from version.h.in by CMake. Do not edit the generated copy.
+
+#define VC_VERSION_STRING "@VC_VERSION@"
+#define VC_VERSION_NUMERIC_STRING "@VC_VERSION_NUMERIC@"
+#define VC_VERSION_MAJOR @VC_VERSION_NUMERIC_MAJOR@
+#define VC_VERSION_MINOR @VC_VERSION_NUMERIC_MINOR@
+#define VC_VERSION_PATCH @VC_VERSION_NUMERIC_PATCH@
