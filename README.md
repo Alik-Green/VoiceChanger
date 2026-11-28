@@ -1,1 +1,220 @@
 # VoiceChanger
+
+A low-latency desktop voice changer and soundboard for Windows, written in C++20 with
+[JUCE](https://juce.com) 8 and CMake.
+
+> **Status: Stage 1, Phase 1 (foundation).** The app opens your audio devices and passes the
+> microphone straight to the output with **zero added latency**. It has level meters, a latency
+> breakdown and a dropout counter. The effect library, EQ and soundboard arrive in later phases
+> (see [Roadmap](#roadmap)).
+
+**Latency comes first.** In Tier A (Bypass, or EQ only) the app adds **zero** algorithmic latency:
+total latency is just the audio device's own buffering. Voice effects (Tier B) add measured,
+reported latency that you can choose.
+
+---
+
+## Download and run
+
+1. Open the [Releases](https://github.com/Alik-Green/VoiceChanger/releases) page.
+2. Download `VoiceChanger.exe`, or `VoiceChanger-<version>-win64.zip`, which also contains this
+   README and the third-party licences. Check the file against `SHA256SUMS.txt`:
+   `Get-FileHash VoiceChanger.exe -Algorithm SHA256`
+3. Run `VoiceChanger.exe`. You don't need to install anything: it is a single exe with the
+   C++ runtime linked in statically.
+
+**Windows SmartScreen warning:** the exe is **not code-signed**, so on first run Windows may show
+"Windows protected your PC". Click **More info → Run anyway**. You only have to do this once per
+version.
+
+### Using it as a microphone in Discord, OBS, etc.
+
+This app does **not** install a virtual audio driver. To route its output into other apps:
+
+1. Install [VB-Cable](https://vb-audio.com/Cable/) (free) and reboot if asked.
+2. In VoiceChanger → **Devices**: set **Input** to your real microphone and **Output** to
+   **CABLE Input (VB-Audio Virtual Cable)**.
+3. In Discord/OBS, choose **CABLE Output (VB-Audio Virtual Cable)** as the microphone.
+
+On first launch the app picks VB-Cable as the output automatically if it finds it. If it can't
+find a virtual cable, it **starts with the mic muted** to avoid speaker feedback.
+
+> ⚠️ **Not yet tested with VB-Cable:** we don't yet know which WASAPI device modes (Exclusive / Low
+> Latency / Shared) work with VB-Cable. This needs testing on a real machine.
+
+### Command line
+
+| Flag | Purpose |
+|---|---|
+| `--version` | Print the version and exit |
+| `--selftest` | Offline self-test: no window, no audio device. Exits 0 on pass, 1 on fail. Prints a report |
+| `--list-device-modes` | List the audio device modes compiled into this build (opens no device) |
+
+`VoiceChanger.exe` is a GUI app. When piping its output in PowerShell, use
+`.\VoiceChanger.exe --selftest | Out-String` so the shell waits for it.
+
+---
+
+## Latency
+
+### What the app shows
+
+The bottom bar breaks latency down into parts:
+
+| Part | Source |
+|---|---|
+| Input | **Reported by the driver** (`AudioIODevice::getInputLatencyInSamples`). For WASAPI, JUCE reports the stream latency plus one buffer |
+| App | Algorithmic latency of the app's processing graph (critical path). **0 in Tier A** |
+| Output | **Reported by the driver** (`getOutputLatencyInSamples`) |
+| Total | Sum of the above, in ms and samples |
+
+Driver-reported values **can be inexact**. Latency that the app **cannot see** includes:
+
+- the virtual cable (VB-Cable) buffering;
+- the receiving app (Discord, OBS) and its own buffering and network jitter buffer;
+- extra buffering or drift correction inside the driver when **input and output are different
+  devices**. Separate devices run on separate clocks, so they drift apart over time.
+
+The tier indicator reads **"Zero app latency"** in Tier A, and **"+X ms from effect"** when a voice
+effect is active.
+
+### Device mode ("Device mode" selector)
+
+JUCE 8 exposes three WASAPI modes as separate device types, and all three are compiled into the
+release build (CI checks this with `--list-device-modes`):
+
+| Mode | Notes |
+|---|---|
+| Windows Audio (Exclusive Mode) | Bypasses the Windows mixer. Usually the lowest latency, but **locks the device** so other apps can't use it |
+| Windows Audio (Low Latency Mode) | Shared mode with `IAudioClient3` small engine periods (Windows 10+, driver-dependent) |
+| Windows Audio | Plain shared mode. Uses the Windows engine period (~10 ms) and ignores the buffer size |
+
+On first launch the app tries **Exclusive → Low Latency → Shared** and keeps the first one that
+opens. Your choice is saved after that.
+
+### Buffer size
+
+Buffer sizes go down to 32 samples, if the device offers them. With **Auto** on (the default), the
+app opens the smallest available buffer. If dropouts appear, it steps up one size at a time, and
+keeps the first size that runs for a few seconds without dropouts. The dropout counter combines:
+
+- discontinuities that the WASAPI driver flags on the input stream;
+- callbacks that overran their time budget (JUCE's load measurer).
+
+Some output underruns may not be reported by the driver. The bottom bar warns you while the buffer
+is underrunning.
+
+### Threading and priority
+
+- The mic → output path runs **directly in the device callback**. There is no FIFO, no block
+  accumulation, no resampling and no thread hop. The live path runs at the device sample rate
+  (48 kHz by default).
+- JUCE's WASAPI backend runs the audio thread at high priority and registers it with **MMCSS
+  "Pro Audio"** (`AvSetMmThreadCharacteristicsW`). We verified this in the JUCE source rather than
+  assuming it.
+- At startup the app opts out of **Windows power throttling (EcoQoS)**, so audio keeps full
+  priority when the window is minimised or in the background.
+- The audio thread never allocates, locks, does file I/O or logs. CI enforces this with an
+  allocation guard.
+
+### What CI can and cannot prove
+
+CI runners have **no audio hardware**. CI measures and tests algorithmic latency, bit-exactness,
+processing correctness, real-time allocation safety and CPU cost.
+**Real device latency, WASAPI behaviour and glitch-free playback are UNTESTED until the exe is run on
+a real Windows machine.**
+
+---
+
+## Building from source
+
+Requirements: CMake ≥ 3.25 and Ninja. On Windows you also need Visual Studio 2022 (or newer) with
+the C++ workload, and you must build from an **x64 Native Tools / Developer** prompt. On Linux
+(core library and tests only) you need GCC ≥ 11 or Clang ≥ 14, plus pkg-config.
+
+All dependencies are downloaded by CMake `FetchContent`. Each one is pinned to an exact commit and
+verified by SHA-256.
+
+```bash
+# Windows: full app + tests (static CRT /MT, /O2)
+cmake --preset windows-release
+cmake --build --preset windows-release
+ctest --preset windows-release
+build\windows-release\VoiceChanger_artefacts\Release\VoiceChanger.exe --selftest
+
+# Linux: vc_core + tests only (no GUI, no X11/ALSA needed)
+cmake --preset linux-release        # or linux-debug, linux-asan, linux-tsan
+cmake --build --preset linux-release
+ctest --preset linux-release
+```
+
+### Layout
+
+```
+src/core    vc_core: Tier A passthrough, meters, latency maths, settings JSON, self-test
+src/app     main, audio device engine, platform tuning (EcoQoS), console output
+src/ui      dark look-and-feel, tabs, Devices panel, bottom bar
+tests/      CTest suite (Linux + Windows), allocation guard
+scripts/    CI helpers (exe verification, licence file generator)
+```
+
+`vc_core` has **no GUI or audio-device dependencies**. The Linux CI job builds it with
+`VC_BUILD_APP=OFF`, so the build fails if GUI or device code ever leaks into it.
+
+### CI and releases
+
+- `.github/workflows/ci.yml` runs on every PR and on pushes to `main`:
+  - Linux core tests in Release, ASan+UBSan and TSan builds;
+  - a Windows MSVC Release build that runs CTest, the headless self-test, `--version` and
+    `--list-device-modes`, plus a static-CRT check, then uploads the exe as a workflow artifact.
+- `.github/workflows/release.yml` runs when a `v*` tag is pushed. It builds, tests and self-tests
+  the exe, and only then publishes a GitHub Release with `VoiceChanger.exe`,
+  `VoiceChanger-<version>-win64.zip` and `SHA256SUMS.txt`. Tags that contain a hyphen
+  (e.g. `v0.1.0-alpha.1`) are published as pre-releases.
+
+---
+
+## ASIO (off by default)
+
+The CMake option `VC_ENABLE_ASIO` is **OFF**, and released builds contain no ASIO code.
+
+- JUCE 8.0.17 **bundles** the Steinberg ASIO headers. We don't download or commit any SDK. The
+  headers are dual-licensed: either the **proprietary Steinberg ASIO licence**, which requires a
+  signed agreement with Steinberg before you publish software, or **GPLv3**. Distributing an
+  ASIO-enabled exe means complying with one of these. We will only enable it if the project owner
+  explicitly decides to.
+- Practical limitation: an ASIO driver handles **both input and output on one device**. That makes
+  it awkward to send audio to a virtual cable such as VB-Cable, which is a separate device. WASAPI
+  is the recommended path for this app.
+
+## MP3 support
+
+The soundboard (Phase 5) decodes MP3 with **JUCE's own MP3 decoder** (`JUCE_USE_MP3AUDIOFORMAT=1`),
+which is covered by the JUCE licence. JUCE ships it with a disclaimer that it is not guaranteed to
+be free of third-party IP claims, and that enabling it is at your own risk. The key MP3 patents are
+widely reported to have expired by 2017. This is not legal advice: if you distribute the app
+commercially, check for yourself.
+
+## Licensing
+
+- **JUCE is dual-licensed: AGPLv3 or commercial.** This project uses JUCE under the **AGPLv3**.
+  A public repository that distributes a JUCE-based exe must comply with the AGPLv3, including
+  making the complete corresponding source available to everyone who receives the exe, **unless you
+  hold a commercial JUCE licence**.
+- Third-party licences for everything compiled into the exe are in
+  [`THIRD_PARTY_LICENSES.txt`](THIRD_PARTY_LICENSES.txt). Regenerate it with
+  `scripts/gen_third_party_licenses.py`.
+- Signalsmith Stretch (pitch engine, Phase 4) and Signalsmith Linear are MIT-licensed.
+
+---
+
+## Roadmap
+
+| Phase | Content |
+|---|---|
+| 1 (in progress) | Repo, CI, release pipeline, device layer, Tier A passthrough, meters, latency readout, `--selftest` |
+| 2 | Graph core: `IAudioNode`, `NodeGraph`, compiled plan, registry, JSON, branching test |
+| 3 | Input/Output parametric EQ (minimum-phase biquads, zero latency) |
+| 4 | Pitch Shift (Signalsmith Stretch) with latency/quality modes, effect library |
+| 5 | Soundboard: MP3/WAV/FLAC/OGG/AIFF, pads, voice pool, limiter, faders |
+| 6 | Latency audit, polish, `v0.1.0` |
