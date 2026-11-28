@@ -1,0 +1,77 @@
+<#
+.SYNOPSIS
+  Verifies a built VoiceChanger.exe on a Windows runner (no audio hardware needed).
+
+  1. --version prints "VoiceChanger <ExpectedVersion>" (if given)
+  2. --selftest exits 0 (offline: no window, no audio device)
+  3. --list-device-modes includes all three JUCE WASAPI modes
+  4. dumpbin /dependents shows no MSVC runtime DLLs (static CRT, /MT)
+
+  Must run inside a VS developer environment (for dumpbin).
+#>
+param(
+    [Parameter(Mandatory = $true)] [string] $Exe,
+    [string] $ExpectedVersion = ""
+)
+
+$ErrorActionPreference = "Stop"
+$Exe = (Resolve-Path $Exe).Path
+
+function Invoke-Headless([string] $Arguments, [int] $TimeoutSeconds = 300) {
+    # VoiceChanger.exe is a GUI-subsystem app; System.Diagnostics.Process gives
+    # us a reliable exit code and captured stdout.
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $Exe
+    $psi.Arguments = $Arguments
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+    $stderrTask = $proc.StandardError.ReadToEndAsync()
+
+    if (-not $proc.WaitForExit($TimeoutSeconds * 1000)) {
+        $proc.Kill()
+        throw "VoiceChanger.exe $Arguments timed out after $TimeoutSeconds s"
+    }
+    $proc.WaitForExit()
+
+    return [pscustomobject]@{
+        ExitCode = $proc.ExitCode
+        Output   = $stdoutTask.Result + $stderrTask.Result
+    }
+}
+
+Write-Host "== $Exe --version"
+$v = Invoke-Headless "--version" 60
+Write-Host $v.Output
+if ($v.ExitCode -ne 0) { throw "--version exited with $($v.ExitCode)" }
+if ($ExpectedVersion -and ($v.Output.Trim() -ne "VoiceChanger $ExpectedVersion")) {
+    throw "--version printed '$($v.Output.Trim())', expected 'VoiceChanger $ExpectedVersion'"
+}
+
+Write-Host "== $Exe --selftest"
+$s = Invoke-Headless "--selftest" 600
+Write-Host $s.Output
+if ($s.ExitCode -ne 0) { throw "--selftest FAILED with exit code $($s.ExitCode)" }
+if ($s.Output -notmatch "-> PASS") { throw "--selftest exited 0 but report does not say PASS" }
+
+Write-Host "== $Exe --list-device-modes"
+$m = Invoke-Headless "--list-device-modes" 120
+Write-Host $m.Output
+if ($m.ExitCode -ne 0) { throw "--list-device-modes exited with $($m.ExitCode)" }
+foreach ($mode in @("Windows Audio (Exclusive Mode)", "Windows Audio (Low Latency Mode)", "Windows Audio  (")) {
+    if (-not $m.Output.Contains($mode)) { throw "Device mode missing from build: '$mode'" }
+}
+
+Write-Host "== dumpbin /dependents"
+$deps = (& dumpbin /nologo /dependents $Exe) -join "`n"
+Write-Host $deps
+if ($deps -match "(?i)(vcruntime|msvcp|ucrtbase|api-ms-win-crt|concrt)") {
+    throw "Exe depends on the dynamic MSVC runtime; expected static CRT (/MT)"
+}
+
+$size = (Get-Item $Exe).Length
+Write-Host ("OK: {0} ({1:N1} MB), static CRT, self-test passed, all WASAPI modes present" -f $Exe, ($size / 1MB))

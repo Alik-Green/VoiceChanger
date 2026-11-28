@@ -1,0 +1,124 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Read-only by default. No job in this workflow needs write access.
+permissions:
+  contents: read
+
+# Cancel superseded runs for the same PR / branch.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CMAKE_COLOR_DIAGNOSTICS: "ON"
+  CTEST_PARALLEL_LEVEL: "4"
+
+jobs:
+  core-tests-linux:
+    name: core-tests-linux (${{ matrix.preset }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [linux-release, linux-asan, linux-tsan]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends ninja-build pkg-config
+
+      # Ubuntu 24.04 runners use 32 bits of mmap ASLR entropy, which breaks
+      # ASan/TSan shadow memory ("unexpected memory mapping"). 28 is safe.
+      - name: Reduce ASLR entropy for sanitizers
+        if: matrix.preset != 'linux-release'
+        run: sudo sysctl -w vm.mmap_rnd_bits=28
+
+      - name: Compiler cache (ccache)
+        uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
+        with:
+          key: ${{ matrix.preset }}
+          max-size: 300M
+
+      - name: Cache FetchContent downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/_deps/${{ matrix.preset }}
+          key: deps-${{ runner.os }}-${{ matrix.preset }}-${{ hashFiles('CMakeLists.txt') }}
+
+      - name: Configure
+        run: cmake --preset ${{ matrix.preset }} -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Build (vc_core + tests only)
+        run: cmake --build --preset ${{ matrix.preset }}
+
+      - name: Test
+        run: ctest --preset ${{ matrix.preset }}
+
+  windows-build:
+    name: windows-build (MSVC Release)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: MSVC developer environment (x64)
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: x64
+
+      - name: Ensure Ninja
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { python -m pip install --quiet ninja }
+          ninja --version
+          cmake --version
+
+      - name: Compiler cache (sccache)
+        uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
+        with:
+          variant: sccache
+          key: windows-release
+          max-size: 1G
+
+      - name: Cache FetchContent downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/_deps/windows-release
+          key: deps-${{ runner.os }}-windows-release-${{ hashFiles('CMakeLists.txt') }}
+
+      - name: Configure
+        shell: pwsh
+        run: >
+          cmake --preset windows-release
+          -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+          "-DVC_VERSION=0.0.1-ci.${{ github.run_number }}"
+
+      - name: Build (app + tests)
+        run: cmake --build --preset windows-release
+
+      - name: Test
+        run: ctest --preset windows-release
+
+      - name: Headless checks (self-test, version, device modes, static CRT)
+        shell: pwsh
+        run: >
+          ./scripts/verify-windows-exe.ps1
+          -Exe build/windows-release/VoiceChanger_artefacts/Release/VoiceChanger.exe
+          -ExpectedVersion "0.0.1-ci.${{ github.run_number }}"
+
+      - name: Upload exe
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: VoiceChanger-ci-${{ github.run_number }}-win64
+          path: build/windows-release/VoiceChanger_artefacts/Release/VoiceChanger.exe
+          if-no-files-found: error
+          retention-days: 14

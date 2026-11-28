@@ -1,0 +1,417 @@
+#include "AudioEngine.h"
+
+#include "core/DeviceModePolicy.h"
+
+namespace vc {
+
+namespace {
+
+double nowSeconds() { return juce::Time::getMillisecondCounterHiRes() * 0.001; }
+
+constexpr double tunerGraceSeconds = 0.75;   // ignore start-up glitches after (re)opening
+constexpr double xrunWarningSeconds = 3.0;   // "recent dropouts" window for the UI warning
+
+} // namespace
+
+AudioEngine::AudioEngine() = default;
+
+AudioEngine::~AudioEngine()
+{
+    deviceManager.removeChangeListener (this);
+    deviceManager.removeAudioCallback (this);
+    deviceManager.closeAudioDevice();
+}
+
+//==============================================================================
+// Audio thread
+
+void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputChannelData, int numInputChannels,
+                                                    float* const* outputChannelData, int numOutputChannels,
+                                                    int numSamples,
+                                                    const juce::AudioIODeviceCallbackContext&)
+{
+    // REAL-TIME CRITICAL: no allocation, locks, I/O or logging below.
+    // The live path is processed directly in the device callback: Tier A
+    // passthrough, zero algorithmic latency.
+    juce::ScopedNoDenormals noDenormals;
+
+    inputMeter.pushBlock (inputChannelData, numInputChannels, numSamples);
+    passthrough.process (inputChannelData, numInputChannels, outputChannelData, numOutputChannels, numSamples);
+    outputMeter.pushBlock (outputChannelData, numOutputChannels, numSamples);
+}
+
+void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
+{
+    // Called before callbacks start (device stopped), so preparing here is safe.
+    passthrough.prepare (device->getCurrentSampleRate(), device->getCurrentBufferSizeSamples());
+}
+
+void AudioEngine::audioDeviceStopped() {}
+
+//==============================================================================
+// Message thread
+
+juce::AudioIODeviceType* AudioEngine::findType (const juce::String& name)
+{
+    for (auto* t : deviceManager.getAvailableDeviceTypes())
+        if (t->getTypeName() == name)
+            return t;
+    return nullptr;
+}
+
+juce::AudioDeviceManager::AudioDeviceSetup AudioEngine::makeSetupFor (juce::AudioIODeviceType& type) const
+{
+    juce::AudioDeviceManager::AudioDeviceSetup s;
+
+    const auto ins  = type.getDeviceNames (true);
+    const auto outs = type.getDeviceNames (false);
+
+    auto pickDefault = [&type] (const juce::StringArray& names, bool forInput) -> juce::String
+    {
+        if (names.isEmpty())
+            return {};
+        const int idx = type.getDefaultDeviceIndex (forInput);
+        return names[juce::jlimit (0, names.size() - 1, idx)];
+    };
+
+    s.inputDeviceName = ins.contains (settings.inputDevice) ? settings.inputDevice : pickDefault (ins, true);
+
+    if (outs.contains (settings.outputDevice))
+    {
+        s.outputDeviceName = settings.outputDevice;
+    }
+    else
+    {
+        s.outputDeviceName = pickDefault (outs, false);
+
+        // First launch: prefer a virtual cable (e.g. VB-Cable) as the output,
+        // since that's how the app is used as a mic for Discord/OBS.
+        if (settings.outputDevice.isEmpty())
+            for (const auto& name : outs)
+                if (DeviceModePolicy::looksLikeVirtualCable (name.toStdString()))
+                {
+                    s.outputDeviceName = name;
+                    break;
+                }
+    }
+
+    s.sampleRate = settings.sampleRate > 0.0 ? settings.sampleRate : 48000.0;
+    s.bufferSize = settings.bufferSize;  // 0 = device default; auto-tuning picks the smallest later
+    s.useDefaultInputChannels = true;
+    s.useDefaultOutputChannels = true;
+    return s;
+}
+
+juce::String AudioEngine::openType (const juce::String& typeName)
+{
+    auto* type = findType (typeName);
+    if (type == nullptr)
+        return "Device mode not available: " + typeName;
+
+    const auto setup = makeSetupFor (*type);
+    if (setup.inputDeviceName.isEmpty() && setup.outputDeviceName.isEmpty())
+        return "No devices found for " + typeName;
+
+    juce::String error;
+
+    if (! started && deviceManager.getCurrentAudioDevice() == nullptr
+        && deviceManager.getCurrentAudioDeviceType().isEmpty())
+    {
+        // First open: initialise straight into the requested type, so no
+        // other (default) device is opened and closed first.
+        juce::XmlElement xml ("DEVICESETUP");
+        xml.setAttribute ("deviceType", typeName);
+        xml.setAttribute ("audioInputDeviceName", setup.inputDeviceName);
+        xml.setAttribute ("audioOutputDeviceName", setup.outputDeviceName);
+        xml.setAttribute ("audioDeviceRate", setup.sampleRate);
+        xml.setAttribute ("audioDeviceBufferSize", setup.bufferSize);
+        error = deviceManager.initialise (2, 2, &xml, false);
+    }
+    else
+    {
+        if (deviceManager.getCurrentAudioDeviceType() != typeName)
+            deviceManager.setCurrentAudioDeviceType (typeName, true);
+
+        error = deviceManager.setAudioDeviceSetup (setup, true);
+    }
+
+    if (error.isEmpty() && deviceManager.getCurrentAudioDevice() == nullptr)
+        error = "Device did not open";
+
+    return error;
+}
+
+void AudioEngine::start()
+{
+    settings = store.loadDeviceSettings();
+    const bool firstLaunch = ! store.getFile().existsAsFile();
+
+    passthrough.setMuted (settings.muted);
+    deviceManager.addAudioCallback (this);
+    deviceManager.addChangeListener (this);
+
+    std::vector<std::string> available;
+    for (auto* t : deviceManager.getAvailableDeviceTypes())
+        available.push_back (t->getTypeName().toStdString());
+
+    auto candidates = DeviceModePolicy::candidates (available);
+    if (settings.deviceType.isNotEmpty())
+        candidates.insert (candidates.begin(), settings.deviceType.toStdString());
+
+    juce::StringArray failures;
+    for (const auto& c : candidates)
+    {
+        const auto error = openType (c);
+        if (error.isEmpty())
+            break;
+        failures.add (juce::String (c) + ": " + error);
+    }
+
+    if (deviceManager.getCurrentAudioDevice() == nullptr)
+        lastMessage = "No audio device could be opened. " + failures.joinIntoString ("; ");
+    else if (! failures.isEmpty())
+        lastMessage = "Fell back to " + deviceManager.getCurrentAudioDeviceType()
+                      + " (" + failures.joinIntoString ("; ") + ")";
+
+    if (firstLaunch)
+    {
+        const auto out = deviceManager.getAudioDeviceSetup().outputDeviceName;
+        if (! DeviceModePolicy::looksLikeVirtualCable (out.toStdString()))
+        {
+            // Mic -> speakers on first launch would howl. Start muted.
+            passthrough.setMuted (true);
+            settings.muted = true;
+            autoMutedForFeedback = true;
+        }
+    }
+
+    started = true;
+
+    if (deviceManager.getCurrentAudioDevice() != nullptr && settings.autoBufferSize)
+    {
+        if (settings.bufferSize == 0)
+            applySmallestBufferAndStartTuner();
+        else
+            restartTuner();
+    }
+
+    captureAndSaveSettings();
+}
+
+void AudioEngine::applySmallestBufferAndStartTuner()
+{
+    if (auto* device = deviceManager.getCurrentAudioDevice())
+    {
+        const auto available = device->getAvailableBufferSizes();
+        const int smallest = BufferSizeTuner::smallestUsable ({ available.begin(), available.end() });
+
+        if (smallest > 0 && smallest != device->getCurrentBufferSizeSamples())
+        {
+            auto setup = deviceManager.getAudioDeviceSetup();
+            const int previous = setup.bufferSize;
+            setup.bufferSize = smallest;
+
+            if (deviceManager.setAudioDeviceSetup (setup, true).isNotEmpty())
+            {
+                setup.bufferSize = previous;
+                deviceManager.setAudioDeviceSetup (setup, true);
+            }
+        }
+    }
+    restartTuner();
+}
+
+void AudioEngine::restartTuner()
+{
+    tuner.stop();
+    tunerPending = settings.autoBufferSize && deviceManager.getCurrentAudioDevice() != nullptr;
+    // The xrun baseline is taken after a grace period so start-up glitches of
+    // a freshly (re)opened device don't count (see tick()).
+    tunerStartAt = nowSeconds() + tunerGraceSeconds;
+}
+
+void AudioEngine::tick()
+{
+    const double now = nowSeconds();
+    const int xruns = deviceManager.getXRunCount();
+
+    if (xruns > lastXruns)
+        lastXrunTime = now;
+    lastXruns = xruns;
+
+    if (tunerPending && now >= tunerStartAt)
+    {
+        tunerPending = false;
+        if (auto* device = deviceManager.getCurrentAudioDevice())
+        {
+            const auto available = device->getAvailableBufferSizes();
+            tuner.start ({ available.begin(), available.end() }, device->getCurrentBufferSizeSamples(), now, xruns);
+        }
+        return;
+    }
+
+    if (! tuner.isActive())
+        return;
+
+    switch (tuner.update (now, xruns))
+    {
+        case BufferSizeTuner::Action::StepUp:
+        {
+            auto setup = deviceManager.getAudioDeviceSetup();
+            lastMessage = "Dropouts at " + juce::String (tuner.getCurrentSize()) + " samples, trying "
+                          + juce::String (tuner.getRecommendedSize());
+            setup.bufferSize = tuner.getRecommendedSize();
+            deviceManager.setAudioDeviceSetup (setup, true);
+            restartTuner();
+            break;
+        }
+        case BufferSizeTuner::Action::Settled:
+            settings.bufferSize = tuner.getCurrentSize();
+            lastMessage = "Buffer size settled at " + juce::String (settings.bufferSize)
+                          + " samples (no dropouts detected)";
+            captureAndSaveSettings();
+            break;
+        case BufferSizeTuner::Action::GaveUp:
+            lastMessage = "Dropouts even at the largest buffer size. Try another device mode.";
+            break;
+        case BufferSizeTuner::Action::None:
+            break;
+    }
+}
+
+AudioEngine::Status AudioEngine::getStatus() const
+{
+    Status s;
+    s.deviceType = deviceManager.getCurrentAudioDeviceType();
+    s.message = lastMessage;
+    s.xruns = deviceManager.getXRunCount();
+    s.xrunsRecently = (nowSeconds() - lastXrunTime) < xrunWarningSeconds;
+    s.cpuLoad = deviceManager.getCpuUsage();
+
+    if (auto* device = deviceManager.getCurrentAudioDevice())
+    {
+        const auto setup = deviceManager.getAudioDeviceSetup();
+        s.deviceOpen = true;
+        s.inputDevice = setup.inputDeviceName;
+        s.outputDevice = setup.outputDeviceName;
+        s.sampleRate = device->getCurrentSampleRate();
+        s.bufferSize = device->getCurrentBufferSizeSamples();
+        s.xrunsSupported = device->getXRunCount() >= 0;
+
+        s.latency.sampleRate = s.sampleRate;
+        s.latency.inputSamples = device->getInputLatencyInSamples();
+        s.latency.outputSamples = device->getOutputLatencyInSamples();
+        s.latency.appSamples = PassthroughProcessor::getLatencySamples();
+    }
+
+    return s;
+}
+
+void AudioEngine::setDeviceType (const juce::String& typeName)
+{
+    if (typeName == deviceManager.getCurrentAudioDeviceType())
+        return;
+
+    const auto error = openType (typeName);
+    lastMessage = error.isEmpty() ? juce::String() : "Could not open " + typeName + ": " + error;
+
+    if (settings.autoBufferSize)
+        applySmallestBufferAndStartTuner();
+    captureAndSaveSettings();
+}
+
+void AudioEngine::setInputDevice (const juce::String& name)
+{
+    auto setup = deviceManager.getAudioDeviceSetup();
+    setup.inputDeviceName = name;
+    lastMessage = deviceManager.setAudioDeviceSetup (setup, true);
+    if (settings.autoBufferSize)
+        applySmallestBufferAndStartTuner();
+    captureAndSaveSettings();
+}
+
+void AudioEngine::setOutputDevice (const juce::String& name)
+{
+    auto setup = deviceManager.getAudioDeviceSetup();
+    setup.outputDeviceName = name;
+    lastMessage = deviceManager.setAudioDeviceSetup (setup, true);
+    if (settings.autoBufferSize)
+        applySmallestBufferAndStartTuner();
+    captureAndSaveSettings();
+}
+
+void AudioEngine::setSampleRate (double rate)
+{
+    auto setup = deviceManager.getAudioDeviceSetup();
+    setup.sampleRate = rate;
+    lastMessage = deviceManager.setAudioDeviceSetup (setup, true);
+    restartTuner();
+    captureAndSaveSettings();
+}
+
+void AudioEngine::setBufferSize (int samples)
+{
+    settings.autoBufferSize = false;
+    tuner.stop();
+    auto setup = deviceManager.getAudioDeviceSetup();
+    setup.bufferSize = samples;
+    lastMessage = deviceManager.setAudioDeviceSetup (setup, true);
+    captureAndSaveSettings();
+}
+
+void AudioEngine::setAutoBufferSize (bool shouldAutoTune)
+{
+    settings.autoBufferSize = shouldAutoTune;
+    if (shouldAutoTune)
+    {
+        settings.bufferSize = 0;
+        applySmallestBufferAndStartTuner();
+    }
+    else
+    {
+        tuner.stop();
+    }
+    captureAndSaveSettings();
+}
+
+void AudioEngine::setMuted (bool shouldMute)
+{
+    passthrough.setMuted (shouldMute);
+    settings.muted = shouldMute;
+    autoMutedForFeedback = false;
+    captureAndSaveSettings();
+}
+
+void AudioEngine::changeListenerCallback (juce::ChangeBroadcaster*)
+{
+    captureAndSaveSettings();
+}
+
+void AudioEngine::captureAndSaveSettings()
+{
+    if (! started)
+        return;
+
+    const auto setup = deviceManager.getAudioDeviceSetup();
+    settings.deviceType = deviceManager.getCurrentAudioDeviceType();
+    settings.inputDevice = setup.inputDeviceName;
+    settings.outputDevice = setup.outputDeviceName;
+
+    if (auto* device = deviceManager.getCurrentAudioDevice())
+    {
+        settings.sampleRate = device->getCurrentSampleRate();
+        // In auto mode only a settled size is persisted.
+        if (! settings.autoBufferSize)
+            settings.bufferSize = device->getCurrentBufferSizeSamples();
+    }
+
+    settings.muted = passthrough.isMuted();
+
+    if (settings != savedSettings)
+    {
+        store.saveDeviceSettings (settings);
+        savedSettings = settings;
+    }
+}
+
+} // namespace vc
