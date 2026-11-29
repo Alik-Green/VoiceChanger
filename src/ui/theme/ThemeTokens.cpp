@@ -1,0 +1,214 @@
+#include "ThemeTokens.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+
+namespace vc::theme {
+
+namespace {
+
+constexpr Argb rgb (std::uint32_t v) noexcept { return 0xFF000000u | v; }
+
+int channel (Argb c, int shift) noexcept { return (int) ((c >> shift) & 0xFFu); }
+
+Argb pack (int a, int r, int g, int b) noexcept
+{
+    auto cl = [] (int v) { return (std::uint32_t) std::clamp (v, 0, 255); };
+    return (cl (a) << 24) | (cl (r) << 16) | (cl (g) << 8) | cl (b);
+}
+
+Palette darkPalette()
+{
+    Palette p {};
+    p.window = rgb (0x17181C);
+    p.panel = rgb (0x1F2127);
+    p.raised = rgb (0x272A31);
+    p.hover = rgb (0x30343C);
+    p.divider = rgb (0x343842);
+    p.text = rgb (0xE8EAEF);
+    p.textSecondary = rgb (0x9AA0AC);
+    p.textDisabled = rgb (0x5C616C);
+    p.success = rgb (0x3DD68C);
+    p.warning = rgb (0xF5B73B);
+    p.danger = rgb (0xFF5D5D);
+    p.meterBackground = rgb (0x121317);
+    return p;
+}
+
+Palette lightPalette()
+{
+    Palette p {};
+    p.window = rgb (0xF3F4F7);
+    p.panel = rgb (0xFFFFFF);
+    p.raised = rgb (0xF7F8FA);
+    p.hover = rgb (0xE9EBF0);
+    p.divider = rgb (0xDADDE4);
+    p.text = rgb (0x1B1D22);
+    p.textSecondary = rgb (0x5F6572);
+    p.textDisabled = rgb (0xA4A9B3);
+    p.success = rgb (0x16A766);
+    p.warning = rgb (0xB7791F);
+    p.danger = rgb (0xD93C3C);
+    p.meterBackground = rgb (0xE4E6EB);
+    return p;
+}
+
+Palette highContrastPalette()
+{
+    Palette p {};
+    p.window = rgb (0x000000);
+    p.panel = rgb (0x0A0A0A);
+    p.raised = rgb (0x161616);
+    p.hover = rgb (0x2A2A2A);
+    p.divider = rgb (0xFFFFFF);
+    p.text = rgb (0xFFFFFF);
+    p.textSecondary = rgb (0xE0E0E0);
+    p.textDisabled = rgb (0x9A9A9A);
+    p.success = rgb (0x4CFF9F);
+    p.warning = rgb (0xFFD34D);
+    p.danger = rgb (0xFF6B6B);
+    p.meterBackground = rgb (0x000000);
+    return p;
+}
+
+} // namespace
+
+const std::vector<AccentPreset>& accentPresets()
+{
+    static const std::vector<AccentPreset> presets {
+        { "blue", "Blue", rgb (0x5B8CFF), rgb (0x2F6BEB) },
+        { "violet", "Violet", rgb (0x9B7BFF), rgb (0x7048E8) },
+        { "teal", "Teal", rgb (0x2EC4B6), rgb (0x0F8C80) },
+        { "green", "Green", rgb (0x4CC771), rgb (0x1E8E46) },
+        { "orange", "Orange", rgb (0xFF9548), rgb (0xC75F12) },
+        { "pink", "Pink", rgb (0xFF6FAE), rgb (0xC9387A) },
+    };
+    return presets;
+}
+
+Tokens makeTokens (Mode mode, const std::string& accentId, Argb customAccent)
+{
+    Tokens t;
+    t.mode = mode;
+    t.colours = mode == Mode::light ? lightPalette() : mode == Mode::highContrast ? highContrastPalette() : darkPalette();
+
+    Argb accent = 0;
+    for (const auto& a : accentPresets())
+        if (a.id == accentId)
+            accent = mode == Mode::light ? a.light : a.dark;
+
+    if (accent == 0 && accentId == "custom")
+        accent = customAccent | 0xFF000000u;
+    t.accentId = accent != 0 ? accentId : "blue";
+    if (accent == 0)
+        accent = mode == Mode::light ? accentPresets()[0].light : accentPresets()[0].dark;
+
+    if (mode == Mode::highContrast)
+    {
+        // Keep the hue but guarantee strong contrast against black.
+        while (contrastRatio (accent, t.colours.panel) < 7.0)
+            accent = mix (accent, rgb (0xFFFFFF), 0.15f);
+    }
+    else
+    {
+        // Custom accents that vanish into the background are nudged.
+        const Argb towards = mode == Mode::light ? rgb (0x000000) : rgb (0xFFFFFF);
+        for (int i = 0; i < 10 && contrastRatio (accent, t.colours.panel) < 3.0; ++i)
+            accent = mix (accent, towards, 0.15f);
+    }
+
+    t.colours.accent = accent;
+    t.colours.accentText = readableOn (accent);
+    t.colours.focusRing = mode == Mode::highContrast ? rgb (0xFFFF00) : withAlpha (accent, 0.85f);
+    t.colours.meterLow = t.colours.success;
+    t.colours.meterMid = t.colours.warning;
+    t.colours.meterHigh = t.colours.danger;
+
+    if (mode == Mode::highContrast)
+    {
+        t.metrics.divider = 1.5f;
+    }
+    return t;
+}
+
+const char* modeId (Mode m) noexcept
+{
+    switch (m)
+    {
+        case Mode::light: return "light";
+        case Mode::highContrast: return "high_contrast";
+        case Mode::dark: break;
+    }
+    return "dark";
+}
+
+Mode modeFromId (const std::string& id) noexcept
+{
+    if (id == "light") return Mode::light;
+    if (id == "high_contrast") return Mode::highContrast;
+    return Mode::dark;
+}
+
+double relativeLuminance (Argb c) noexcept
+{
+    auto lin = [] (int v)
+    {
+        const double s = v / 255.0;
+        return s <= 0.04045 ? s / 12.92 : std::pow ((s + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * lin (channel (c, 16)) + 0.7152 * lin (channel (c, 8)) + 0.0722 * lin (channel (c, 0));
+}
+
+double contrastRatio (Argb a, Argb b) noexcept
+{
+    const double la = relativeLuminance (a), lb = relativeLuminance (b);
+    return (std::max (la, lb) + 0.05) / (std::min (la, lb) + 0.05);
+}
+
+Argb mix (Argb a, Argb b, float t) noexcept
+{
+    auto m = [t] (int x, int y) { return (int) std::lround (x + (y - x) * t); };
+    return pack (m (channel (a, 24), channel (b, 24)), m (channel (a, 16), channel (b, 16)),
+                 m (channel (a, 8), channel (b, 8)), m (channel (a, 0), channel (b, 0)));
+}
+
+Argb withAlpha (Argb c, float alpha) noexcept
+{
+    return (c & 0x00FFFFFFu) | ((std::uint32_t) std::clamp ((int) std::lround (alpha * 255.0f), 0, 255) << 24);
+}
+
+Argb readableOn (Argb background) noexcept
+{
+    const Argb white = rgb (0xFFFFFF), black = rgb (0x111216);
+    return contrastRatio (white, background) >= contrastRatio (black, background) ? white : black;
+}
+
+bool parseHex (const std::string& s, Argb& out) noexcept
+{
+    std::string h = s;
+    if (! h.empty() && h[0] == '#')
+        h.erase (0, 1);
+    if (h.size() != 6)
+        return false;
+    std::uint32_t v = 0;
+    for (char ch : h)
+    {
+        v <<= 4;
+        if (ch >= '0' && ch <= '9') v |= (std::uint32_t) (ch - '0');
+        else if (ch >= 'a' && ch <= 'f') v |= (std::uint32_t) (ch - 'a' + 10);
+        else if (ch >= 'A' && ch <= 'F') v |= (std::uint32_t) (ch - 'A' + 10);
+        else return false;
+    }
+    out = 0xFF000000u | v;
+    return true;
+}
+
+std::string toHex (Argb c)
+{
+    char buf[8];
+    std::snprintf (buf, sizeof (buf), "#%06X", (unsigned) (c & 0xFFFFFFu));
+    return buf;
+}
+
+} // namespace vc::theme

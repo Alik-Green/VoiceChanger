@@ -2,6 +2,8 @@
 
 #include <juce_core/juce_core.h>
 
+#include "VersionedJson.h"
+
 namespace vc {
 
 /** Persisted audio device choice. Empty strings / 0 mean "not chosen yet". */
@@ -16,6 +18,27 @@ struct DeviceSettings
     bool muted = false;
 
     bool operator== (const DeviceSettings&) const = default;
+};
+
+/** Persisted UI preferences (settings.json schema v2+). Plain strings/numbers so
+    vc_core stays GUI-free; the UI validates them. */
+struct UiSettings
+{
+    juce::String themeMode = "dark";        // "dark" | "light" | "high_contrast"
+    juce::String accent = "blue";           // preset id or "custom"
+    juce::String customAccent = "#5B8CFF";  // used when accent == "custom"
+    juce::String workspace = "simple";      // "simple" | "voice" | "soundboard" | "graph"
+    juce::StringArray toolbar;              // ordered toolbar item ids; empty = default set
+    double uiScale = 1.0;
+
+    bool operator== (const UiSettings&) const = default;
+};
+
+struct AppSettings
+{
+    DeviceSettings device;
+    UiSettings ui;
+    bool operator== (const AppSettings&) const = default;
 };
 
 /**
@@ -37,14 +60,25 @@ public:
 
     const juce::File& getFile() const noexcept { return file; }
 
-    /** Returns defaults if the file is missing or invalid. Never throws. */
-    DeviceSettings loadDeviceSettings() const;
+    /** Schema history: v1 (Phase 1, key "version") = device only; v2 adds "ui". */
+    static constexpr int schemaVersion = 2;
 
+    /** Returns defaults if the file is missing or invalid. Older files are migrated. Never throws. */
+    AppSettings load() const;
     /** Writes atomically (temp file + replace). Returns false on I/O failure. */
-    bool saveDeviceSettings (const DeviceSettings& settings) const;
+    bool save (const AppSettings& settings) const;
 
-    static juce::var toVar (const DeviceSettings& s);
-    static DeviceSettings fromVar (const juce::var& v);
+    /** Convenience: load-modify-save of one section (keeps the other section). */
+    DeviceSettings loadDeviceSettings() const { return load().device; }
+    bool saveDeviceSettings (const DeviceSettings& settings) const;
+    UiSettings loadUiSettings() const { return load().ui; }
+    bool saveUiSettings (const UiSettings& settings) const;
+
+    static juce::var toVar (const AppSettings& s);
+    static AppSettings fromVar (const juce::var& v);
+
+    /** The migration-aware file (tests). */
+    VersionedJsonFile makeFile() const;
 
 private:
     juce::File file;

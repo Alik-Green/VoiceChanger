@@ -5,9 +5,11 @@ add_executable(vc_tests
   AllocationGuard.cpp
   test_core.cpp
   test_graph.cpp
+  test_persistence.cpp
 )
 target_link_libraries(vc_tests PRIVATE VoiceChanger::vc_core)
 target_include_directories(vc_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_definitions(vc_tests PRIVATE VC_TEST_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 
 # Register each test case separately with CTest. The list is kept here (rather
 # than discovered at build time) so `ctest -N` works right after configure.
@@ -38,6 +40,13 @@ set(VC_TEST_CASES
   mixer_mute_ramps_without_clicks
   graph_oversized_callback_is_chunked
   graph_concurrent_plan_swaps_are_safe
+  settings_v1_file_from_phase1_migrates_to_current
+  settings_v2_round_trip_and_sanitising
+  versioned_json_runs_migration_chain_and_handles_newer_files
+  graph_file_round_trips_and_merges_into_current_chain
+  graph_v1_file_from_phase2_loads
+  live_parameter_edits_survive_save_and_reload
+  theme_tokens_meet_contrast_rules
 )
 
 foreach(test_case IN LISTS VC_TEST_CASES)

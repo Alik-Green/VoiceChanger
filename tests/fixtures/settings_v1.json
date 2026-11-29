@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "device": {
+    "type": "Windows Audio (Low Latency Mode)",
+    "input": "Microphone (Röde NT-USB)",
+    "output": "CABLE Input (VB-Audio Virtual Cable)",
+    "sampleRate": 48000.0,
+    "bufferSize": 128,
+    "autoBufferSize": false,
+    "muted": true
+  }
+}
