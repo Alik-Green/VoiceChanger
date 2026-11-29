@@ -1,0 +1,97 @@
+#pragma once
+
+#include "IAudioNode.h"
+#include "NodeGraph.h"
+
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace vc {
+
+class IDeviceInputNode;
+class IDeviceOutputNode;
+
+/**
+    A NodeGraph compiled into a flat execution plan for the audio thread.
+
+    - Steps run in topological order. Every buffer is allocated at compile time;
+      process() never allocates, locks or does I/O.
+    - Single-input nodes process IN PLACE when their input buffer has no later
+      readers, so a linear chain runs in one buffer with no copies.
+    - The final buffer aliases the device output when possible, so Tier A costs
+      one copy (device in -> device out), the same as a plain passthrough.
+    - A node whose canSkip() is true is skipped entirely: no processing, no
+      latency. (An in-place skipped node costs nothing at all.)
+    - Several connections into one input port are summed into a scratch buffer.
+    - Latency is the CRITICAL (longest) path from inputs to outputs, not a sum.
+
+    A plan holds shared_ptrs to its nodes, so nodes outlive any plan that may
+    still be running. Plans are created and destroyed on the message thread
+    (see GraphEngine).
+*/
+class CompiledPlan
+{
+public:
+    using NodeMap = std::map<std::string, std::shared_ptr<IAudioNode>>;
+
+    /** Nodes must already be prepared for (sampleRate, >= maxBlockSize). */
+    static std::unique_ptr<CompiledPlan> compile (const NodeGraph& graph, const NodeMap& nodes,
+                                                  int maxBlockSize, std::string* error = nullptr);
+
+    /** REAL-TIME CRITICAL. Runs the plan for one device block (numSamples <= maxBlockSize).
+        `in` / `out` are the device channel arrays (may be null / differ in channel count). */
+    void process (const float* const* in, int numIn, float* const* out, int numOut, int numSamples) noexcept;
+
+    /** Critical-path latency with the nodes' CURRENT state (skipped nodes count 0). Any thread. */
+    int computeLatencySamples() const noexcept;
+
+    /** Delay-compensation placeholder. For each node with several incoming
+        paths, the latency mismatch between its fastest and slowest path.
+        TODO(Stage 2): insert compensating delays on the faster paths. */
+    struct CompensationInfo { std::string nodeId; int mismatchSamples = 0; };
+    std::vector<CompensationInfo> computeCompensationReport() const;
+
+    int getMaxBlockSize() const noexcept { return maxBlock; }
+    int getNumBuffers() const noexcept { return numBuffers; }
+    int getNumSteps() const noexcept { return (int) steps.size(); }
+    bool aliasesDeviceOutput() const noexcept { return aliasBuffer >= 0; }
+    /** Ids of nodes in execution order (diagnostics/tests). */
+    const std::vector<std::string>& getExecutionOrder() const noexcept { return order; }
+    /** Whether step i writes its output 0 into its input 0 buffer. */
+    bool isStepInPlace (int i) const noexcept { return steps[(size_t) i].inPlace; }
+
+private:
+    CompiledPlan() = default;
+
+    struct Step
+    {
+        IAudioNode* node = nullptr;
+        std::vector<AudioView> inputs, outputs;
+        std::vector<int> inputBuffer, outputBuffer;
+        std::vector<std::vector<int>> sumSources;   // per input port; non-empty => summed
+        std::vector<int> clearInputs;               // unconnected input ports
+        std::vector<int> sourceSteps;               // for latency (all incoming steps)
+        bool isOutput = false;
+        bool inPlace = false;
+    };
+
+    void bindViews();
+
+    std::vector<std::shared_ptr<IAudioNode>> keepAlive;
+    std::vector<Step> steps;
+    std::vector<std::string> order;
+    std::vector<IDeviceInputNode*> deviceInputs;
+    std::vector<IDeviceOutputNode*> deviceOutputs;
+
+    int maxBlock = 0;
+    int numBuffers = 0;
+    int aliasBuffer = -1;
+    std::vector<float> pool;          // numBuffers * channels * maxBlock
+    std::vector<float*> ownedPtrs;    // [buffer * channels + c] -> pool
+    std::vector<float*> livePtrs;     // what views see (aliased buffer -> device out)
+    std::vector<char> bufferSilent;
+};
+
+} // namespace vc

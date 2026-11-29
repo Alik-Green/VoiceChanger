@@ -1,0 +1,82 @@
+#pragma once
+
+#include "GraphEngine.h"
+#include "NodeGraph.h"
+#include "NodeRegistry.h"
+
+#include <map>
+#include <memory>
+#include <string>
+
+namespace vc {
+
+/**
+    Message-thread owner of the live graph: the NodeGraph data model, the node
+    instances, and the GraphEngine the audio callback runs.
+
+    setGraph() keeps existing node instances whose id and type are unchanged
+    (so their parameters and filter state survive edits), creates and prepares
+    new ones, compiles a plan and hands it to the engine with an atomic swap.
+*/
+class GraphRuntime
+{
+public:
+    explicit GraphRuntime (const NodeRegistry& registry = builtinNodeRegistry(), NodeContext context = {});
+
+    /** Message thread, device stopped (or before start). Re-prepares every node. */
+    void prepare (double sampleRate, int maxBlockSize);
+
+    /** Message thread. Returns an error string, empty on success (old plan keeps running on error). */
+    std::string setGraph (const NodeGraph& graph);
+
+    /** REAL-TIME CRITICAL: forward from the audio callback. */
+    void process (const float* const* in, int numIn, float* const* out, int numOut, int numSamples) noexcept
+    {
+        engine.process (in, numIn, out, numOut, numSamples);
+    }
+
+    /** Message thread: free retired plans. Call from a UI timer. */
+    void collectGarbage() { engine.collectGarbage(); }
+
+    const NodeGraph& getGraph() const noexcept { return graph; }
+    /** The graph with every node's CURRENT parameter values and bypass state (for saving). */
+    NodeGraph snapshotGraph() const;
+    std::shared_ptr<IAudioNode> getNode (const std::string& id) const;
+    template <typename T> std::shared_ptr<T> getNodeAs (const std::string& id) const
+    {
+        return std::dynamic_pointer_cast<T> (getNode (id));
+    }
+
+    /** Critical-path algorithmic latency of the current plan, in samples. */
+    int getLatencySamples() const noexcept;
+    const CompiledPlan* getPlan() const noexcept { return engine.getLatestPlan(); }
+    double getSampleRate() const noexcept { return sampleRate; }
+
+private:
+    const NodeRegistry& registry;
+    NodeContext context;
+    GraphEngine engine;
+    NodeGraph graph;
+    std::map<std::string, std::shared_ptr<IAudioNode>> instances;
+    double sampleRate = 48000.0;
+    int maxBlock = 512;
+    bool prepared = false;
+};
+
+/** Ids used by the hard-wired Stage 1 chain. */
+namespace chain {
+inline constexpr const char* mic = "mic";
+inline constexpr const char* inEq = "in_eq";
+inline constexpr const char* effect = "fx";
+inline constexpr const char* mixer = "mixer";
+inline constexpr const char* soundboard = "sb";
+inline constexpr const char* outEq = "out_eq";
+inline constexpr const char* limiter = "limiter";
+inline constexpr const char* out = "out";
+} // namespace chain
+
+/** Mic -> InEQ -> [effect] -> Mixer(+Soundboard) -> OutEQ -> Limiter -> Out.
+    The effect and soundboard nodes are included only if their types are registered. */
+NodeGraph buildStageOneGraph (const NodeRegistry& registry = builtinNodeRegistry());
+
+} // namespace vc
