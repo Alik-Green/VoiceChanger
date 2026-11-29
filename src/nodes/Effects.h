@@ -1,0 +1,170 @@
+#pragma once
+
+#include "EffectNode.h"
+#include "dsp/DelayLine.h"
+
+#include <array>
+
+namespace vc {
+
+/** Every effect here has ZERO algorithmic latency (no lookahead, no block
+    processing). Delay / chorus report their echo time as creative delay. */
+
+class GainEffect final : public EffectNode
+{
+public:
+    GainEffect();
+    const char* getTypeId() const noexcept override { return "gain"; }
+protected:
+    void prepareEffect (double, int) override {}
+    void clearState() noexcept override { current = -1.0f; }
+    void processEffect (float* const* ch, int nc, int n) noexcept override;
+private:
+    float current = -1.0f;
+};
+
+/** Noise gate: no lookahead (opens within the attack time), hold, range. */
+class GateEffect final : public EffectNode
+{
+public:
+    GateEffect();
+    const char* getTypeId() const noexcept override { return "gate"; }
+    enum Param { threshold, attack, hold, release, range };
+protected:
+    void prepareEffect (double, int) override {}
+    void clearState() noexcept override { env = 0.0f; gain = 0.0f; holdLeft = 0; }
+    void processEffect (float* const* ch, int nc, int n) noexcept override;
+private:
+    float env = 0.0f, gain = 0.0f;
+    int holdLeft = 0;
+};
+
+/** Feed-forward compressor, stereo-linked peak detector, soft knee, no lookahead. */
+class CompressorEffect final : public EffectNode
+{
+public:
+    CompressorEffect();
+    const char* getTypeId() const noexcept override { return "compressor"; }
+    enum Param { threshold, ratio, attack, release, knee, makeup };
+    /** Gain computer (dB in -> dB of gain change), exposed for tests. */
+    static float gainChangeDb (float inDb, float thresholdDb, float ratio, float kneeDb) noexcept;
+protected:
+    void prepareEffect (double, int) override {}
+    void clearState() noexcept override { reductionDb = 0.0f; }
+    void processEffect (float* const* ch, int nc, int n) noexcept override;
+private:
+    float reductionDb = 0.0f;
+};
+
+/** Echo with feedback (soft-clipped in the loop: can't run away), tone, ping-pong. */
+class DelayEffect final : public EffectNode
+{
+public:
+    DelayEffect();
+    const char* getTypeId() const noexcept override { return "delay"; }
+    int getCreativeDelaySamples() const noexcept override;
+    enum Param { time, feedback, tone, pingPong, mix };
+    static constexpr float maxTimeMs = 2000.0f;
+protected:
+    void prepareEffect (double sr, int) override;
+    void clearState() noexcept override;
+    void processEffect (float* const* ch, int nc, int n) noexcept override;
+    bool hasTail() const noexcept override { return true; }
+    float dryLevel() const noexcept override;
+    int tailHoldSamples() const noexcept override { return getCreativeDelaySamples() + (int) (0.01 * sampleRate); }
+private:
+    std::array<dsp::DelayLine, 2> lines;
+    std::array<dsp::OnePoleLP, 2> tones;
+    float smoothedDelay = -1.0f;
+};
+
+/** Freeverb-style reverb (8 combs + 4 allpasses per channel) with pre-delay. */
+class ReverbEffect final : public EffectNode
+{
+public:
+    ReverbEffect();
+    const char* getTypeId() const noexcept override { return "reverb"; }
+    enum Param { size, damping, predelay, width, mix };
+protected:
+    void prepareEffect (double sr, int) override;
+    void clearState() noexcept override;
+    void processEffect (float* const* ch, int nc, int n) noexcept override;
+    bool hasTail() const noexcept override { return true; }
+    float dryLevel() const noexcept override;
+    int tailHoldSamples() const noexcept override { return (int) ((param (predelay) * 0.001 + 0.1) * sampleRate); }
+private:
+    struct Comb { std::vector<float> buf; int pos = 0; float store = 0.0f; };
+    struct Allpass { std::vector<float> buf; int pos = 0; };
+    std::array<std::array<Comb, 8>, 2> combs;
+    std::array<std::array<Allpass, 4>, 2> allpasses;
+    std::array<dsp::DelayLine, 2> pre;
+};
+
+/** Chorus / flanger: LFO-modulated short delay, stereo phase offset. */
+class ChorusEffect final : public EffectNode
+{
+public:
+    ChorusEffect();
+    const char* getTypeId() const noexcept override { return "chorus"; }
+    int getCreativeDelaySamples() const noexcept override;
+    enum Param { mode, rate, depth, feedback, mix };
+protected:
+    void prepareEffect (double sr, int) override;
+    void clearState() noexcept override;
+    void processEffect (float* const* ch, int nc, int n) noexcept override;
+private:
+    std::array<dsp::DelayLine, 2> lines;
+    std::array<float, 2> fb {};
+    double phase = 0.0;
+};
+
+/** Waveshaping distortion (soft / hard / fuzz) with tone and output level.
+    No oversampling (that would add latency): some aliasing at high drive. */
+class DistortionEffect final : public EffectNode
+{
+public:
+    DistortionEffect();
+    const char* getTypeId() const noexcept override { return "distortion"; }
+    enum Param { type, drive, tone, output, mix };
+protected:
+    void prepareEffect (double, int) override {}
+    void clearState() noexcept override;
+    void processEffect (float* const* ch, int nc, int n) noexcept override;
+private:
+    std::array<dsp::OnePoleLP, 2> tones;
+    std::array<dsp::DcBlocker, 2> dc;
+};
+
+/** Bit depth reduction + sample-rate reduction (sample and hold). */
+class BitcrusherEffect final : public EffectNode
+{
+public:
+    BitcrusherEffect();
+    const char* getTypeId() const noexcept override { return "bitcrusher"; }
+    enum Param { bits, downsample, mix };
+protected:
+    void prepareEffect (double, int) override {}
+    void clearState() noexcept override { held = {}; counter = 0; }
+    void processEffect (float* const* ch, int nc, int n) noexcept override;
+private:
+    std::array<float, 2> held {};
+    int counter = 0;
+};
+
+/** Robot: resonant comb at a fixed pitch (monotone, metallic) + ring modulation. */
+class RobotEffect final : public EffectNode
+{
+public:
+    RobotEffect();
+    const char* getTypeId() const noexcept override { return "robot"; }
+    enum Param { pitch, resonance, ring, mix };
+protected:
+    void prepareEffect (double sr, int) override;
+    void clearState() noexcept override;
+    void processEffect (float* const* ch, int nc, int n) noexcept override;
+private:
+    std::array<dsp::DelayLine, 2> lines;
+    double phase = 0.0;
+};
+
+} // namespace vc

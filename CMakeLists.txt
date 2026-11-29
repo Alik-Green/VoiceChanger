@@ -190,6 +190,9 @@ add_library(vc_core STATIC
   src/graph/VoiceChain.cpp
   src/nodes/BasicNodes.cpp
   src/nodes/ParametricEqNode.cpp
+  src/nodes/EffectNode.cpp
+  src/nodes/Effects.cpp
+  src/nodes/PitchShiftNode.cpp
   src/ui/theme/ThemeTokens.cpp   # GUI-free design tokens (unit-tested)
 )
 add_library(VoiceChanger::vc_core ALIAS vc_core)
@@ -197,7 +200,7 @@ target_include_directories(vc_core PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/core"
   "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(vc_core PUBLIC vc_juce)
+target_link_libraries(vc_core PUBLIC vc_juce PRIVATE signalsmith::stretch)
 target_compile_features(vc_core PUBLIC cxx_std_20)
 if(MSVC)
   target_compile_options(vc_core PRIVATE /W4)
@@ -239,6 +242,7 @@ if(VC_BUILD_APP)
     src/ui/panels/SettingsPanel.cpp
     src/ui/panels/SettingsDialog.cpp
     src/ui/panels/VoicePanel.cpp
+    src/ui/panels/EffectInspector.cpp
   )
   target_link_libraries(VoiceChanger PRIVATE VoiceChanger::vc_core)
   if(WIN32)

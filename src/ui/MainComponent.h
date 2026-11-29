@@ -44,6 +44,8 @@ public:
     /** The Settings dialog (Audio / General tabs). */
     void showSettings (SettingsTab tab = SettingsTab::audio);
     void showAbout();
+    /** Shows the Voice workspace with this effect selected in the inspector. */
+    void selectVoiceEffect (const juce::String& effectId);
     /** Copies AudioEngine::getDiagnostics() to the clipboard and confirms with a toast. */
     void copyDiagnostics();
     /** Persists the native window state (juce::DocumentWindow::getWindowStateAsString). */

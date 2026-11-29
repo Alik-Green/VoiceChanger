@@ -262,8 +262,8 @@ The live path is a small node graph, compiled into a flat plan for the audio thr
 - Delay compensation between parallel paths with different latencies is **not done yet** (TODO,
   Stage 2). The plan reports each mismatch (`computeCompensationReport`).
 
-Built-in node types: `input`, `output`, `eq`, `mixer`, `add`, `limiter`. `pitch_shift` and
-`soundboard_source` join in Phases 4 and 5. A disabled "Neural Voice (coming soon)" entry is
+Built-in node types: `input`, `output`, `eq`, `mixer`, `add`, `limiter`, the voice effects below,
+and `soundboard_source` (Phase 5). A disabled "Neural Voice (coming soon)" entry is
 registered for the Stage 2 graph editor.
 
 **Voices and effects.** A voice is `Mic → effect 1 → … → effect N → Mixer (+ soundboard) →
@@ -285,6 +285,37 @@ Schema 1 had fixed `in_eq` / `out_eq` nodes. The v1 → v2 migration keeps each 
 band switched on as an Equalizer effect (`eq_1`, `eq_2`, in that order) and drops flat ones (they
 were skipped anyway). The old Output EQ now sits before the mixer, which sounds the same while
 there is no soundboard (Phase 5).
+
+### Voice effects
+
+| Effect | Latency | Notes |
+|---|---|---|
+| Equalizer | 0 | 6 bands (HPF, low shelf, 3 peaks, high shelf); flat = skipped |
+| Gain | 0 | |
+| Noise Gate | 0 | threshold, attack, hold, release, range |
+| Compressor | 0 | feed-forward, soft knee, **no lookahead** |
+| Delay | 0 | up to 2 s, feedback ≤ 95 % (soft-clipped loop), tone, ping-pong. Creative delay = time |
+| Reverb | 0 | Freeverb-style (8 combs + 4 allpasses), pre-delay, width |
+| Chorus / Flanger | 0 | creative delay 12 ms / 1 ms (part of the sound) |
+| Distortion | 0 | soft / hard / fuzz, **no oversampling** (oversampling adds latency; some aliasing at high drive) |
+| Bitcrusher | 0 | bits + sample-rate reduction |
+| Robot | 0 | comb resonator + ring modulator |
+| Pitch Shift | per mode | Lowest latency 20 ms, Balanced 50 ms, Best quality 120 ms (Signalsmith Stretch), Fast (granular) 12 ms. Values at 48 kHz, **measured in CI** by cross-correlation and equal to the reported value |
+
+- `getLatencySamples()` is real processing latency (counted in the chain/plan latency).
+  `getCreativeDelaySamples()` is delay that *is* the effect (echo time); it is shown separately
+  and never "compensated".
+- Every effect switches on/off with a ~20 ms crossfade. An effect with latency runs its
+  latency as pre-roll before fading in. Switched off and silent, it is skipped (costs nothing).
+- Delay and Reverb keep ringing after being switched off (their input fades, the tail plays out),
+  then they are skipped.
+- Pitch Shift below 100 % mix delays the dry signal by the pitch latency so dry and wet line up.
+- Safety: any non-finite sample (NaN/inf) is replaced and the effect restarts clean; denormals
+  are flushed in feedback loops; feedback is capped and soft-clipped.
+- CI per effect: no allocation on the audio thread (allocation guard), NaN/inf + extreme
+  parameter fuzz, crossfaded bypass without clicks, tails, no runaway feedback, CPU at
+  64/128/256-sample blocks (`tests/test_effects.cpp`).
+- Settings are generated from each effect's parameter descriptors (`EffectInspector`).
 
 Several connections into one input port are summed.
 

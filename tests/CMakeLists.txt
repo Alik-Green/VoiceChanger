@@ -6,6 +6,7 @@ add_executable(vc_tests
   test_core.cpp
   test_graph.cpp
   test_persistence.cpp
+  test_effects.cpp
 )
 target_link_libraries(vc_tests PRIVATE VoiceChanger::vc_core)
 target_include_directories(vc_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -38,6 +39,17 @@ set(VC_TEST_CASES
   graph_branching_sums_paths_and_uses_critical_path_latency
   graph_json_round_trip
   global_bypass_suspends_effects_without_touching_their_own_state
+  every_catalogue_effect_processes_finite_audio_with_expected_latency
+  effects_do_not_allocate_on_the_audio_thread
+  effects_survive_nan_inf_and_extreme_parameter_fuzz
+  effect_bypass_is_crossfaded_then_skipped_and_tails_ring_out
+  pitch_shift_latency_measured_equals_reported_in_every_mode
+  pitch_shift_moves_the_pitch
+  tier_a_voice_with_every_zero_latency_effect_has_zero_latency
+  compressor_gain_computer_and_gate_behave
+  effect_cpu_at_64_128_256_samples
+  effect_bypass_toggle_does_not_click
+  feedback_effects_never_run_away
   graph_cycles_and_invalid_graphs_are_rejected
   graph_plan_swap_and_processing_do_not_allocate
   eq_all_bands_off_is_bit_exact_and_returns_to_bit_exact

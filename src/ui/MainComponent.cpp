@@ -442,6 +442,13 @@ void MainComponent::setGlobalBypass (bool b)
     updateTrackContent();
 }
 
+void MainComponent::selectVoiceEffect (const juce::String& effectId)
+{
+    setWorkspace (Workspace::voice, false);
+    voicePanel->refresh();
+    voicePanel->selectEffect (effectId);
+}
+
 void MainComponent::showAbout()
 {
     juce::String msg;
@@ -498,6 +505,7 @@ AudioEngine::Status MainComponent::currentStatus() const
     s.latency.sampleRate = 48000.0;
     s.latency.inputSamples = 144;
     s.latency.outputSamples = 288;
+    s.latency.appSamples = engine.getGraph().getLatencySamples();
     s.cpuLoad = 0.031;
     return s;
 }

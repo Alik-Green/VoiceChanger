@@ -1,6 +1,7 @@
 #include "VoicePanel.h"
 
 #include "EqPanel.h"
+#include "EffectInspector.h"
 #include "graph/VoiceChain.h"
 #include "nodes/ParametricEqNode.h"
 #include "ui/theme/Theme.h"
@@ -191,6 +192,8 @@ VoicePanel::VoicePanel (AudioEngine& e, DialogHost& d)
             onChainChanged();
     };
     inspectorCard.addChildComponent (*eqPanel);
+    inspector = std::make_unique<EffectInspector>();
+    inspectorCard.addChildComponent (*inspector);
     emptyText.setJustification (juce::Justification::topLeft);
     inspectorCard.addChildComponent (emptyText);
     addAndMakeVisible (inspectorCard);
@@ -233,7 +236,8 @@ juce::String VoicePanel::summaryFor (const NodeSpec& spec) const
         s = n == 0 ? juce::String ("Flat (skipped)") : juce::String (n) + (n == 1 ? " band" : " bands");
     }
     const int lat = node->getLatencySamples();
-    s << (s.isEmpty() ? "" : "  |  ") << (lat == 0 ? juce::String ("0 ms") : juce::String (lat) + " samples");
+    const double sr = engine.getGraph().getSampleRate() > 0.0 ? engine.getGraph().getSampleRate() : 48000.0;
+    s << (s.isEmpty() ? "" : "  |  ") << (lat == 0 ? juce::String ("0 ms") : juce::String (lat * 1000.0 / sr, 1) + " ms");
     return s;
 }
 
@@ -285,7 +289,7 @@ void VoicePanel::refresh()
     chainNote.setText (effects.empty()
                            ? juce::String ("No effects: the mic goes straight through (bit-exact, zero app latency).")
                            : "Chain latency: " + (latency == 0 ? juce::String ("0 ms (Tier A)")
-                                                               : juce::String (latency) + " samples")
+                                                               : juce::String (latency * 1000.0 / juce::jmax (1.0, engine.getGraph().getSampleRate()), 1) + " ms (reported by the effects)")
                                  + ". Switched-off and flat effects are skipped entirely.");
     updateInspector();
     resized();
@@ -297,6 +301,8 @@ void VoicePanel::tick()
         rows[i]->setSummary (summaryFor (effects[(size_t) i]));
     if (eqPanel->isVisible())
         eqPanel->tick();
+    if (inspector->isVisible())
+        inspector->tick();
 }
 
 void VoicePanel::selectEffect (const juce::String& id)
@@ -339,13 +345,16 @@ void VoicePanel::updateInspector()
         inspectorCard.setSubtitle ({});
         eqPanel->setNode (nullptr, {});
     }
+    auto generic = (spec != nullptr && eq == nullptr) ? engine.getGraph().getNode (spec->id) : nullptr;
+    inspector->setSampleRate (engine.getGraph().getSampleRate());
+    inspector->setNode (generic);
     eqPanel->setVisible (eq != nullptr);
-    emptyText.setVisible (eq == nullptr);
+    inspector->setVisible (generic != nullptr);
+    emptyText.setVisible (eq == nullptr && generic == nullptr);
     emptyText.setText (spec == nullptr
-                           ? "Add an effect with \"Add effect...\". The Equalizer is in the catalogue now; Pitch Shift and "
-                             "more effects arrive in the next phases. With no effects the mic goes straight through "
+                           ? "Add an effect with \"Add effect...\". With no effects the mic goes straight through "
                              "with zero app latency."
-                           : "This effect has no settings yet.");
+                           : "This effect isn't available.");
     inspectorCard.repaint();
 }
 
@@ -432,6 +441,7 @@ void VoicePanel::resized()
 
     auto ic = inspectorCard.getContentBounds();
     eqPanel->setBounds (ic);
+    inspector->setBounds (ic);
     emptyText.setBounds (ic.withHeight (juce::jmin (ic.getHeight(), 80)));
 }
 

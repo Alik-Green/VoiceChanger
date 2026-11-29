@@ -206,6 +206,23 @@ void ParametricEqNode::process (const std::vector<AudioView>& inputs, std::vecto
         }
         anyActive.store (any, std::memory_order_relaxed);
     }
+
+    // Safety net: a NaN / inf (bad driver data, denormal storm) would stick in
+    // the biquad state forever. Replace it and restart the filters clean.
+    bool finite = true;
+    for (int c = 0; c < out.numChannels; ++c)
+        for (int i = 0; i < n; ++i)
+            finite = finite && std::isfinite (out.channels[c][i]);
+    if (! finite)
+    {
+        for (int c = 0; c < out.numChannels; ++c)
+            for (int i = 0; i < n; ++i)
+                if (! std::isfinite (out.channels[c][i]))
+                    out.channels[c][i] = 0.0f;
+        for (auto& band : bands)
+            for (auto& st : band.state)
+                st = {};
+    }
 }
 
 double ParametricEqNode::responseDb (double f) const noexcept

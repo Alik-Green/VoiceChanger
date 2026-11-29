@@ -11,6 +11,7 @@
 namespace vc::ui {
 
 class EqPanel;
+class EffectInspector;
 
 /**
     The Voice view: the voice's effect chain (left) and the selected effect's
@@ -73,6 +74,7 @@ private:
     TextLabel chainNote { {}, TextLabel::Style::small };
 
     std::unique_ptr<EqPanel> eqPanel;
+    std::unique_ptr<EffectInspector> inspector;
     TextLabel emptyText { {}, TextLabel::Style::secondary };
 };
 

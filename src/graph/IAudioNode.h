@@ -104,6 +104,11 @@ public:
     /** Algorithmic latency added by this node right now (0 for zero-latency nodes). */
     virtual int getLatencySamples() const noexcept { return 0; }
 
+    /** Intentional, audible delay that is part of the effect (echo time, chorus
+        delay). NOT latency: it is never compensated and never counted in the
+        latency readout, but graph alignment can show it. */
+    virtual int getCreativeDelaySamples() const noexcept { return 0; }
+
     /** True if the node may process with output port 0 aliasing input port 0. */
     virtual bool supportsInPlace() const noexcept { return true; }
 
