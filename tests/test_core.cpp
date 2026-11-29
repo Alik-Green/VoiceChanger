@@ -6,6 +6,7 @@
 
 #include "core/BufferSizeTuner.h"
 #include "core/DeviceModePolicy.h"
+#include "core/InputHealth.h"
 #include "core/LatencyBreakdown.h"
 #include "core/LevelMeter.h"
 #include "core/PassthroughProcessor.h"
@@ -228,6 +229,77 @@ TEST (device_mode_policy_prefers_lowest_latency)
 
     CHECK (DeviceModePolicy::looksLikeVirtualCable ("CABLE Input (VB-Audio Virtual Cable)"));
     CHECK (! DeviceModePolicy::looksLikeVirtualCable ("Speakers (Realtek(R) Audio)"));
+}
+
+TEST (default_microphone_skips_virtual_cables_and_loopback)
+{
+    const std::vector<std::string> names { "CABLE Output (VB-Audio Virtual Cable)", "Stereo Mix (Realtek(R) Audio)",
+                                           "Microphone (USB Audio Device)", "Microphone Array (Realtek(R) Audio)" };
+    CHECK (DeviceModePolicy::chooseDefaultInput (names, 0) == 2);   // system default is the cable
+    CHECK (DeviceModePolicy::chooseDefaultInput (names, 1) == 2);   // system default is Stereo Mix
+    CHECK (DeviceModePolicy::chooseDefaultInput (names, 3) == 3);   // a real default is respected
+    CHECK (DeviceModePolicy::chooseDefaultInput (names, 99) == 2);  // bad index -> first real
+    CHECK (DeviceModePolicy::chooseDefaultInput ({}, 0) == -1);
+    CHECK (DeviceModePolicy::chooseDefaultInput ({ "CABLE Output (VB-Audio Virtual Cable)" }, 0) == 0);
+    CHECK (DeviceModePolicy::looksLikeVirtualCable ("CABLE Input (VB-Audio Virtual Cable)"));
+    CHECK (! DeviceModePolicy::looksLikeLoopbackInput ("Headset Microphone (Arctis 7 Chat)"));
+}
+
+TEST (input_health_advice_names_the_windows_fixes)
+{
+    using S = InputHealth::State;
+    CHECK (! InputHealth::advise (S::ok, false).isProblem);
+    CHECK (! InputHealth::advise (S::unknown, false).isProblem);
+    for (auto st : { S::noInputDevice, S::noCallbacks, S::digitalSilence })
+    {
+        CHECK (InputHealth::advise (st, false).isProblem);
+        CHECK (std::string (InputHealth::advise (st, false).detail).size() > 20);
+    }
+    CHECK (std::string (InputHealth::advise (S::digitalSilence, false).detail).find ("Privacy") != std::string::npos);
+    CHECK (std::string (InputHealth::advise (S::digitalSilence, true).title).find ("not a microphone") != std::string::npos);
+}
+
+TEST (input_health_detects_silent_and_missing_microphones)
+{
+    using S = InputHealth::State;
+    InputHealth h;
+    h.reset (0.0);
+    std::uint32_t cb = 0;
+    // Grace period: unknown even if silent.
+    CHECK (h.update (1.0, true, 2, 0.0f, cb += 10) == S::unknown);
+    // Real mic: noise floor around -70 dBFS keeps it ok.
+    double t = 1.0;
+    for (; t < 6.0; t += 0.2)
+        CHECK (h.update (t, true, 2, 3.0e-4f, cb += 10) == (t < InputHealth::graceSeconds ? S::unknown : S::ok));
+    CHECK (h.hasEverHadSignal());
+    // Then pure zeros for > grace -> digital silence; recovers instantly on signal.
+    S s = S::ok;
+    for (double u = t; u < t + 4.0; u += 0.2)
+        s = h.update (u, true, 2, 0.0f, cb += 10);
+    CHECK (s == S::digitalSilence);
+    CHECK (h.update (t + 4.2, true, 2, 0.01f, cb += 10) == S::ok);
+
+    // Callbacks stop -> noCallbacks (even with stale peaks reported as 0).
+    s = S::ok;
+    for (double u = t + 4.4; u < t + 9.0; u += 0.2)
+        s = h.update (u, true, 2, 0.0f, cb);
+    CHECK (s == S::noCallbacks);
+
+    // No input channels -> noInputDevice after a short delay.
+    InputHealth n;
+    n.reset (0.0);
+    CHECK (n.update (0.2, true, 0, 0.0f, 5) == S::unknown);
+    CHECK (n.update (0.6, true, 0, 0.0f, 9) == S::noInputDevice);
+    CHECK (n.update (0.8, false, 2, 0.0f, 9) == S::noInputDevice);
+}
+
+TEST (level_meter_health_reader_is_independent)
+{
+    LevelMeter m;
+    m.pushPeak (0.5f);
+    CHECK_NEAR (m.readAndReset(), 0.5, 0.0);      // UI reads first...
+    CHECK_NEAR (m.readHealthAndReset(), 0.5, 0.0); // ...health check still sees the peak
+    CHECK_NEAR (m.readHealthAndReset(), 0.0, 0.0);
 }
 
 TEST (offline_selftest_passes)

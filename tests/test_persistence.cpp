@@ -69,6 +69,30 @@ TEST (settings_v1_file_from_phase1_migrates_to_current)
     CHECK (again.device == s.device); // the device section survived a UI-only save
 }
 
+TEST (settings_v2_file_from_phase3_migrates_to_current)
+{
+    // Written by the v0.1.0-alpha.2 code (schema 2) - never regenerate.
+    TempCopy t ("settings_v2.json", "settings.json");
+    SettingsStore store (t.file);
+    const auto loaded = store.makeFile().load();
+    CHECK (loaded.valid && loaded.migrated);
+    CHECK_EQ (loaded.fileVersion, 2);
+
+    const auto s = store.load();
+    CHECK (s.ui.workspace == "mixer");          // renamed by the v2 -> v3 migration
+    CHECK (s.ui.accent == "teal");
+    CHECK (s.ui.windowState.isEmpty());
+    CHECK (s.ui.toolbar.contains ("latency"));
+    CHECK (s.device.inputDevice == "Microphone (Realtek(R) Audio)");
+    CHECK (s.device.muted);
+
+    auto ui = s.ui;
+    ui.windowState = "100 100 1180 760";
+    CHECK (store.saveUiSettings (ui));
+    CHECK (t.file.getSiblingFile ("settings.json.v2.bak").existsAsFile());
+    CHECK (store.load().ui.windowState == "100 100 1180 760");
+}
+
 TEST (settings_v2_round_trip_and_sanitising)
 {
     juce::TemporaryFile tmp (".json");
@@ -82,11 +106,13 @@ TEST (settings_v2_round_trip_and_sanitising)
     a.ui.workspace = "soundboard";
     a.ui.toolbar = juce::StringArray { "bypass", "mute", "latency" };
     a.ui.uiScale = 1.25;
+    a.ui.windowState = "fs 0 0 1920 1080";
     CHECK (store.save (a));
     CHECK (store.load() == a);
 
-    CHECK (tmp.getFile().replaceWithText (R"({"schemaVersion":2,"ui":{"uiScale":99}})"));
+    CHECK (tmp.getFile().replaceWithText (R"({"schemaVersion":3,"ui":{"uiScale":99,"workspace":"bogus"}})"));
     CHECK_NEAR (store.load().ui.uiScale, 1.0, 0.0);
+    CHECK (store.load().ui.workspace == "mixer");
 }
 
 TEST (versioned_json_runs_migration_chain_and_handles_newer_files)
@@ -204,12 +230,26 @@ TEST (theme_tokens_meet_contrast_rules)
         for (const auto& accent : accentPresets())
         {
             const auto t = makeTokens (mode, accent.id);
+            // WCAG 2.x AA: 4.5:1 for normal text (7:1 = AAA in high contrast),
+            // 3:1 for non-text UI parts (accent fills, focus rings, meters).
             const double minText = mode == Mode::highContrast ? 7.0 : 4.5;
-            CHECK (contrastRatio (t.colours.text, t.colours.panel) >= minText);
-            CHECK (contrastRatio (t.colours.text, t.colours.window) >= minText);
-            CHECK (contrastRatio (t.colours.textSecondary, t.colours.panel) >= (mode == Mode::highContrast ? 7.0 : 4.5));
-            CHECK (contrastRatio (t.colours.accent, t.colours.panel) >= (mode == Mode::highContrast ? 7.0 : 3.0));
-            CHECK (contrastRatio (t.colours.accentText, t.colours.accent) >= 3.0);
+            const auto& c = t.colours;
+            for (auto surface : { c.window, c.panel, c.raised })
+            {
+                CHECK (contrastRatio (c.text, surface) >= minText);
+                CHECK (contrastRatio (c.textSecondary, surface) >= minText);
+                // Status colours are used as text (tier chip, dropouts, banners).
+                CHECK (contrastRatio (c.success, surface) >= 4.5);
+                CHECK (contrastRatio (c.warning, surface) >= 4.5);
+                CHECK (contrastRatio (c.danger, surface) >= 4.5);
+                CHECK (contrastRatio (c.accent, surface) >= 3.0);
+                CHECK (contrastRatio (c.focusRing, surface) >= 3.0);
+            }
+            CHECK (contrastRatio (c.accent, c.panel) >= (mode == Mode::highContrast ? 7.0 : 3.0));
+            // Text on accent-filled buttons is normal-size bold text: AA 4.5:1.
+            CHECK (contrastRatio (c.accentText, c.accent) >= 4.5);
+            CHECK (contrastRatio (readableOn (c.warning), c.warning) >= 4.5);   // Bypass chip
+            CHECK (contrastRatio (readableOn (c.danger), c.danger) >= 4.5);     // Mute chip
             CHECK (t.accentId == accent.id);
         }
         // A custom accent that matches the background is nudged until visible.
@@ -217,6 +257,9 @@ TEST (theme_tokens_meet_contrast_rules)
         const auto c = makeTokens (mode, "custom", bg);
         CHECK (c.accentId == "custom");
         CHECK (contrastRatio (c.colours.accent, c.colours.panel) >= 2.5);
+        // Text on ANY custom accent stays AA-readable.
+        for (Argb probe = 0xFF000000u; probe < 0xFFFFFFFFu - 0x0F0F0Fu; probe += 0x0F0F0Fu + 0x10305u)
+            CHECK (contrastRatio (readableOn (probe | 0xFF000000u), probe | 0xFF000000u) >= 4.5);
     }
 
     // The specified dark palette.

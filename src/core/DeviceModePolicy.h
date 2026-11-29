@@ -55,10 +55,35 @@ struct DeviceModePolicy
     /** Heuristic: is this output device name a known virtual cable? */
     static bool looksLikeVirtualCable (const std::string& name)
     {
-        for (const char* key : { "CABLE Input", "VB-Audio", "Voicemeeter", "VoiceMeeter" })
+        for (const char* key : { "CABLE Input", "CABLE Output", "VB-Audio", "Voicemeeter", "VoiceMeeter" })
             if (name.find (key) != std::string::npos)
                 return true;
         return false;
+    }
+
+    /** Loopback-style inputs that carry no microphone signal. */
+    static bool looksLikeLoopbackInput (const std::string& name)
+    {
+        for (const char* key : { "Stereo Mix", "Stereomix", "What U Hear", "Wave Out Mix", "Loopback" })
+            if (name.find (key) != std::string::npos)
+                return true;
+        return looksLikeVirtualCable (name);
+    }
+
+    /** First-launch microphone choice: the system default unless it is a
+        virtual cable / loopback device (those are silent or echo the output),
+        then the first real-looking input, then the default anyway. -1 if none. */
+    static int chooseDefaultInput (const std::vector<std::string>& names, int systemDefault)
+    {
+        if (names.empty())
+            return -1;
+        const int def = (systemDefault >= 0 && systemDefault < (int) names.size()) ? systemDefault : 0;
+        if (! looksLikeLoopbackInput (names[(size_t) def]))
+            return def;
+        for (size_t i = 0; i < names.size(); ++i)
+            if (! looksLikeLoopbackInput (names[i]))
+                return (int) i;
+        return def;
     }
 };
 

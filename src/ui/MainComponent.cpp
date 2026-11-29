@@ -1,5 +1,6 @@
 #include "MainComponent.h"
 
+#include "core/DeviceModePolicy.h"
 #include "nodes/ParametricEqNode.h"
 #include "ui/panels/DevicePanel.h"
 #include "ui/panels/EqPanel.h"
@@ -47,44 +48,6 @@ juce::String eqSummary (const std::shared_ptr<ParametricEqNode>& eq)
 } // namespace
 
 //==============================================================================
-class MainComponent::Banner final : public juce::Component
-{
-public:
-    Banner()
-    {
-        text.setText ("No virtual cable found, so the output is probably your speakers. The mic has been muted to avoid "
-                      "feedback. Choose an output in Audio setup, then click \"Mute mic\" to unmute.");
-        addAndMakeVisible (text);
-        addAndMakeVisible (setup);
-        dismiss.onClick = [this] { setVisible (false); if (onDismiss) onDismiss(); };
-        addAndMakeVisible (dismiss);
-    }
-    void paint (juce::Graphics& g) override
-    {
-        auto r = getLocalBounds().toFloat().reduced (0.5f);
-        g.setColour (col (Role::warning).withAlpha (0.14f));
-        g.fillRoundedRectangle (r, metrics().radiusCard);
-        g.setColour (col (Role::warning).withAlpha (0.6f));
-        g.drawRoundedRectangle (r, metrics().radiusCard, 1.0f);
-        drawIcon (g, Icon::warning, r.removeFromLeft (44.0f).withSizeKeepingCentre (20.0f, 20.0f), col (Role::warning));
-    }
-    void resized() override
-    {
-        auto r = getLocalBounds().reduced (8, 6);
-        r.removeFromLeft (36);
-        dismiss.setBounds (r.removeFromRight (28).withSizeKeepingCentre (28, 28));
-        r.removeFromRight (6);
-        setup.setBounds (r.removeFromRight (setup.getIdealWidth()).withSizeKeepingCentre (setup.getIdealWidth(), 30));
-        r.removeFromRight (12);
-        text.setBounds (r);
-    }
-    TextLabel text { {}, TextLabel::Style::body };
-    PushButton setup { "Audio setup", PushButton::Kind::neutral, Icon::speaker };
-    IconButton dismiss { Icon::close, "Hide" };
-    std::function<void()> onDismiss;
-};
-
-//==============================================================================
 class MainComponent::MicContent final : public juce::Component
 {
 public:
@@ -92,22 +55,46 @@ public:
     {
         addAndMakeVisible (voice);
         addAndMakeVisible (eq);
+        addAndMakeVisible (deviceTitle);
+        addAndMakeVisible (device);
+        addAndMakeVisible (health);
+        deviceTitle.setColourRole ((int) Role::textSecondary);
+        device.setPlaceholder ("Choose a microphone...");
+        device.setTitle ("Microphone device");
+        device.setTooltip ("The microphone this app listens to");
+        health.setJustification (juce::Justification::topLeft);
         setMouseCursor (juce::MouseCursor::PointingHandCursor);
         setTitle ("Microphone chain");
+    }
+    void paint (juce::Graphics& g) override
+    {
+        g.setColour (col (Role::panel));
+        g.fillRoundedRectangle (deviceArea.toFloat(), metrics().radiusControl);
     }
     void resized() override
     {
         auto r = getLocalBounds();
+        deviceArea = r.removeFromLeft (juce::jlimit (220, 320, r.getWidth() * 36 / 100));
+        auto d = deviceArea.reduced (10, 6);
+        deviceTitle.setBounds (d.removeFromTop (18));
+        d.removeFromTop (2);
+        device.setBounds (d.removeFromTop (30));
+        d.removeFromTop (4);
+        health.setBounds (d);
+        r.removeFromLeft (metrics().space2);
         voice.setBounds (r.removeFromLeft (r.getWidth() * 55 / 100));
         r.removeFromLeft (metrics().space2);
         eq.setBounds (r);
     }
     void mouseUp (const juce::MouseEvent& e) override
     {
-        if (onOpen && e.mouseWasClicked())
+        if (onOpen && e.mouseWasClicked() && ! deviceArea.contains (e.getPosition()))
             onOpen();
     }
     ClipBlock voice { "Voice effect", micHue }, eq { "Input EQ", micHue.withRotatedHue (0.08f) };
+    TextLabel deviceTitle { "INPUT DEVICE", TextLabel::Style::caps }, health { {}, TextLabel::Style::small };
+    Dropdown device;
+    juce::Rectangle<int> deviceArea;
     std::function<void()> onOpen;
 };
 
@@ -237,10 +224,16 @@ MainComponent::MainComponent (AudioEngine& e)
         addChildComponent (c);
 
     // --- Banner ------------------------------------------------------------
-    banner = std::make_unique<Banner>();
-    banner->setup.onClick = [this] { showAudioSetup(); };
-    banner->onDismiss = [this] { resized(); };
-    addChildComponent (*banner);
+    banner.onDismiss = [this]
+    {
+        if (bannerReason == BannerReason::health)
+            dismissedHealth = engine.getStatus().inputHealth;
+        else if (bannerReason == BannerReason::feedback)
+            feedbackDismissed = true;
+        bannerReason = BannerReason::none;
+        resized();
+    };
+    addChildComponent (banner);
 
     // --- Master strip ------------------------------------------------------
     inMeter.setSource (&engine.getInputMeter());
@@ -253,6 +246,12 @@ MainComponent::MainComponent (AudioEngine& e)
     // --- Simple workspace: track rows -------------------------------------
     micContent = std::make_unique<MicContent>();
     micContent->onOpen = [this] { setWorkspace (Workspace::voice); };
+    micContent->device.onChange = [this] (const juce::String& id)
+    {
+        engine.setInputDevice (id == "<none>" ? juce::String() : id);
+        micListKey = {};
+        refreshMicList();
+    };
     sbContent = std::make_unique<SoundboardContent>();
     outContent = std::make_unique<OutputContent>();
     outContent->onOpenEq = [this]
@@ -270,11 +269,11 @@ MainComponent::MainComponent (AudioEngine& e)
     sbHeader.meter().setSource (&engine.getSoundboardMeter());
     outHeader.meter().setSource (&engine.getOutputMeter());
     micHeader.setSubtitle ("Input level");
+    micHeader.muteButton().setTooltip ("Mute the microphone (the soundboard still plays)");
     sbHeader.setSubtitle ("Phase 5");
     outHeader.setSubtitle ("Master level");
     sbHeader.setShowMute (false);
     outHeader.setShowMute (false);
-    micHeader.muteButton().setTooltip ("Mute mic");
     micHeader.muteButton().onClick = [this] { engine.setMuted (micHeader.muteButton().getToggleState()); };
     bindFader (micHeader.fader(), "mic_db");
     bindFader (sbHeader.fader(), "sb_db");
@@ -284,9 +283,9 @@ MainComponent::MainComponent (AudioEngine& e)
     micRow = std::make_unique<TrackRow> (micHeader, *micContent);
     sbRow = std::make_unique<TrackRow> (sbHeader, *sbContent);
     outRow = std::make_unique<TrackRow> (outHeader, *outContent);
-    simplePage.addAndMakeVisible (*micRow);
-    simplePage.addAndMakeVisible (*sbRow);
-    simplePage.addAndMakeVisible (*outRow);
+    mixerPage.addAndMakeVisible (*micRow);
+    mixerPage.addAndMakeVisible (*sbRow);
+    mixerPage.addAndMakeVisible (*outRow);
 
     // --- Voice workspace ---------------------------------------------------
     effectText.setText ("No effect yet: the mic goes straight through with zero app latency.\n\n"
@@ -326,7 +325,7 @@ MainComponent::MainComponent (AudioEngine& e)
     graphView = std::make_unique<GraphView> (engine.getGraph());
     graphPage.addAndMakeVisible (*graphView);
 
-    for (auto* page : { &simplePage, &voicePage, &soundboardPage, &graphPage })
+    for (auto* page : { &mixerPage, &voicePage, &soundboardPage, &graphPage })
         addChildComponent (page);
 
     // --- Overlays (topmost) -----------------------------------------------
@@ -361,9 +360,9 @@ juce::String MainComponent::workspaceId (Workspace w)
         case Workspace::voice: return "voice";
         case Workspace::soundboard: return "soundboard";
         case Workspace::graph: return "graph";
-        case Workspace::simple: break;
+        case Workspace::mixer: break;
     }
-    return "simple";
+    return "mixer";
 }
 
 MainComponent::Workspace MainComponent::workspaceFromId (const juce::String& id)
@@ -371,14 +370,14 @@ MainComponent::Workspace MainComponent::workspaceFromId (const juce::String& id)
     if (id == "voice") return Workspace::voice;
     if (id == "soundboard") return Workspace::soundboard;
     if (id == "graph") return Workspace::graph;
-    return Workspace::simple;
+    return Workspace::mixer;
 }
 
 void MainComponent::setWorkspace (Workspace w, bool persist)
 {
     workspace = w;
     workspaces.setSelectedIndex ((int) w, juce::dontSendNotification);
-    simplePage.setVisible (w == Workspace::simple);
+    mixerPage.setVisible (w == Workspace::mixer);
     voicePage.setVisible (w == Workspace::voice);
     soundboardPage.setVisible (w == Workspace::soundboard);
     graphPage.setVisible (w == Workspace::graph);
@@ -470,7 +469,9 @@ void MainComponent::showSettings()
 
 void MainComponent::showAudioSetup()
 {
-    dialogs.show ("Audio setup", std::make_unique<DevicePanel> (engine), { { "Done", PushButton::Kind::primary, {} } });
+    auto panel = std::make_unique<DevicePanel> (engine);
+    panel->onDiagnosticsCopied = [this] { toasts.show ("Diagnostics copied to the clipboard.", ToastHost::Kind::success); };
+    dialogs.show ("Audio setup", std::move (panel), { { "Done", PushButton::Kind::primary, {} } });
 }
 
 void MainComponent::showAbout()
@@ -495,8 +496,15 @@ void MainComponent::setPreviewMode (bool p)
         micHeader.meter().setDemoLevels (-14.0f, -15.5f);
         sbHeader.meter().setDemoLevels (-100.0f, -100.0f);
         outHeader.meter().setDemoLevels (-9.0f, -10.0f);
-        updateStatus (currentStatus());
+        const auto st = currentStatus();
+        updateStatus (st);
         updateTrackContent();
+        micContent->device.setItems ({ { "<none>", "None (soundboard only)" },
+                                       { st.inputDevice, st.inputDevice },
+                                       { "Stereo Mix (Realtek(R) Audio)", "Stereo Mix (Realtek(R) Audio)", {}, true, "not a microphone" } });
+        micContent->device.setSelectedId (st.inputDevice);
+        updateMicHealth (st);
+        updateBanner (st);
         eqPanel->tick();
         graphView->refresh();
     }
@@ -514,6 +522,10 @@ AudioEngine::Status MainComponent::currentStatus() const
     AudioEngine::Status s;
     s.deviceOpen = true;
     s.deviceType = "Windows Audio (Low Latency Mode)";
+    s.inputDevice = "Microphone (USB Audio Device)";
+    s.outputDevice = "CABLE Input (VB-Audio Virtual Cable)";
+    s.inputChannels = 1;
+    s.inputHealth = previewHealth;
     s.sampleRate = 48000.0;
     s.bufferSize = 128;
     s.latency.sampleRate = 48000.0;
@@ -547,12 +559,9 @@ void MainComponent::timerCallback()
             muteChip.setToggleState (m, juce::dontSendNotification);
             micHeader.muteButton().setToggleState (m, juce::dontSendNotification);
         }
-        const bool showBanner = engine.wasAutoMutedForFeedback() && engine.isMuted();
-        if (showBanner != banner->isVisible())
-        {
-            banner->setVisible (showBanner);
-            resized();
-        }
+        refreshMicList();
+        updateMicHealth (s);
+        updateBanner (s);
     }
 }
 
@@ -562,7 +571,9 @@ void MainComponent::updateStatus (const AudioEngine::Status& s)
     statusDeviceOpen = s.deviceOpen;
     if (s.deviceOpen)
     {
-        statusLeft = s.deviceType + "  |  " + juce::String ((int) s.sampleRate) + " Hz  |  buffer " + juce::String (s.bufferSize)
+        statusLeft = s.deviceType + "  |  Mic: "
+                   + (s.inputDevice.isNotEmpty() ? s.inputDevice + " (" + juce::String (s.inputChannels) + " ch)" : juce::String ("none"))
+                   + "  |  " + juce::String ((int) s.sampleRate) + " Hz  |  buffer " + juce::String (s.bufferSize)
                    + "  |  CPU " + juce::String (s.cpuLoad * 100.0, 1) + "%";
         statusLatency = "Latency " + fmtMs (l.totalMs()) + " (" + juce::String (l.totalSamples()) + " smp): in "
                       + fmtMs (l.inputMs()) + " + app " + fmtMs (l.appMs()) + " + out " + fmtMs (l.outputMs())
@@ -613,6 +624,98 @@ void MainComponent::updateTrackContent()
 }
 
 //==============================================================================
+void MainComponent::refreshMicList()
+{
+    if (preview)
+        return;
+    auto& dm = engine.getDeviceManager();
+    auto* type = dm.getCurrentDeviceTypeObject();
+    const auto current = dm.getAudioDeviceSetup().inputDeviceName;
+    const auto names = type != nullptr ? type->getDeviceNames (true) : juce::StringArray();
+    const auto key = dm.getCurrentAudioDeviceType() + "|" + current + "|" + names.joinIntoString ("|");
+    if (key == micListKey)
+        return;
+    micListKey = key;
+
+    std::vector<DropdownItem> items { { "<none>", "None (soundboard only)" } };
+    for (const auto& name : names)
+        items.push_back ({ name, name, {}, true,
+                           DeviceModePolicy::looksLikeLoopbackInput (name.toStdString()) ? "not a microphone" : "" });
+    micContent->device.setItems (items);
+    micContent->device.setSelectedId (current.isEmpty() ? "<none>" : current);
+}
+
+void MainComponent::updateMicHealth (const AudioEngine::Status& s)
+{
+    const bool loopback = DeviceModePolicy::looksLikeLoopbackInput (s.inputDevice.toStdString());
+    const auto advice = InputHealth::advise (s.inputHealth, loopback);
+    juce::String text = advice.title;
+    int role = advice.isProblem ? (int) Role::danger : (int) Role::textSecondary;
+    if (s.inputHealth == InputHealth::State::ok)
+    {
+        text = "Receiving signal (" + juce::String (s.inputChannels) + (s.inputChannels == 1 ? " channel)" : " channels)");
+        role = (int) Role::success;
+    }
+    if (engine.isMuted())
+    {
+        text = (engine.wasAutoMutedForFeedback() ? "Muted to prevent feedback. " : "Muted. ") + text;
+        role = (int) Role::warning;
+    }
+    micContent->health.setText (text);
+    micContent->health.setColourRole (role);
+}
+
+void MainComponent::updateBanner (const AudioEngine::Status& s)
+{
+    auto reason = BannerReason::none;
+    const bool loopback = DeviceModePolicy::looksLikeLoopbackInput (s.inputDevice.toStdString());
+    const auto advice = InputHealth::advise (s.inputHealth, loopback);
+    if (advice.isProblem && s.inputHealth != dismissedHealth)
+        reason = BannerReason::health;
+    else if (engine.wasAutoMutedForFeedback() && engine.isMuted() && ! feedbackDismissed)
+        reason = BannerReason::feedback;
+    if (! advice.isProblem)
+        dismissedHealth = InputHealth::State::unknown;   // a new problem later shows again
+
+    const auto key = (int) reason * 16 + (int) s.inputHealth;
+    if (reason == bannerReason && (reason == BannerReason::none || banner.getProperties()["key"] == juce::var (key)))
+        return;
+    bannerReason = reason;
+    banner.getProperties().set ("key", key);
+
+    if (reason == BannerReason::health)
+        banner.show (Banner::Kind::error, juce::String (advice.title) + ". " + advice.detail,
+                     "Audio setup", [this] { showAudioSetup(); }, "Copy diagnostics", [this] { copyDiagnostics(); });
+    else if (reason == BannerReason::feedback)
+        banner.show (Banner::Kind::warning,
+                     "No virtual cable found, so the output is probably your speakers: the mic was muted to avoid "
+                     "feedback. Choose an output in Audio setup, or unmute if you're using headphones.",
+                     "Unmute", [this] { engine.setMuted (false); }, "Audio setup", [this] { showAudioSetup(); });
+    banner.setVisible (reason != BannerReason::none);
+    resized();
+}
+
+void MainComponent::setPreviewInputHealth (InputHealth::State s)
+{
+    previewHealth = s;
+    if (preview)
+        setPreviewMode (true);
+}
+
+void MainComponent::setWindowState (const juce::String& state)
+{
+    if (preview || state == ui.windowState)
+        return;
+    ui.windowState = state;
+    engine.setUiSettings (ui);
+}
+
+void MainComponent::copyDiagnostics()
+{
+    juce::SystemClipboard::copyTextToClipboard (engine.getDiagnostics());
+    toasts.show ("Diagnostics copied. Paste them into a GitHub issue or chat.", ToastHost::Kind::success);
+}
+
 void MainComponent::paint (juce::Graphics& g)
 {
     const auto& t = Theme::get();
@@ -735,17 +838,17 @@ void MainComponent::resized()
     outMeter.setBounds (strip.removeFromLeft (26 + Meter::scaleWidth));
 
     auto content = r.reduced (m.space3);
-    if (banner->isVisible())
+    if (banner.isVisible())
     {
-        banner->setBounds (content.removeFromTop (48));
+        banner.setBounds (content.removeFromTop (56));
         content.removeFromTop (m.space2);
     }
-    for (auto* page : { &simplePage, &voicePage, &soundboardPage, &graphPage })
+    for (auto* page : { &mixerPage, &voicePage, &soundboardPage, &graphPage })
         page->setBounds (content);
 
     // Simple
     {
-        auto p = simplePage.getLocalBounds();
+        auto p = mixerPage.getLocalBounds();
         const int rowH = juce::jlimit (104, 150, p.getHeight() / 4);
         micRow->setBounds (p.removeFromTop (rowH));
         sbRow->setBounds (p.removeFromTop (rowH));

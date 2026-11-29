@@ -14,18 +14,29 @@ DevicePanel::DevicePanel (AudioEngine& e) : engine (e)
 {
     for (auto* c : std::initializer_list<juce::Component*> { &modeLabel, &inputLabel, &outputLabel, &rateLabel, &bufferLabel,
                                                              &modeBox, &inputBox, &outputBox, &rateBox, &bufferBox,
-                                                             &autoBuffer, &statusText, &notesText })
+                                                             &autoBuffer, &statusText, &healthText, &notesText,
+                                                             &copyDiagnostics })
         addAndMakeVisible (c);
 
     rateBox.setSearchable (false);
     bufferBox.setSearchable (false);
     modeBox.setSearchable (false);
     notesText.setJustification (juce::Justification::topLeft);
+    healthText.setJustification (juce::Justification::topLeft);
+    copyDiagnostics.setTooltip ("Copies device, input-health and latency details to the clipboard, for bug reports");
+    copyDiagnostics.onClick = [this]
+    {
+        juce::SystemClipboard::copyTextToClipboard (engine.getDiagnostics());
+        copyDiagnostics.setButtonText ("Copied");
+        if (onDiagnosticsCopied)
+            onDiagnosticsCopied();
+    };
     notesText.setText (
         (engine.getPowerThrottlingStatus().isNotEmpty() ? engine.getPowerThrottlingStatus() + ". " : juce::String())
         + "Audio thread: high priority + MMCSS \"Pro Audio\" (set by JUCE's WASAPI backend).\n"
         "Exclusive mode usually gives the lowest latency but locks the device away from other apps. Low Latency Mode "
         "(shared, IAudioClient3) allows small buffers while sharing. Plain Windows Audio uses the ~10 ms engine period.\n"
+        "If the meter stays empty: Windows Settings > Privacy & security > Microphone must allow desktop apps.\n"
         "Mic and output on different devices run on different clocks; the driver may add buffering this app cannot see.\n"
         "Discord/OBS: install VB-Cable, choose \"CABLE Input\" as the output here and \"CABLE Output\" as the mic there "
         "(not yet tested with VB-Cable).");
@@ -46,7 +57,8 @@ DevicePanel::DevicePanel (AudioEngine& e) : engine (e)
 
     engine.getDeviceManager().addChangeListener (this);
     refresh();
-    setSize (600, 400);
+    setSize (620, 470);
+    timerCallback();   // fill the status/health lines immediately
     startTimerHz (4);
 }
 
@@ -64,6 +76,16 @@ void DevicePanel::timerCallback()
     t << s.message;
     statusText.setText (t);
     statusText.setColourRole (s.deviceOpen ? (int) Role::textSecondary : (int) Role::danger);
+
+    const auto advice = InputHealth::advise (s.inputHealth, DeviceModePolicy::looksLikeLoopbackInput (s.inputDevice.toStdString()));
+    juce::String h = "Microphone: ";
+    if (s.inputHealth == InputHealth::State::ok)
+        h << "receiving signal (" << s.inputChannels << (s.inputChannels == 1 ? " channel)" : " channels)");
+    else
+        h << advice.title << (advice.isProblem ? ". " + juce::String (advice.detail) : juce::String());
+    healthText.setText (h);
+    healthText.setColourRole (advice.isProblem ? (int) Role::danger
+                              : s.inputHealth == InputHealth::State::ok ? (int) Role::success : (int) Role::textSecondary);
 }
 
 void DevicePanel::refresh()
@@ -82,7 +104,8 @@ void DevicePanel::refresh()
     if (auto* type = dm.getCurrentDeviceTypeObject())
     {
         for (const auto& name : type->getDeviceNames (true))
-            ins.push_back ({ name, name });
+            ins.push_back ({ name, name, {}, true,
+                             DeviceModePolicy::looksLikeLoopbackInput (name.toStdString()) ? "not a microphone" : "" });
         for (const auto& name : type->getDeviceNames (false))
             outs.push_back ({ name, name, {}, true, DeviceModePolicy::looksLikeVirtualCable (name.toStdString()) ? "virtual cable" : "" });
     }
@@ -139,8 +162,12 @@ void DevicePanel::resized()
     row (bufferLabel, bufferBox);
     autoBuffer.setBounds (r.removeFromTop (m.rowHeight).withTrimmedLeft (120));
     r.removeFromTop (m.space2);
-    statusText.setBounds (r.removeFromTop (22));
-    r.removeFromTop (m.space4 + m.space2);
+    auto st = r.removeFromTop (22);
+    copyDiagnostics.setBounds (st.removeFromRight (copyDiagnostics.getIdealWidth()).withSizeKeepingCentre (copyDiagnostics.getIdealWidth(), 28));
+    statusText.setBounds (st);
+    r.removeFromTop (m.space1);
+    healthText.setBounds (r.removeFromTop (44));
+    r.removeFromTop (m.space4);
     notesText.setBounds (r);
 }
 

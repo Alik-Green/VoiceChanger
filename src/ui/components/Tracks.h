@@ -23,6 +23,10 @@ public:
     void setSubtitle (juce::String s) { subtitle = std::move (s); repaint(); }
     void setTrackColour (juce::Colour c) { colour = c; repaint(); }
     void setSelected (bool s) { selected = s; repaint(); }
+    /** Replaces the fader row with another control (e.g. a Bypass chip). */
+    void setAccessory (juce::Component* c);
+    /** Greys the meter out with a tooltip-style note (no signal tap yet). */
+    void setMeterUnavailable (const juce::String& why);
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -32,6 +36,8 @@ private:
     Icon icon;
     juce::Colour colour;
     bool selected = false;
+    juce::Component* accessory = nullptr;
+    juce::String meterNote;
     IconButton mute { Icon::micOff, "Mute" };
     Meter levelMeter { Meter::Orientation::horizontal, true };
     Fader level { true, -60.0, 12.0, 0.0, 0.1 };

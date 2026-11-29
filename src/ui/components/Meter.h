@@ -17,7 +17,8 @@ namespace vc::ui {
     - dB scale 0 to -60 with optional tick labels.
     - Colours: success up to -12 dB, warning to -3 dB, danger above.
 */
-class Meter final : public juce::Component
+class Meter final : public juce::Component,
+                    public juce::SettableTooltipClient
 {
 public:
     enum class Orientation { vertical, horizontal };

@@ -27,9 +27,10 @@ struct UiSettings
     juce::String themeMode = "dark";        // "dark" | "light" | "high_contrast"
     juce::String accent = "blue";           // preset id or "custom"
     juce::String customAccent = "#5B8CFF";  // used when accent == "custom"
-    juce::String workspace = "simple";      // "simple" | "voice" | "soundboard" | "graph"
+    juce::String workspace = "mixer";       // "mixer" | "voice" | "soundboard" | "eq" | "graph"
     juce::StringArray toolbar;              // ordered toolbar item ids; empty = default set
-    double uiScale = 1.0;
+    double uiScale = 1.0;                   // 0.75 .. 2.0
+    juce::String windowState;               // juce::DocumentWindow state string (size, position, maximised)
 
     bool operator== (const UiSettings&) const = default;
 };
@@ -61,7 +62,7 @@ public:
     const juce::File& getFile() const noexcept { return file; }
 
     /** Schema history: v1 (Phase 1, key "version") = device only; v2 adds "ui". */
-    static constexpr int schemaVersion = 2;
+    static constexpr int schemaVersion = 3;
 
     /** Returns defaults if the file is missing or invalid. Older files are migrated. Never throws. */
     AppSettings load() const;

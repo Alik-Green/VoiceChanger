@@ -15,6 +15,8 @@ class DevicePanel final : public juce::Component,
 {
 public:
     explicit DevicePanel (AudioEngine&);
+    /** Called after diagnostics were copied (e.g. to show a toast). */
+    std::function<void()> onDiagnosticsCopied;
     ~DevicePanel() override;
 
     void refresh();
@@ -31,7 +33,9 @@ private:
         bufferLabel { "Buffer size", TextLabel::Style::secondary };
     Dropdown modeBox, inputBox, outputBox, rateBox, bufferBox;
     juce::ToggleButton autoBuffer { "Auto: smallest buffer without dropouts" };
-    TextLabel statusText { {}, TextLabel::Style::body }, notesText { {}, TextLabel::Style::small };
+    TextLabel statusText { {}, TextLabel::Style::body }, healthText { {}, TextLabel::Style::body },
+        notesText { {}, TextLabel::Style::small };
+    PushButton copyDiagnostics { "Copy diagnostics", PushButton::Kind::ghost };
     bool refreshing = false;
 };
 

@@ -3,6 +3,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "app/AudioEngine.h"
+#include "ui/components/Chrome.h"
 #include "ui/components/Controls.h"
 #include "ui/components/Meter.h"
 #include "ui/components/Overlays.h"
@@ -31,7 +32,7 @@ class MainComponent final : public juce::Component,
                             private juce::ChangeListener
 {
 public:
-    enum class Workspace { simple, voice, soundboard, graph };
+    enum class Workspace { mixer, voice, soundboard, graph };
 
     explicit MainComponent (AudioEngine& engine);
     ~MainComponent() override;
@@ -42,9 +43,15 @@ public:
     void showSettings();
     void showAudioSetup();
     void showAbout();
+    /** Copies AudioEngine::getDiagnostics() to the clipboard and confirms with a toast. */
+    void copyDiagnostics();
+    /** Persists the native window state (juce::DocumentWindow::getWindowStateAsString). */
+    void setWindowState (const juce::String& state);
 
     /** Screenshot/preview mode: fixed meter levels and a sample status, no engine ticks. */
     void setPreviewMode (bool preview);
+    /** Screenshot mode only: the microphone health shown in the sample status. */
+    void setPreviewInputHealth (InputHealth::State s);
 
     /** Applies + persists UI settings (theme, accent, toolbar, workspace). */
     void applyUiSettings (const UiSettings& s, bool persist);
@@ -63,14 +70,18 @@ private:
     void updateTrackContent();
     void bindFader (Fader& f, const char* paramId);
     AudioEngine::Status currentStatus() const;
+    void refreshMicList();
+    void updateMicHealth (const AudioEngine::Status& s);
+    void updateBanner (const AudioEngine::Status& s);
 
     AudioEngine& engine;
     UiSettings ui;
-    Workspace workspace = Workspace::simple;
+    Workspace workspace = Workspace::mixer;
     bool preview = false;
+    InputHealth::State previewHealth = InputHealth::State::ok;
 
     // Top bar
-    SegmentedControl workspaces { { "Simple", "Voice", "Soundboard", "Graph" } };
+    SegmentedControl workspaces { { "Mixer", "Voice", "Soundboard", "Graph" } };
     IconButton settingsButton { Icon::gear, "Settings" }, aboutButton { Icon::info, "About VoiceChanger" };
     PushButton audioSetupButton { "Audio setup", PushButton::Kind::ghost, Icon::speaker };
     ToggleChip bypassChip { "Bypass", Icon::power }, muteChip { "Mute mic", Icon::micOff }, eqChip { "EQ", Icon::eq };
@@ -78,17 +89,21 @@ private:
     TextLabel latencyChip { {}, TextLabel::Style::body };
     juce::Array<juce::Component*> toolbarItems;
 
-    // Feedback banner
-    class Banner;
-    std::unique_ptr<Banner> banner;
+    // Notices: input-health problems, first-launch feedback guard
+    Banner banner;
+    enum class BannerReason { none, health, feedback };
+    BannerReason bannerReason = BannerReason::none;
+    InputHealth::State dismissedHealth = InputHealth::State::unknown;
+    bool feedbackDismissed = false;
+    juce::String micListKey;
 
     // Master strip
     Meter inMeter { Meter::Orientation::vertical, true }, outMeter { Meter::Orientation::vertical, true };
 
     // Workspaces
-    juce::Component simplePage, voicePage, soundboardPage, graphPage;
+    juce::Component mixerPage, voicePage, soundboardPage, graphPage;
 
-    // Simple: track rows
+    // Mixer: track rows
     RowHeader micHeader, sbHeader, outHeader;
     class MicContent;
     class SoundboardContent;

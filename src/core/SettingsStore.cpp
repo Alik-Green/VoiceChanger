@@ -27,6 +27,13 @@ VersionedJsonFile SettingsStore::makeFile() const
               if (! o.hasProperty ("ui"))
                   o.setProperty ("ui", toVar (AppSettings {}).getProperty ("ui", {}));
           } },
+        // v2 -> v3: the "simple" workspace became "mixer"; windowState added (default: centred).
+        { 2, [] (juce::DynamicObject& o)
+          {
+              if (auto* ui = o.getProperty ("ui").getDynamicObject())
+                  if (ui->getProperty ("workspace").toString() == "simple")
+                      ui->setProperty ("workspace", "mixer");
+          } },
     };
     return VersionedJsonFile (file, schemaVersion, std::move (migrations));
 }
@@ -53,6 +60,7 @@ juce::var SettingsStore::toVar (const AppSettings& a)
         toolbar.add (t);
     ui->setProperty ("toolbar", toolbar);
     ui->setProperty ("uiScale", a.ui.uiScale);
+    ui->setProperty ("windowState", a.ui.windowState);
 
     auto* root = new juce::DynamicObject();
     root->setProperty ("schemaVersion", schemaVersion);
@@ -90,6 +98,9 @@ AppSettings SettingsStore::fromVar (const juce::var& v)
         u.customAccent = ui.getProperty ("customAccent", u.customAccent).toString();
         u.workspace    = ui.getProperty ("workspace", u.workspace).toString();
         u.uiScale      = (double) ui.getProperty ("uiScale", u.uiScale);
+        u.windowState  = ui.getProperty ("windowState", u.windowState).toString();
+        if (! juce::StringArray { "mixer", "voice", "soundboard", "eq", "graph" }.contains (u.workspace))
+            u.workspace = "mixer";
         if (auto* arr = ui.getProperty ("toolbar", {}).getArray())
             for (const auto& t : *arr)
                 u.toolbar.add (t.toString());

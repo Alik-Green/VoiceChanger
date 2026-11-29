@@ -2,6 +2,7 @@
 
 #include "core/DeviceModePolicy.h"
 #include "graph/GraphPersistence.h"
+#include "version.h"
 
 namespace vc {
 
@@ -51,6 +52,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
     // bit-exact copy with zero algorithmic latency.
     juce::ScopedNoDenormals noDenormals;
 
+    callbackCount.fetch_add (1, std::memory_order_relaxed);
+    callbackInputChannels.store (numInputChannels, std::memory_order_relaxed);
     inputMeter.pushBlock (inputChannelData, numInputChannels, numSamples);
     graph.process (inputChannelData, numInputChannels, outputChannelData, numOutputChannels, numSamples);
     outputMeter.pushBlock (outputChannelData, numOutputChannels, numSamples);
@@ -92,7 +95,20 @@ juce::AudioDeviceManager::AudioDeviceSetup AudioEngine::makeSetupFor (juce::Audi
         return names[juce::jlimit (0, names.size() - 1, idx)];
     };
 
-    s.inputDeviceName = ins.contains (settings.inputDevice) ? settings.inputDevice : pickDefault (ins, true);
+    if (ins.contains (settings.inputDevice))
+    {
+        s.inputDeviceName = settings.inputDevice;
+    }
+    else
+    {
+        // Never auto-pick a virtual cable / Stereo Mix as the mic: they are
+        // silent or carry the output back in (a common "no mic audio" cause).
+        std::vector<std::string> names;
+        for (const auto& n : ins)
+            names.push_back (n.toStdString());
+        const int idx = DeviceModePolicy::chooseDefaultInput (names, type.getDefaultDeviceIndex (true));
+        s.inputDeviceName = idx >= 0 ? ins[idx] : juce::String();
+    }
 
     if (outs.contains (settings.outputDevice))
     {
@@ -265,6 +281,7 @@ void AudioEngine::tick()
     graph.collectGarbage();
     const double now = nowSeconds();
     saveGraphIfChanged (now);
+    updateInputHealth (now);
     const int xruns = deviceManager.getXRunCount();
 
     if (xruns > lastXruns)
@@ -311,9 +328,35 @@ void AudioEngine::tick()
     }
 }
 
+void AudioEngine::updateInputHealth (double now)
+{
+    if (now - lastHealthCheck < 0.25)
+        return;
+    lastHealthCheck = now;
+
+    auto* device = deviceManager.getCurrentAudioDevice();
+    const auto setup = deviceManager.getAudioDeviceSetup();
+    const juce::String key = deviceManager.getCurrentAudioDeviceType() + "|" + setup.inputDeviceName + "|"
+                           + juce::String (device != nullptr ? device->getCurrentSampleRate() : 0.0) + "|"
+                           + juce::String (device != nullptr ? device->getCurrentBufferSizeSamples() : 0);
+    if (key != healthKey)
+    {
+        healthKey = key;
+        inputHealth.reset (now);
+        inputMeter.left.readHealthAndReset();
+        inputMeter.right.readHealthAndReset();
+    }
+
+    lastInputPeak = std::max (inputMeter.left.readHealthAndReset(), inputMeter.right.readHealthAndReset());
+    const int channels = device != nullptr && setup.inputDeviceName.isNotEmpty()
+                           ? callbackInputChannels.load (std::memory_order_relaxed) : 0;
+    inputHealth.update (now, device != nullptr, channels, lastInputPeak, callbackCount.load (std::memory_order_relaxed));
+}
+
 AudioEngine::Status AudioEngine::getStatus() const
 {
     Status s;
+    s.inputHealth = inputHealth.getState();
     s.deviceType = deviceManager.getCurrentAudioDeviceType();
     s.message = lastMessage;
     s.xruns = deviceManager.getXRunCount();
@@ -329,6 +372,7 @@ AudioEngine::Status AudioEngine::getStatus() const
         s.sampleRate = device->getCurrentSampleRate();
         s.bufferSize = device->getCurrentBufferSizeSamples();
         s.xrunsSupported = device->getXRunCount() >= 0;
+        s.inputChannels = setup.inputDeviceName.isNotEmpty() ? callbackInputChannels.load (std::memory_order_relaxed) : 0;
 
         s.latency.sampleRate = s.sampleRate;
         s.latency.inputSamples = device->getInputLatencyInSamples();
@@ -451,6 +495,67 @@ void AudioEngine::captureAndSaveSettings()
         store.saveDeviceSettings (settings);
         savedSettings = settings;
     }
+}
+
+juce::String AudioEngine::getDiagnostics() const
+{
+    auto healthName = [] (InputHealth::State st) -> juce::String
+    {
+        switch (st)
+        {
+            case InputHealth::State::ok:             return "ok (signal present)";
+            case InputHealth::State::noInputDevice:  return "NO INPUT DEVICE / NO INPUT CHANNELS";
+            case InputHealth::State::noCallbacks:    return "AUDIO CALLBACK NOT RUNNING";
+            case InputHealth::State::digitalSilence: return "DIGITAL SILENCE (every sample is 0)";
+            case InputHealth::State::unknown:        break;
+        }
+        return "checking";
+    };
+
+    juce::String r;
+    r << "VoiceChanger " << VC_VERSION_STRING << " diagnostics\n"
+      << "OS: " << juce::SystemStats::getOperatingSystemName() << "\n"
+      << "JUCE: " << juce::SystemStats::getJUCEVersion() << "\n\n";
+
+    const auto s = getStatus();
+    const auto setup = deviceManager.getAudioDeviceSetup();
+    r << "Device mode: " << s.deviceType << "\n"
+      << "Input device: " << (setup.inputDeviceName.isEmpty() ? juce::String ("<none>") : setup.inputDeviceName) << "\n"
+      << "Output device: " << setup.outputDeviceName << "\n"
+      << "Device open: " << (s.deviceOpen ? "yes" : "no") << "\n";
+    if (auto* device = deviceManager.getCurrentAudioDevice())
+    {
+        const auto inNames = device->getInputChannelNames();
+        const auto active = device->getActiveInputChannels();
+        r << "Sample rate: " << device->getCurrentSampleRate() << " Hz, buffer " << device->getCurrentBufferSizeSamples()
+          << " samples, bit depth " << device->getCurrentBitDepth() << "\n"
+          << "Input channels on device: " << inNames.joinIntoString (", ") << "\n"
+          << "Active input channels (mask): " << active.toString (2) << "\n"
+          << "Active output channels (mask): " << device->getActiveOutputChannels().toString (2) << "\n"
+          << "Latency reported by the driver: in " << s.latency.inputSamples << " / out " << s.latency.outputSamples
+          << " samples; app " << s.latency.appSamples << " samples; total " << juce::String (s.latency.totalMs(), 2) << " ms\n";
+    }
+    r << "Input channels delivered to callback: " << s.inputChannels << "\n"
+      << "Callbacks so far: " << (int) callbackCount.load (std::memory_order_relaxed) << "\n"
+      << "Input health: " << healthName (s.inputHealth) << "\n"
+      << "Last input peak: " << juce::String (LevelMeter::toDecibels (lastInputPeak, -200.0f), 1) << " dBFS\n"
+      << "Mic muted: " << (muted ? "yes" : "no") << (autoMutedForFeedback ? " (auto-muted: no virtual cable found)" : "") << "\n"
+      << "Effect bypassed: " << (isBypassed() ? "yes" : "no") << "\n"
+      << "Dropouts: " << s.xruns << ", CPU " << juce::String (s.cpuLoad * 100.0, 1) << "%\n"
+      << "Status message: " << s.message << "\n"
+      << "Power throttling: " << powerStatus << "\n"
+      << "Settings file: " << store.getFile().getFullPathName() << "\n\n";
+
+    r << "Available devices:\n";
+    for (auto* type : const_cast<juce::AudioDeviceManager&> (deviceManager).getAvailableDeviceTypes())
+    {
+        r << "  [" << type->getTypeName() << "]\n";
+        const auto ins = type->getDeviceNames (true);
+        const auto outs = type->getDeviceNames (false);
+        r << "    inputs (default #" << type->getDefaultDeviceIndex (true) << "): " << ins.joinIntoString (" | ") << "\n"
+          << "    outputs (default #" << type->getDefaultDeviceIndex (false) << "): " << outs.joinIntoString (" | ") << "\n";
+    }
+    return r;
 }
 
 } // namespace vc

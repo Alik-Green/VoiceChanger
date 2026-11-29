@@ -47,9 +47,9 @@ Palette lightPalette()
     p.text = rgb (0x1B1D22);
     p.textSecondary = rgb (0x5F6572);
     p.textDisabled = rgb (0xA4A9B3);
-    p.success = rgb (0x16A766);
-    p.warning = rgb (0xB7791F);
-    p.danger = rgb (0xD93C3C);
+    p.success = rgb (0x0F7B4A);   // AA (>= 4.5:1) as text on every light surface
+    p.warning = rgb (0x8F5B00);
+    p.danger = rgb (0xC42B2B);
     p.meterBackground = rgb (0xE4E6EB);
     return p;
 }
@@ -79,9 +79,9 @@ const std::vector<AccentPreset>& accentPresets()
     static const std::vector<AccentPreset> presets {
         { "blue", "Blue", rgb (0x5B8CFF), rgb (0x2F6BEB) },
         { "violet", "Violet", rgb (0x9B7BFF), rgb (0x7048E8) },
-        { "teal", "Teal", rgb (0x2EC4B6), rgb (0x0F8C80) },
-        { "green", "Green", rgb (0x4CC771), rgb (0x1E8E46) },
-        { "orange", "Orange", rgb (0xFF9548), rgb (0xC75F12) },
+        { "teal", "Teal", rgb (0x2EC4B6), rgb (0x0B7A70) },
+        { "green", "Green", rgb (0x4CC771), rgb (0x17773A) },
+        { "orange", "Orange", rgb (0xFF9548), rgb (0xA84E0C) },
         { "pink", "Pink", rgb (0xFF6FAE), rgb (0xC9387A) },
     };
     return presets;
@@ -180,8 +180,14 @@ Argb withAlpha (Argb c, float alpha) noexcept
 
 Argb readableOn (Argb background) noexcept
 {
-    const Argb white = rgb (0xFFFFFF), black = rgb (0x111216);
-    return contrastRatio (white, background) >= contrastRatio (black, background) ? white : black;
+    // Prefer a soft black; fall back to pure black when that is what it takes to
+    // reach AA (4.5:1). max(white, pure black) is >= 4.58:1 for ANY colour.
+    const Argb white = rgb (0xFFFFFF), softBlack = rgb (0x111216), black = rgb (0x000000);
+    const double w = contrastRatio (white, background);
+    const double sb = contrastRatio (softBlack, background);
+    if (w >= sb)
+        return w >= 4.5 || w >= contrastRatio (black, background) ? white : black;
+    return sb >= 4.5 ? softBlack : black;
 }
 
 bool parseHex (const std::string& s, Argb& out) noexcept

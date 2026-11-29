@@ -22,6 +22,10 @@ set(VC_TEST_CASES
   settings_json_round_trip
   buffer_size_tuner_steps_up_on_xruns_then_settles
   device_mode_policy_prefers_lowest_latency
+  default_microphone_skips_virtual_cables_and_loopback
+  input_health_advice_names_the_windows_fixes
+  input_health_detects_silent_and_missing_microphones
+  level_meter_health_reader_is_independent
   offline_selftest_passes
   allocation_guard_detects_allocations
   realtime_path_does_not_allocate
@@ -41,6 +45,7 @@ set(VC_TEST_CASES
   graph_oversized_callback_is_chunked
   graph_concurrent_plan_swaps_are_safe
   settings_v1_file_from_phase1_migrates_to_current
+  settings_v2_file_from_phase3_migrates_to_current
   settings_v2_round_trip_and_sanitising
   versioned_json_runs_migration_chain_and_handles_newer_files
   graph_file_round_trips_and_merges_into_current_chain

@@ -39,6 +39,8 @@ public:
     static juce::Colour toColour (theme::Argb a) noexcept { return juce::Colour (a); }
 
     juce::Font font (float size, bool bold = false) const;
+    /** "Segoe UI" on Windows, the platform default sans-serif elsewhere. */
+    static juce::String uiTypefaceName();
     juce::Font small (bool bold = false) const { return font (current.metrics.fontSmall, bold); }
     juce::Font body (bool bold = false) const { return font (current.metrics.fontBody, bold); }
     juce::Font title (bool bold = true) const { return font (current.metrics.fontTitle, bold); }

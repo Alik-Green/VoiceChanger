@@ -97,7 +97,8 @@ struct DropdownItem
     Searchable dropdown: a button showing the current item; clicking opens a
     themed popup with a search field (type to filter, arrows + Enter, Esc).
 */
-class Dropdown final : public juce::Component
+class Dropdown final : public juce::Component,
+                       public juce::SettableTooltipClient
 {
 public:
     Dropdown();

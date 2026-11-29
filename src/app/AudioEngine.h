@@ -2,6 +2,7 @@
 
 #include <juce_audio_devices/juce_audio_devices.h>
 
+#include "core/InputHealth.h"
 #include "core/BufferSizeTuner.h"
 #include "core/LatencyBreakdown.h"
 #include "core/LevelMeter.h"
@@ -37,7 +38,13 @@ public:
         bool xrunsSupported = true;   // false if the driver can't report them natively
         double cpuLoad = 0.0;         // proportion of the callback period
         juce::String message;         // last error / tuner state
+        int inputChannels = 0;        // channels the callback actually receives
+        InputHealth::State inputHealth = InputHealth::State::unknown;
     };
+
+    /** Plain-text report of devices, setup and input health, for bug reports
+        ("Copy diagnostics"). Message thread. */
+    juce::String getDiagnostics() const;
 
     /** `graphFileToUse`: where the graph (EQ, mixer, limiter values) persists;
         default = app-data/graph.json. */
@@ -122,6 +129,13 @@ private:
     GraphRuntime graph;
     bool muted = false;
     StereoLevelMeter inputMeter, outputMeter, soundboardMeter;
+    std::atomic<std::uint32_t> callbackCount { 0 };
+    std::atomic<int> callbackInputChannels { 0 };
+    InputHealth inputHealth;
+    juce::String healthKey;
+    double lastHealthCheck = 0.0;
+    float lastInputPeak = 0.0f;
+    void updateInputHealth (double now);
     juce::File graphFile;
     juce::String lastSavedGraph;
     double lastGraphCheck = 0.0;

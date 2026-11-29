@@ -230,12 +230,19 @@ if(VC_BUILD_APP)
     src/ui/components/Controls.cpp
     src/ui/components/Overlays.cpp
     src/ui/components/Tracks.cpp
+    src/ui/components/Chrome.cpp
     src/ui/panels/DevicePanel.cpp
     src/ui/panels/EqPanel.cpp
     src/ui/panels/GraphView.cpp
     src/ui/panels/SettingsPanel.cpp
   )
   target_link_libraries(VoiceChanger PRIVATE VoiceChanger::vc_core)
+  if(WIN32)
+    # DwmSetWindowAttribute (themed title bar) + the app manifest (per-monitor
+    # DPI awareness v2). MSVC merges .manifest sources into the embedded manifest.
+    target_link_libraries(VoiceChanger PRIVATE dwmapi)
+    target_sources(VoiceChanger PRIVATE src/app/VoiceChanger.manifest)
+  endif()
 
   if(MSVC)
     target_compile_options(VoiceChanger PRIVATE /W4)

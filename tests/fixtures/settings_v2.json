@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 2,
+  "device": {
+    "type": "Windows Audio (Exclusive Mode)",
+    "input": "Microphone (Realtek(R) Audio)",
+    "output": "Speakers (Realtek(R) Audio)",
+    "sampleRate": 48000.0,
+    "bufferSize": 0,
+    "autoBufferSize": true,
+    "muted": true
+  },
+  "ui": {
+    "theme": "dark",
+    "accent": "teal",
+    "customAccent": "#5B8CFF",
+    "workspace": "simple",
+    "toolbar": [
+      "audio_setup",
+      "bypass",
+      "mute",
+      "stop_all",
+      "latency"
+    ],
+    "uiScale": 1.0
+  }
+}

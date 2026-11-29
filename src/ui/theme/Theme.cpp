@@ -41,9 +41,18 @@ juce::Colour Theme::c (Role r) const noexcept
     return toColour (p.text);
 }
 
+juce::String Theme::uiTypefaceName()
+{
+   #if JUCE_WINDOWS
+    return "Segoe UI";   // Windows system UI font (Vista+); JUCE falls back to the default sans-serif if missing
+   #else
+    return juce::Font::getDefaultSansSerifFontName();
+   #endif
+}
+
 juce::Font Theme::font (float size, bool bold) const
 {
-    return juce::Font (juce::FontOptions (size, bold ? juce::Font::bold : juce::Font::plain));
+    return juce::Font (juce::FontOptions (uiTypefaceName(), size, bold ? juce::Font::bold : juce::Font::plain));
 }
 
 juce::Colour Theme::hoverOf (juce::Colour base) const noexcept

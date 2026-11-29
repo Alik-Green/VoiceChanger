@@ -29,6 +29,23 @@ RowHeader::RowHeader (juce::String n, Icon i, juce::Colour c) : name (std::move 
     addAndMakeVisible (levelText);
 }
 
+void RowHeader::setAccessory (juce::Component* c)
+{
+    accessory = c;
+    level.setVisible (c == nullptr);
+    levelText.setVisible (c == nullptr);
+    if (c != nullptr)
+        addAndMakeVisible (c);
+    resized();
+}
+
+void RowHeader::setMeterUnavailable (const juce::String& why)
+{
+    meterNote = why;
+    levelMeter.setAlpha (why.isEmpty() ? 1.0f : 0.35f);
+    levelMeter.setTooltip (why);
+}
+
 void RowHeader::paint (juce::Graphics& g)
 {
     const auto& t = Theme::get();
@@ -69,7 +86,12 @@ void RowHeader::resized()
     r.removeFromTop (6);
     levelMeter.setBounds (r.removeFromTop (10));
     r.removeFromTop (6);
-    auto f = r.removeFromTop (24);
+    auto f = r.removeFromTop (26);
+    if (accessory != nullptr)
+    {
+        accessory->setBounds (f);
+        return;
+    }
     levelText.setBounds (f.removeFromRight (58));
     level.setBounds (f);
 }

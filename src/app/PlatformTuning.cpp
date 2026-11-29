@@ -8,6 +8,7 @@
   #define NOMINMAX
  #endif
  #include <windows.h>
+ #include <dwmapi.h>
 #endif
 
 namespace vc::platform {
@@ -61,11 +62,53 @@ std::string disablePowerThrottling()
     return "Power throttling opt-out FAILED (error " + std::to_string (GetLastError()) + ")";
 }
 
+std::string applyWindowFrameTheme (void* nativeHandle, bool dark, std::uint32_t captionArgb,
+                                   std::uint32_t captionTextArgb, std::uint32_t borderArgb)
+{
+    auto hwnd = static_cast<HWND> (nativeHandle);
+    if (hwnd == nullptr)
+        return "no window";
+
+    // DWMWINDOWATTRIBUTE values (dwmapi.h, Windows SDK 10.0.22000+). Literal
+    // values so this builds with any SDK; older Windows ignores unknown ones.
+    constexpr DWORD kUseImmersiveDarkMode = 20;          // DWMWA_USE_IMMERSIVE_DARK_MODE (Win10 20H1+, Win11)
+    constexpr DWORD kUseImmersiveDarkModeBefore20H1 = 19; // undocumented value used by Win10 1809-1909
+    constexpr DWORD kBorderColor = 34;                    // DWMWA_BORDER_COLOR (Win11)
+    constexpr DWORD kCaptionColor = 35;                   // DWMWA_CAPTION_COLOR (Win11)
+    constexpr DWORD kTextColor = 36;                      // DWMWA_TEXT_COLOR (Win11)
+
+    auto toColorRef = [] (std::uint32_t argb) -> COLORREF
+    {
+        return RGB ((argb >> 16) & 0xFF, (argb >> 8) & 0xFF, argb & 0xFF);
+    };
+
+    std::string accepted;
+    const BOOL useDark = dark ? TRUE : FALSE;
+    if (SUCCEEDED (DwmSetWindowAttribute (hwnd, kUseImmersiveDarkMode, &useDark, sizeof (useDark))))
+        accepted += "dark-mode ";
+    else if (SUCCEEDED (DwmSetWindowAttribute (hwnd, kUseImmersiveDarkModeBefore20H1, &useDark, sizeof (useDark))))
+        accepted += "dark-mode(19) ";
+
+    const COLORREF caption = toColorRef (captionArgb), text = toColorRef (captionTextArgb), border = toColorRef (borderArgb);
+    if (SUCCEEDED (DwmSetWindowAttribute (hwnd, kCaptionColor, &caption, sizeof (caption))))
+        accepted += "caption ";
+    if (SUCCEEDED (DwmSetWindowAttribute (hwnd, kTextColor, &text, sizeof (text))))
+        accepted += "text ";
+    if (SUCCEEDED (DwmSetWindowAttribute (hwnd, kBorderColor, &border, sizeof (border))))
+        accepted += "border ";
+    return accepted.empty() ? "none" : accepted;
+}
+
 #else
 
 std::string disablePowerThrottling()
 {
     return "Power throttling opt-out: Windows only (no-op on this platform)";
+}
+
+std::string applyWindowFrameTheme (void*, bool, std::uint32_t, std::uint32_t, std::uint32_t)
+{
+    return "Windows only";
 }
 
 #endif

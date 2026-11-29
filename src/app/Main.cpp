@@ -7,6 +7,9 @@
 //   VoiceChanger.exe --list-device-modes
 //                                 lists the audio device types ("Device modes")
 //                                 compiled into this build, without opening any device
+//   VoiceChanger.exe --diagnostics
+//                                 opens the saved/default devices for ~4 s, then prints
+//                                 the device + microphone-health report (no window)
 //   VoiceChanger.exe --screenshot <dir>
 //                                 renders every workspace/theme offscreen to PNGs
 //                                 (UI review; opens no audio device, saves nothing)
@@ -27,7 +30,8 @@
 
 namespace vc {
 
-class MainWindow final : public juce::DocumentWindow
+class MainWindow final : public juce::DocumentWindow,
+                         private juce::ChangeListener
 {
 public:
     MainWindow (AudioEngine& engine, juce::LookAndFeel& lnf)
@@ -36,16 +40,48 @@ public:
     {
         setLookAndFeel (&lnf);
         setUsingNativeTitleBar (true);
-        setContentOwned (new ui::MainComponent (engine), true);
+        content = new ui::MainComponent (engine);
+        setContentOwned (content, true);
         setResizable (true, true);
-        setResizeLimits (900, 600, 4096, 4096);
-        centreWithSize (getWidth(), getHeight());
+        setResizeLimits (minWidth, minHeight, 8192, 8192);
+
+        // Restore size/position/maximised; fall back to centred if the saved
+        // position is off every connected monitor (JUCE constrains it).
+        const auto saved = engine.getUiSettings().windowState;
+        if (saved.isEmpty() || ! restoreWindowStateFromString (saved))
+            centreWithSize (getWidth(), getHeight());
         setVisible (true);
+        applyFrameTheme();
+        ui::Theme::get().addChangeListener (this);
     }
 
-    ~MainWindow() override { setLookAndFeel (nullptr); }
+    ~MainWindow() override
+    {
+        ui::Theme::get().removeChangeListener (this);
+        setLookAndFeel (nullptr);
+    }
 
-    void closeButtonPressed() override { juce::JUCEApplication::getInstance()->systemRequestedQuit(); }
+    void closeButtonPressed() override
+    {
+        content->setWindowState (getWindowStateAsString());
+        juce::JUCEApplication::getInstance()->systemRequestedQuit();
+    }
+
+    static constexpr int minWidth = 960, minHeight = 620;
+
+private:
+    void changeListenerCallback (juce::ChangeBroadcaster*) override { applyFrameTheme(); }
+
+    /** Dark/light native title bar and frame matching the theme (Windows 10 1809+ / 11). */
+    void applyFrameTheme()
+    {
+        if (auto* peer = getPeer())
+            platform::applyWindowFrameTheme (peer->getNativeHandle(), ui::Theme::get().mode() != theme::Mode::light,
+                                             ui::col (ui::Role::panel).getARGB(), ui::col (ui::Role::text).getARGB(),
+                                             ui::col (ui::Role::divider).getARGB());
+    }
+
+    ui::MainComponent* content = nullptr;
 };
 
 class VoiceChangerApplication final : public juce::JUCEApplication
@@ -72,6 +108,7 @@ public:
                             "  --version   print version and exit\n"
                             "  --selftest  run the offline self-test (no window, no audio device)\n"
                             "  --list-device-modes  list audio device modes in this build (opens no device)\n"
+                            "  --diagnostics        open the audio devices for ~4 s and print a device/mic report\n"
                             "  --screenshot <dir>   render the UI offscreen to PNG files (no audio device)\n");
             finishHeadless (0);
             return;
@@ -90,6 +127,16 @@ public:
             }
             console::write (out);
             finishHeadless (0);
+            return;
+        }
+
+        if (args.contains ("--diagnostics"))
+        {
+            console::write ("Opening audio devices for 4 seconds - make some noise into the microphone...\n");
+            engine = std::make_unique<AudioEngine>();
+            engine->setPowerThrottlingStatus (platform::disablePowerThrottling());
+            engine->start();
+            diagnosticsRunner = std::make_unique<DiagnosticsRunner> (*this);
             return;
         }
 
@@ -127,6 +174,7 @@ public:
 
     void shutdown() override
     {
+        diagnosticsRunner = nullptr;
         mainWindow = nullptr;
         engine = nullptr;
         juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
@@ -136,6 +184,28 @@ public:
     void systemRequestedQuit() override { quit(); }
 
 private:
+    /** Headless --diagnostics: ticks the engine (input health) then prints the report. */
+    class DiagnosticsRunner final : private juce::Timer
+    {
+    public:
+        explicit DiagnosticsRunner (VoiceChangerApplication& a) : app (a) { startTimer (50); }
+
+    private:
+        void timerCallback() override
+        {
+            app.engine->tick();
+            if (++ticks < 4000 / 50)
+                return;
+            stopTimer();
+            console::write (app.engine->getDiagnostics().toStdString() + "\n");
+            app.finishHeadless (0);
+        }
+        VoiceChangerApplication& app;
+        int ticks = 0;
+    };
+
+    std::unique_ptr<DiagnosticsRunner> diagnosticsRunner;
+
     /** Offscreen UI render for design review. Uses a throwaway graph file and
         preview mode (no settings are written, no device is opened). */
     bool renderScreenshots (const juce::File& dir)
@@ -179,7 +249,7 @@ private:
                 s.accent = juce::String (mode) == "light" ? "violet" : "blue";
                 mc.applyUiSettings (s, false);
                 mc.setPreviewMode (true);
-                for (auto w : { ui::MainComponent::Workspace::simple, ui::MainComponent::Workspace::voice,
+                for (auto w : { ui::MainComponent::Workspace::mixer, ui::MainComponent::Workspace::voice,
                                 ui::MainComponent::Workspace::soundboard, ui::MainComponent::Workspace::graph })
                 {
                     mc.setWorkspace (w, false);
@@ -190,7 +260,10 @@ private:
             s.accent = "teal";
             s.toolbar = { "audio_setup", "bypass", "mute", "eq", "stop_all", "latency" };
             mc.applyUiSettings (s, false);
-            mc.setWorkspace (ui::MainComponent::Workspace::simple, false);
+            mc.setWorkspace (ui::MainComponent::Workspace::mixer, false);
+            mc.setPreviewInputHealth (InputHealth::State::digitalSilence);
+            save ("dark_mixer_mic_blocked");
+            mc.setPreviewInputHealth (InputHealth::State::ok);
             mc.showSettings();
             save ("dark_settings_dialog");
             mc.showAudioSetup();

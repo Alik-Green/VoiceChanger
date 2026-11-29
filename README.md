@@ -50,10 +50,33 @@ find a virtual cable, it **starts with the mic muted** to avoid speaker feedback
 | `--version` | Print the version and exit |
 | `--selftest` | Offline self-test: no window, no audio device. Exits 0 on pass, 1 on fail. Prints a report |
 | `--list-device-modes` | List the audio device modes compiled into this build (opens no device) |
+| `--diagnostics` | Open the saved/default audio devices for ~4 s and print a device + microphone-health report (no window) |
 | `--screenshot <dir>` | Render every workspace in each theme to PNGs offscreen, for UI review. Opens no device and writes no settings |
 
 `VoiceChanger.exe` is a GUI app. When piping its output in PowerShell, use
 `.\VoiceChanger.exe --selftest | Out-String` so the shell waits for it.
+
+### Troubleshooting: no microphone sound
+
+Choose the microphone in the **Microphone** row of the Mixer view: the **Input device** dropdown is
+always visible there. The line under it shows what the app detects, and a red banner explains any
+problem:
+
+| What the app says | Usual cause and fix |
+|---|---|
+| *The microphone is sending pure silence* | Windows is blocking microphone access. Open **Settings → Privacy & security → Microphone**, turn on **Microphone access** and **Let desktop apps access your microphone**. Also check any mute switch on the mic or headset |
+| *The selected input is not a microphone* | A virtual cable ("CABLE Output") or **Stereo Mix** is selected. These are silent unless something plays into them. Pick your real mic (they're labelled "not a microphone" in the list) |
+| *No microphone selected* | Choose one in the dropdown. If the list is empty, check that the mic is plugged in and enabled in **Settings → System → Sound → Input** |
+| *The audio device stopped responding* | Another app may hold the device in exclusive mode, or it was unplugged. Try **Windows Audio** (shared) as the Device mode in Audio setup |
+| *Muted to prevent feedback* | On first launch without a virtual cable the mic starts muted. Click **Unmute** in the banner (use headphones) or pick an output in Audio setup |
+
+On first launch the app now prefers your Windows default microphone, but skips virtual cables and
+Stereo Mix in favour of a real input.
+
+To report a problem, click **Copy diagnostics** (in the banner or in Audio setup) and paste the
+text. Or run `.\VoiceChanger.exe --diagnostics | Out-String`. It lists the device mode, the selected
+devices, input channels, callback count, input health, the last input peak, the mute state and
+every available device.
 
 ---
 
@@ -201,6 +224,8 @@ commercially, check for yourself.
 
 ## Licensing
 
+- **This project's source code is MIT-licensed** (see [`LICENSE`](LICENSE)). The exe it builds
+  also contains JUCE, so the points below apply to the exe as a whole.
 - **JUCE is dual-licensed: AGPLv3 or commercial.** This project uses JUCE under the **AGPLv3**.
   A public repository that distributes a JUCE-based exe must comply with the AGPLv3, including
   making the complete corresponding source available to everyone who receives the exe, **unless you

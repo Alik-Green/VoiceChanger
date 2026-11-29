@@ -39,7 +39,16 @@ public:
                && ! peakValue.compare_exchange_weak (prev, peak, std::memory_order_relaxed))
         {
         }
+        // Second, independent reader (input health check) - one more CAS per block.
+        float prev2 = healthPeak.load (std::memory_order_relaxed);
+        while (peak > prev2
+               && ! healthPeak.compare_exchange_weak (prev2, peak, std::memory_order_relaxed))
+        {
+        }
     }
+
+    /** Message thread, independent of readAndReset(): peak since the last call. */
+    float readHealthAndReset() noexcept { return healthPeak.exchange (0.0f, std::memory_order_relaxed); }
 
     /** Message thread. Returns the peak since the last call, then resets it. */
     float readAndReset() noexcept { return peakValue.exchange (0.0f, std::memory_order_relaxed); }
@@ -51,6 +60,7 @@ public:
 
 private:
     std::atomic<float> peakValue { 0.0f };
+    std::atomic<float> healthPeak { 0.0f };
 };
 
 /** Two LevelMeters (left/right). Mono sources feed both. REAL-TIME SAFE push. */
