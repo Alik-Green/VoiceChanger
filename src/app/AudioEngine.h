@@ -5,7 +5,7 @@
 #include "core/BufferSizeTuner.h"
 #include "core/LatencyBreakdown.h"
 #include "core/LevelMeter.h"
-#include "core/PassthroughProcessor.h"
+#include "graph/GraphRuntime.h"
 #include "core/SettingsStore.h"
 
 #include <atomic>
@@ -46,7 +46,7 @@ public:
     void start();
 
     /** Call ~30x per second from the UI timer: buffer auto-tuning, xrun tracking. */
-    void tick();
+    void tick();   // also frees retired graph plans
 
     Status getStatus() const;
 
@@ -61,15 +61,19 @@ public:
     bool isAutoBufferSize() const noexcept { return settings.autoBufferSize; }
 
     void setMuted (bool shouldMute);
-    bool isMuted() const noexcept { return passthrough.isMuted(); }
+    bool isMuted() const noexcept { return muted; }
 
-    /** Bypass = clean zero-latency passthrough. In Phase 1 there is no effect
-        yet, so the path is always the bypass path; the flag is kept for the UI. */
+    /** Bypass = the voice effect is skipped (Tier A: zero latency). Until the
+        effect node arrives (Phase 4) the path is always the bypass path. */
     void setBypassed (bool shouldBypass) noexcept { bypassed.store (shouldBypass); }
     bool isBypassed() const noexcept { return bypassed.load(); }
 
     LevelMeter& getInputMeter() noexcept { return inputMeter; }
     LevelMeter& getOutputMeter() noexcept { return outputMeter; }
+
+    /** The live node graph (message thread). Node parameters are atomics and
+        may be changed directly from the UI. */
+    GraphRuntime& getGraph() noexcept { return graph; }
 
     const juce::String& getPowerThrottlingStatus() const noexcept { return powerStatus; }
     void setPowerThrottlingStatus (juce::String s) { powerStatus = std::move (s); }
@@ -104,7 +108,10 @@ private:
     bool tunerPending = false;
     double tunerStartAt = 0.0;
 
-    PassthroughProcessor passthrough;
+    void applyMute (bool shouldMute);
+
+    GraphRuntime graph;
+    bool muted = false;
     LevelMeter inputMeter, outputMeter;
     std::atomic<bool> bypassed { true };
 

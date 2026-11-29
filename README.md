@@ -3,10 +3,11 @@
 A low-latency desktop voice changer and soundboard for Windows, written in C++20 with
 [JUCE](https://juce.com) 8 and CMake.
 
-> **Status: Stage 1, Phase 1 (foundation).** The app opens your audio devices and passes the
-> microphone straight to the output with **zero added latency**. It has level meters, a latency
-> breakdown and a dropout counter. The effect library, EQ and soundboard arrive in later phases
-> (see [Roadmap](#roadmap)).
+> **Status: Stage 1, Phase 2 (graph core).** The app opens your audio devices and runs the
+> microphone through a node graph (Mic → Input EQ → Mixer → Output EQ → Limiter → Out) inside the
+> audio callback with **zero added latency**. With the EQ off it is a bit-exact copy. It has level
+> meters, a latency breakdown and a dropout counter. The EQ UI, effect library and soundboard
+> arrive in later phases (see [Roadmap](#roadmap)).
 
 **Latency comes first.** In Tier A (Bypass, or EQ only) the app adds **zero** algorithmic latency:
 total latency is just the audio device's own buffering. Voice effects (Tier B) add measured,
@@ -208,12 +209,48 @@ commercially, check for yourself.
 
 ---
 
+## Audio graph
+
+The live path is a small node graph, compiled into a flat plan for the audio thread.
+
+- **Nodes** (`src/graph/IAudioNode.h`) declare ports, parameters (descriptors that drive an
+  auto-generated UI), latency and bypass. Parameters are atomics: any thread may set them.
+- **`NodeGraph`** is the data model: topological sort (Kahn), cycle rejection, validation, JSON.
+- **`CompiledPlan`** pre-allocates every buffer. Linear chains run **in place** in one buffer and
+  the last buffer is the device output itself, so Tier A costs one copy, like a plain passthrough.
+  Bypassed nodes, and an EQ with every band off, are **skipped entirely** (bit-exact, no latency).
+  Plan latency is the **critical path** (longest path), not the sum of all nodes.
+- **`GraphEngine`** swaps plans with one atomic exchange at the start of a block. The old plan is
+  freed later on the message thread, never on the audio thread.
+- Delay compensation between parallel paths with different latencies is **not done yet** (TODO,
+  Stage 2). The plan reports each mismatch (`computeCompensationReport`).
+
+Built-in node types: `input`, `output`, `eq`, `mixer`, `add`, `limiter`. `pitch_shift` and
+`soundboard_source` join in Phases 4 and 5. A disabled "Neural Voice (coming soon)" entry is
+registered for the Stage 2 graph editor.
+
+Graph JSON (`schemaVersion` 1):
+
+```json
+{"schemaVersion": 1,
+ "nodes": [{"id": "in_eq", "type": "eq", "params": {"p1_on": 1, "p1_gain": 4.5}, "pos": [160, 0], "bypassed": false}],
+ "connections": [{"from": "mic:out0", "to": "in_eq:in0"}]}
+```
+
+Several connections into one input port are summed.
+
+The limiter has **no lookahead** (zero latency): attack is instant and output never exceeds the
+ceiling (default −1 dBFS); very fast peaks are reduced abruptly, which can distort slightly.
+Below the ceiling it leaves samples untouched.
+
+---
+
 ## Roadmap
 
 | Phase | Content |
 |---|---|
-| 1 (in progress) | Repo, CI, release pipeline, device layer, Tier A passthrough, meters, latency readout, `--selftest` |
-| 2 | Graph core: `IAudioNode`, `NodeGraph`, compiled plan, registry, JSON, branching test |
+| 1 (done, `v0.0.1-alpha.1`) | Repo, CI, release pipeline, device layer, Tier A passthrough, meters, latency readout, `--selftest` |
+| 2 (in progress) | Graph core: `IAudioNode`, `NodeGraph`, compiled plan, registry, JSON, branching test |
 | 3 | Input/Output parametric EQ (minimum-phase biquads, zero latency) |
 | 4 | Pitch Shift (Signalsmith Stretch) with latency/quality modes, effect library |
 | 5 | Soundboard: MP3/WAV/FLAC/OGG/AIFF, pads, voice pool, limiter, faders |

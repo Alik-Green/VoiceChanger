@@ -289,7 +289,7 @@ BottomBar::BottomBar (AudioEngine& e) : engine (e)
 
     bypassButton.setClickingTogglesState (true);
     bypassButton.setToggleState (engine.isBypassed(), juce::dontSendNotification);
-    bypassButton.setTooltip ("Clean, zero-latency mic passthrough. (Phase 1 has no effect yet, so the path is always clean.)");
+    bypassButton.setTooltip ("Skip the voice effect: clean, zero-latency path. (The effect arrives in Phase 4.)");
     bypassButton.onClick = [this] { engine.setBypassed (bypassButton.getToggleState()); };
 
     muteButton.setClickingTogglesState (true);

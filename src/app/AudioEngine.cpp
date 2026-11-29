@@ -13,7 +13,12 @@ constexpr double xrunWarningSeconds = 3.0;   // "recent dropouts" window for the
 
 } // namespace
 
-AudioEngine::AudioEngine() = default;
+AudioEngine::AudioEngine()
+{
+    const auto error = graph.setGraph (buildStageOneGraph());
+    jassert (error.empty());
+    juce::ignoreUnused (error);
+}
 
 AudioEngine::~AudioEngine()
 {
@@ -32,18 +37,21 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
 {
     // REAL-TIME CRITICAL: no allocation, locks, I/O or logging below.
     // The live path is processed directly in the device callback: Tier A
-    // passthrough, zero algorithmic latency.
+    // runs in the callback; with the effect bypassed and EQ off the graph is a
+    // bit-exact copy with zero algorithmic latency.
     juce::ScopedNoDenormals noDenormals;
 
     inputMeter.pushBlock (inputChannelData, numInputChannels, numSamples);
-    passthrough.process (inputChannelData, numInputChannels, outputChannelData, numOutputChannels, numSamples);
+    graph.process (inputChannelData, numInputChannels, outputChannelData, numOutputChannels, numSamples);
     outputMeter.pushBlock (outputChannelData, numOutputChannels, numSamples);
 }
 
 void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
 {
     // Called before callbacks start (device stopped), so preparing here is safe.
-    passthrough.prepare (device->getCurrentSampleRate(), device->getCurrentBufferSizeSamples());
+    // Head-room for drivers that deliver bigger callbacks than advertised; the
+    // engine also splits oversized callbacks, so this only affects efficiency.
+    graph.prepare (device->getCurrentSampleRate(), juce::jmax (1024, device->getCurrentBufferSizeSamples()));
 }
 
 void AudioEngine::audioDeviceStopped() {}
@@ -146,7 +154,7 @@ void AudioEngine::start()
     settings = store.loadDeviceSettings();
     const bool firstLaunch = ! store.getFile().existsAsFile();
 
-    passthrough.setMuted (settings.muted);
+    applyMute (settings.muted);
     deviceManager.addAudioCallback (this);
     deviceManager.addChangeListener (this);
 
@@ -179,7 +187,7 @@ void AudioEngine::start()
         if (! DeviceModePolicy::looksLikeVirtualCable (out.toStdString()))
         {
             // Mic -> speakers on first launch would howl. Start muted.
-            passthrough.setMuted (true);
+            applyMute (true);
             settings.muted = true;
             autoMutedForFeedback = true;
         }
@@ -232,6 +240,7 @@ void AudioEngine::restartTuner()
 
 void AudioEngine::tick()
 {
+    graph.collectGarbage();
     const double now = nowSeconds();
     const int xruns = deviceManager.getXRunCount();
 
@@ -301,7 +310,7 @@ AudioEngine::Status AudioEngine::getStatus() const
         s.latency.sampleRate = s.sampleRate;
         s.latency.inputSamples = device->getInputLatencyInSamples();
         s.latency.outputSamples = device->getOutputLatencyInSamples();
-        s.latency.appSamples = PassthroughProcessor::getLatencySamples();
+        s.latency.appSamples = graph.getLatencySamples();
     }
 
     return s;
@@ -376,10 +385,17 @@ void AudioEngine::setAutoBufferSize (bool shouldAutoTune)
 
 void AudioEngine::setMuted (bool shouldMute)
 {
-    passthrough.setMuted (shouldMute);
+    applyMute (shouldMute);
     settings.muted = shouldMute;
     autoMutedForFeedback = false;
     captureAndSaveSettings();
+}
+
+void AudioEngine::applyMute (bool shouldMute)
+{
+    muted = shouldMute;
+    if (auto mixer = graph.getNode (chain::mixer))
+        mixer->setParameter ("mic_mute", shouldMute ? 1.0f : 0.0f);
 }
 
 void AudioEngine::changeListenerCallback (juce::ChangeBroadcaster*)
@@ -405,7 +421,7 @@ void AudioEngine::captureAndSaveSettings()
             settings.bufferSize = device->getCurrentBufferSizeSamples();
     }
 
-    settings.muted = passthrough.isMuted();
+    settings.muted = muted;
 
     if (settings != savedSettings)
     {
