@@ -37,6 +37,10 @@ private:
         notesText { {}, TextLabel::Style::small };
     PushButton copyDiagnostics { "Copy diagnostics", PushButton::Kind::ghost };
     bool refreshing = false;
+    juce::String refreshKey;
+    /** Runs a device change after the popup has closed and repainted
+        (opening a Windows audio device blocks for a moment). */
+    void deferDeviceChange (std::function<void()> change);
 };
 
 } // namespace vc::ui

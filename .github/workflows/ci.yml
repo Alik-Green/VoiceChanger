@@ -108,7 +108,7 @@ jobs:
       - name: Test
         run: ctest --preset windows-release
 
-      - name: Headless checks (self-test, version, device modes, static CRT)
+      - name: Headless checks (self-tests, version, device modes, static CRT)
         shell: pwsh
         run: >
           ./scripts/verify-windows-exe.ps1

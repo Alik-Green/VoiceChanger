@@ -245,6 +245,45 @@ TEST (default_microphone_skips_virtual_cables_and_loopback)
     CHECK (! DeviceModePolicy::looksLikeLoopbackInput ("Headset Microphone (Arctis 7 Chat)"));
 }
 
+TEST (device_open_attempts_fall_back_to_shared_mode)
+{
+    using P = DeviceModePolicy;
+    const std::vector<std::string> types { P::shared, P::exclusive, P::lowLatency, "DirectSound" };
+    const std::string mic = "Headset Microphone (CORSAIR HS80)", out = "SteelSeries Sonar - Gaming", def = "Speakers";
+
+    auto a = P::openAttempts (P::lowLatency, mic, out, def, types);
+    CHECK_EQ (a.size(), (size_t) 3);
+    CHECK (a[0] == (P::OpenAttempt { P::lowLatency, mic, out }));
+    CHECK (a[1] == (P::OpenAttempt { P::shared, mic, out }));
+    CHECK (a[2] == (P::OpenAttempt { P::shared, mic, def }));
+    for (const auto& x : a)
+        CHECK (x.input == mic);   // never silently swaps the microphone
+
+    // Already shared + default output: one attempt, no duplicates.
+    a = P::openAttempts (P::shared, mic, def, def, types);
+    CHECK_EQ (a.size(), (size_t) 1);
+
+    // Unknown requested mode is skipped.
+    a = P::openAttempts ("ASIO", mic, out, out, types);
+    CHECK_EQ (a.size(), (size_t) 1);
+    CHECK (a[0].type == P::shared);
+
+    // Nothing to open.
+    CHECK (P::openAttempts (P::shared, "", "", "", types).empty());
+}
+
+TEST (device_really_open_check_catches_created_but_unopened)
+{
+    using P = DeviceModePolicy;
+    CHECK (P::checkReallyOpen (true, true, true, 48000.0, true, 1, true, 2).empty());
+    CHECK (P::checkReallyOpen (true, true, true, 48000.0, false, 0, true, 2).empty());   // output only
+    // The v0.1.0-alpha.3 field report: object exists, 0 Hz, no channels.
+    CHECK (! P::checkReallyOpen (true, false, false, 0.0, true, 0, false, 0).empty());
+    CHECK (! P::checkReallyOpen (true, true, true, 48000.0, true, 0, true, 2).empty());
+    CHECK (! P::checkReallyOpen (true, true, false, 48000.0, true, 1, true, 2).empty());
+    CHECK (! P::checkReallyOpen (false, false, false, 0.0, true, 0, true, 0).empty());
+}
+
 TEST (input_health_advice_names_the_windows_fixes)
 {
     using S = InputHealth::State;

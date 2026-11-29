@@ -248,9 +248,18 @@ MainComponent::MainComponent (AudioEngine& e)
     micContent->onOpen = [this] { setWorkspace (Workspace::voice); };
     micContent->device.onChange = [this] (const juce::String& id)
     {
-        engine.setInputDevice (id == "<none>" ? juce::String() : id);
-        micListKey = {};
-        refreshMicList();
+        micContent->health.setText ("Opening the microphone...");
+        // After the popup has closed and repainted: opening a Windows audio
+        // device blocks the message thread for a moment.
+        juce::Component::SafePointer<MainComponent> safe (this);
+        juce::Timer::callAfterDelay (40, [safe, id]
+        {
+            if (safe == nullptr)
+                return;
+            safe->engine.setInputDevice (id);
+            safe->micListKey = {};
+            safe->refreshMicList();
+        });
     };
     sbContent = std::make_unique<SoundboardContent>();
     outContent = std::make_unique<OutputContent>();
@@ -499,8 +508,7 @@ void MainComponent::setPreviewMode (bool p)
         const auto st = currentStatus();
         updateStatus (st);
         updateTrackContent();
-        micContent->device.setItems ({ { "<none>", "None (soundboard only)" },
-                                       { st.inputDevice, st.inputDevice },
+        micContent->device.setItems ({ { st.inputDevice, st.inputDevice },
                                        { "Stereo Mix (Realtek(R) Audio)", "Stereo Mix (Realtek(R) Audio)", {}, true, "not a microphone" } });
         micContent->device.setSelectedId (st.inputDevice);
         updateMicHealth (st);
@@ -538,6 +546,14 @@ AudioEngine::Status MainComponent::currentStatus() const
 //==============================================================================
 void MainComponent::timerCallback()
 {
+    const double frameStart = juce::Time::getMillisecondCounterHiRes();
+    struct FrameTimer
+    {
+        AudioEngine& e;
+        double t0;
+        ~FrameTimer() { e.noteUiFrame (juce::Time::getMillisecondCounterHiRes() - t0); }
+    } frameTimer { engine, frameStart };
+
     engine.tick();
     const auto s = engine.getStatus();
     updateStatus (s);
@@ -630,19 +646,19 @@ void MainComponent::refreshMicList()
         return;
     auto& dm = engine.getDeviceManager();
     auto* type = dm.getCurrentDeviceTypeObject();
-    const auto current = dm.getAudioDeviceSetup().inputDeviceName;
+    const auto current = engine.getChosenDevices().inputDevice;   // not JUCE's (cleared on failure)
     const auto names = type != nullptr ? type->getDeviceNames (true) : juce::StringArray();
     const auto key = dm.getCurrentAudioDeviceType() + "|" + current + "|" + names.joinIntoString ("|");
     if (key == micListKey)
         return;
     micListKey = key;
 
-    std::vector<DropdownItem> items { { "<none>", "None (soundboard only)" } };
+    std::vector<DropdownItem> items;
     for (const auto& name : names)
         items.push_back ({ name, name, {}, true,
                            DeviceModePolicy::looksLikeLoopbackInput (name.toStdString()) ? "not a microphone" : "" });
     micContent->device.setItems (items);
-    micContent->device.setSelectedId (current.isEmpty() ? "<none>" : current);
+    micContent->device.setSelectedId (current);
 }
 
 void MainComponent::updateMicHealth (const AudioEngine::Status& s)

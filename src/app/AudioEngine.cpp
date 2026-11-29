@@ -15,9 +15,13 @@ constexpr double xrunWarningSeconds = 3.0;   // "recent dropouts" window for the
 
 } // namespace
 
-AudioEngine::AudioEngine (juce::File graphFileToUse)
-    : graphFile (graphFileToUse == juce::File() ? GraphPersistence::defaultFile() : graphFileToUse)
+AudioEngine::AudioEngine (juce::File graphFileToUse) : AudioEngine (std::move (graphFileToUse), {}, {}) {}
+
+AudioEngine::AudioEngine (juce::File graphFileToUse, juce::File settingsFileToUse, DeviceTypeFactory deviceTypes)
+    : store (settingsFileToUse == juce::File() ? SettingsStore().getFile() : settingsFileToUse),
+      graphFile (graphFileToUse == juce::File() ? GraphPersistence::defaultFile() : graphFileToUse)
 {
+    deviceManager.factory = std::move (deviceTypes);
     auto initial = GraphPersistence::loadStageOne (graphFile);
     auto error = graph.setGraph (initial);
     if (! error.empty())
@@ -80,98 +84,214 @@ juce::AudioIODeviceType* AudioEngine::findType (const juce::String& name)
     return nullptr;
 }
 
-juce::AudioDeviceManager::AudioDeviceSetup AudioEngine::makeSetupFor (juce::AudioIODeviceType& type) const
+AudioEngine::Choice AudioEngine::resolveChoice (const juce::String& typeName)
 {
-    juce::AudioDeviceManager::AudioDeviceSetup s;
+    Choice c { typeName, settings.inputDevice, settings.outputDevice };
+    auto* type = findType (typeName);
+    if (type == nullptr)
+        return c;
 
-    const auto ins  = type.getDeviceNames (true);
-    const auto outs = type.getDeviceNames (false);
+    const auto ins  = type->getDeviceNames (true);
+    const auto outs = type->getDeviceNames (false);
 
-    auto pickDefault = [&type] (const juce::StringArray& names, bool forInput) -> juce::String
+    if (! ins.contains (c.input))
     {
-        if (names.isEmpty())
-            return {};
-        const int idx = type.getDefaultDeviceIndex (forInput);
-        return names[juce::jlimit (0, names.size() - 1, idx)];
-    };
-
-    if (ins.contains (settings.inputDevice))
-    {
-        s.inputDeviceName = settings.inputDevice;
-    }
-    else
-    {
+        c.inputMissing = c.input.isNotEmpty();
         // Never auto-pick a virtual cable / Stereo Mix as the mic: they are
         // silent or carry the output back in (a common "no mic audio" cause).
         std::vector<std::string> names;
         for (const auto& n : ins)
             names.push_back (n.toStdString());
-        const int idx = DeviceModePolicy::chooseDefaultInput (names, type.getDefaultDeviceIndex (true));
-        s.inputDeviceName = idx >= 0 ? ins[idx] : juce::String();
+        const int idx = DeviceModePolicy::chooseDefaultInput (names, type->getDefaultDeviceIndex (true));
+        c.input = idx >= 0 ? ins[idx] : juce::String();
     }
 
-    if (outs.contains (settings.outputDevice))
+    if (! outs.contains (c.output))
     {
-        s.outputDeviceName = settings.outputDevice;
-    }
-    else
-    {
-        s.outputDeviceName = pickDefault (outs, false);
-
+        c.outputMissing = c.output.isNotEmpty();
+        c.output = outs.isEmpty() ? juce::String()
+                                  : outs[juce::jlimit (0, outs.size() - 1, type->getDefaultDeviceIndex (false))];
         // First launch: prefer a virtual cable (e.g. VB-Cable) as the output,
         // since that's how the app is used as a mic for Discord/OBS.
         if (settings.outputDevice.isEmpty())
             for (const auto& name : outs)
                 if (DeviceModePolicy::looksLikeVirtualCable (name.toStdString()))
                 {
-                    s.outputDeviceName = name;
+                    c.output = name;
                     break;
                 }
     }
-
-    s.sampleRate = settings.sampleRate > 0.0 ? settings.sampleRate : 48000.0;
-    s.bufferSize = settings.bufferSize;  // 0 = device default; auto-tuning picks the smallest later
-    s.useDefaultInputChannels = true;
-    s.useDefaultOutputChannels = true;
-    return s;
+    return c;
 }
 
-juce::String AudioEngine::openType (const juce::String& typeName)
+bool AudioEngine::isDeviceRunning() const
 {
-    auto* type = findType (typeName);
-    if (type == nullptr)
-        return "Device mode not available: " + typeName;
+    auto* device = deviceManager.getCurrentAudioDevice();
+    return device != nullptr && device->isOpen() && device->isPlaying() && device->getCurrentSampleRate() > 0.0;
+}
 
-    const auto setup = makeSetupFor (*type);
-    if (setup.inputDeviceName.isEmpty() && setup.outputDeviceName.isEmpty())
-        return "No devices found for " + typeName;
+juce::String AudioEngine::verifyRunning (bool wantInput, bool wantOutput) const
+{
+    auto* device = deviceManager.getCurrentAudioDevice();
+    const auto problem = DeviceModePolicy::checkReallyOpen (
+        device != nullptr, device != nullptr && device->isOpen(), device != nullptr && device->isPlaying(),
+        device != nullptr ? device->getCurrentSampleRate() : 0.0,
+        wantInput, device != nullptr ? device->getActiveInputChannels().countNumberOfSetBits() : 0,
+        wantOutput, device != nullptr ? device->getActiveOutputChannels().countNumberOfSetBits() : 0);
+    return juce::String (problem);
+}
 
-    juce::String error;
+void AudioEngine::logOpen (const juce::String& what, const juce::String& result, double ms)
+{
+    openLog.push_back ({ juce::Time::getCurrentTime().toString (false, true, true, true), what,
+                         result.isEmpty() ? juce::String ("OK") : result, ms });
+    if (openLog.size() > 12)
+        openLog.erase (openLog.begin());
+    slowestOpenMs = juce::jmax (slowestOpenMs, ms);
+}
 
-    if (! started && deviceManager.getCurrentAudioDevice() == nullptr
-        && deviceManager.getCurrentAudioDeviceType().isEmpty())
+juce::String AudioEngine::openExactly (const juce::String& type, const juce::String& input, const juce::String& output,
+                                       double rate, int bufferSize, const juce::String& reason)
+{
+    const double t0 = nowSeconds();
+
+    // Explicit masks: JUCE otherwise derives the channels from its remembered
+    // state, and a setup with zero channels is "created but never opened"
+    // while reporting success (the v0.1.0-alpha.3 silent-mic bug).
+    juce::XmlElement xml ("DEVICESETUP");
+    xml.setAttribute ("deviceType", type);
+    xml.setAttribute ("audioInputDeviceName", input);
+    xml.setAttribute ("audioOutputDeviceName", output);
+    if (rate > 0.0)
+        xml.setAttribute ("audioDeviceRate", rate);
+    if (bufferSize > 0)
+        xml.setAttribute ("audioDeviceBufferSize", bufferSize);
+    xml.setAttribute ("audioDeviceInChans", input.isNotEmpty() ? "11" : "0");    // first two channels (a mono mic opens 1)
+    xml.setAttribute ("audioDeviceOutChans", output.isNotEmpty() ? "11" : "0");
+
+    // closeAudioDevice() first: setAudioDeviceSetup() returns early for an
+    // unchanged setup even when the device never opened. initialise() from XML
+    // also avoids setCurrentAudioDeviceType()'s 1.5 s message-thread sleep and
+    // its probing of every endpoint.
+    deviceManager.closeAudioDevice();
+    auto error = deviceManager.initialise (input.isNotEmpty() ? 2 : 0, output.isNotEmpty() ? 2 : 0, &xml, false);
+    if (error.isEmpty())
+        error = verifyRunning (input.isNotEmpty(), output.isNotEmpty());
+    if (error.isNotEmpty())
+        deviceManager.closeAudioDevice();
+
+    healthKey = {};                          // input health restarts its grace period
+    lastCallbackSeenAt = nowSeconds();
+    logOpen (type + " | in: " + (input.isEmpty() ? juce::String ("-") : input) + " | out: "
+                 + (output.isEmpty() ? juce::String ("-") : output) + (reason.isNotEmpty() ? " (" + reason + ")" : juce::String()),
+             error, (nowSeconds() - t0) * 1000.0);
+    return error;
+}
+
+juce::String AudioEngine::openWithFallback (const juce::StringArray& typeOrder, const juce::String& reason)
+{
+    std::vector<std::string> available;
+    for (auto* t : deviceManager.getAvailableDeviceTypes())
+        available.push_back (t->getTypeName().toStdString());
+
+    juce::String defaultOutput;
+    if (auto* sharedType = findType (DeviceModePolicy::shared))
     {
-        // First open: initialise straight into the requested type, so no
-        // other (default) device is opened and closed first.
-        juce::XmlElement xml ("DEVICESETUP");
-        xml.setAttribute ("deviceType", typeName);
-        xml.setAttribute ("audioInputDeviceName", setup.inputDeviceName);
-        xml.setAttribute ("audioOutputDeviceName", setup.outputDeviceName);
-        xml.setAttribute ("audioDeviceRate", setup.sampleRate);
-        xml.setAttribute ("audioDeviceBufferSize", setup.bufferSize);
-        error = deviceManager.initialise (2, 2, &xml, false);
+        const auto outs = sharedType->getDeviceNames (false);
+        if (! outs.isEmpty())
+            defaultOutput = outs[juce::jlimit (0, outs.size() - 1, sharedType->getDefaultDeviceIndex (false))];
     }
-    else
+
+    std::vector<DeviceModePolicy::OpenAttempt> attempts;
+    juce::String wantedOutput;
+    bool substituted = false;
+    for (const auto& type : typeOrder)
     {
-        if (deviceManager.getCurrentAudioDeviceType() != typeName)
-            deviceManager.setCurrentAudioDeviceType (typeName, true);
-
-        error = deviceManager.setAudioDeviceSetup (setup, true);
+        const auto c = resolveChoice (type);
+        substituted = substituted || c.inputMissing || c.outputMissing;
+        if (wantedOutput.isEmpty())
+            wantedOutput = c.output;
+        for (auto& a : DeviceModePolicy::openAttempts (type.toStdString(), c.input.toStdString(), c.output.toStdString(),
+                                                       defaultOutput.toStdString(), available))
+            if (std::find (attempts.begin(), attempts.end(), a) == attempts.end())
+                attempts.push_back (std::move (a));
     }
 
-    if (error.isEmpty() && deviceManager.getCurrentAudioDevice() == nullptr)
-        error = "Device did not open";
+    if (attempts.empty())
+    {
+        deviceManager.closeAudioDevice();
+        activeType = activeInput = activeOutput = {};
+        return lastMessage = "No audio devices found. Check that your headset or mic is connected.";
+    }
 
+    juce::StringArray failures;
+    for (const auto& a : attempts)
+    {
+        const juce::String type (a.type), in (a.input), out (a.output);
+        const auto error = openExactly (type, in, out, settings.sampleRate, settings.autoBufferSize ? 0 : settings.bufferSize, reason);
+        if (error.isNotEmpty())
+        {
+            failures.add (type + (out != wantedOutput ? " (output " + out + ")" : juce::String()) + ": "
+                          + error.replace ("\n", " "));
+            continue;
+        }
+
+        // The mode fallback is remembered (so the next launch doesn't retry a mode
+        // that can't open these devices). Device names are only adopted when the
+        // user had none saved: a substitute for an unplugged headset is temporary.
+        settings.deviceType = type;
+        if (settings.inputDevice.isEmpty())
+            settings.inputDevice = in;
+        if (settings.outputDevice.isEmpty())
+            settings.outputDevice = out;
+        activeType = type;
+        activeInput = in;
+        activeOutput = out;
+        switchBackPending = substituted;
+        retryDelay = 2.0;
+        nextRetryAt = 0.0;
+        juce::StringArray notes;
+        if (substituted)
+            notes.add ("your saved " + juce::String (in != settings.inputDevice ? "microphone" : "output")
+                       + " isn't connected; using " + (in != settings.inputDevice ? in : out) + " until it's back");
+        if (! failures.isEmpty())
+            notes.add ("using " + type + (out != wantedOutput ? " with output " + out : juce::String())
+                       + " because: " + failures.joinIntoString ("; "));
+        lastMessage = notes.isEmpty() ? juce::String() : notes.joinIntoString (". ").substring (0, 1).toUpperCase()
+                                                             + notes.joinIntoString (". ").substring (1);
+        return {};
+    }
+
+    activeType = activeInput = activeOutput = {};
+    return lastMessage = "Couldn't open the audio devices. " + failures.joinIntoString ("; ");
+}
+
+juce::String AudioEngine::changeLiveSetup (double rate, int bufferSize)
+{
+    if (! isDeviceRunning())
+        return "No device running";
+
+    const double t0 = nowSeconds();
+    const auto before = deviceManager.getAudioDeviceSetup();
+    auto setup = before;
+    if (rate > 0.0)
+        setup.sampleRate = rate;
+    if (bufferSize > 0)
+        setup.bufferSize = bufferSize;
+
+    auto error = deviceManager.setAudioDeviceSetup (setup, true);
+    if (error.isEmpty())
+        error = verifyRunning (setup.inputDeviceName.isNotEmpty(), setup.outputDeviceName.isNotEmpty());
+    logOpen ("change to " + juce::String ((int) setup.sampleRate) + " Hz / " + juce::String (setup.bufferSize) + " samples",
+             error, (nowSeconds() - t0) * 1000.0);
+
+    if (error.isNotEmpty())
+    {
+        // Put back exactly what was running before.
+        openExactly (settings.deviceType, settings.inputDevice, settings.outputDevice, before.sampleRate, before.bufferSize,
+                     "restore after failed change");
+    }
+    healthKey = {};
     return error;
 }
 
@@ -184,33 +304,24 @@ void AudioEngine::start()
     deviceManager.addAudioCallback (this);
     deviceManager.addChangeListener (this);
 
-    std::vector<std::string> available;
-    for (auto* t : deviceManager.getAvailableDeviceTypes())
-        available.push_back (t->getTypeName().toStdString());
-
-    auto candidates = DeviceModePolicy::candidates (available);
+    juce::StringArray order;
     if (settings.deviceType.isNotEmpty())
-        candidates.insert (candidates.begin(), settings.deviceType.toStdString());
-
-    juce::StringArray failures;
-    for (const auto& c : candidates)
     {
-        const auto error = openType (c);
-        if (error.isEmpty())
-            break;
-        failures.add (juce::String (c) + ": " + error);
+        order.add (settings.deviceType);
     }
-
-    if (deviceManager.getCurrentAudioDevice() == nullptr)
-        lastMessage = "No audio device could be opened. " + failures.joinIntoString ("; ");
-    else if (! failures.isEmpty())
-        lastMessage = "Fell back to " + deviceManager.getCurrentAudioDeviceType()
-                      + " (" + failures.joinIntoString ("; ") + ")";
+    else
+    {
+        std::vector<std::string> available;
+        for (auto* t : deviceManager.getAvailableDeviceTypes())
+            available.push_back (t->getTypeName().toStdString());
+        for (const auto& c : DeviceModePolicy::candidates (available))
+            order.add (c);
+    }
+    openWithFallback (order, "start");
 
     if (firstLaunch)
     {
-        const auto out = deviceManager.getAudioDeviceSetup().outputDeviceName;
-        if (! DeviceModePolicy::looksLikeVirtualCable (out.toStdString()))
+        if (! DeviceModePolicy::looksLikeVirtualCable (settings.outputDevice.toStdString()))
         {
             // Mic -> speakers on first launch would howl. Start muted.
             applyMute (true);
@@ -220,37 +331,25 @@ void AudioEngine::start()
     }
 
     started = true;
-
-    if (deviceManager.getCurrentAudioDevice() != nullptr && settings.autoBufferSize)
+    if (isDeviceRunning() && settings.autoBufferSize)
     {
         if (settings.bufferSize == 0)
             applySmallestBufferAndStartTuner();
         else
             restartTuner();
     }
-
     captureAndSaveSettings();
 }
 
 void AudioEngine::applySmallestBufferAndStartTuner()
 {
-    if (auto* device = deviceManager.getCurrentAudioDevice())
+    if (isDeviceRunning())
     {
+        auto* device = deviceManager.getCurrentAudioDevice();
         const auto available = device->getAvailableBufferSizes();
         const int smallest = BufferSizeTuner::smallestUsable ({ available.begin(), available.end() });
-
         if (smallest > 0 && smallest != device->getCurrentBufferSizeSamples())
-        {
-            auto setup = deviceManager.getAudioDeviceSetup();
-            const int previous = setup.bufferSize;
-            setup.bufferSize = smallest;
-
-            if (deviceManager.setAudioDeviceSetup (setup, true).isNotEmpty())
-            {
-                setup.bufferSize = previous;
-                deviceManager.setAudioDeviceSetup (setup, true);
-            }
-        }
+            changeLiveSetup (0.0, smallest);   // restores the previous size on failure
     }
     restartTuner();
 }
@@ -258,7 +357,7 @@ void AudioEngine::applySmallestBufferAndStartTuner()
 void AudioEngine::restartTuner()
 {
     tuner.stop();
-    tunerPending = settings.autoBufferSize && deviceManager.getCurrentAudioDevice() != nullptr;
+    tunerPending = settings.autoBufferSize && isDeviceRunning();
     // The xrun baseline is taken after a grace period so start-up glitches of
     // a freshly (re)opened device don't count (see tick()).
     tunerStartAt = nowSeconds() + tunerGraceSeconds;
@@ -276,12 +375,73 @@ void AudioEngine::saveGraphIfChanged (double now)
         lastSavedGraph = json;
 }
 
+void AudioEngine::noteUiFrame (double ms) noexcept
+{
+    slowestUiFrameMs = juce::jmax (slowestUiFrameMs, ms);
+    if (ms > 50.0)
+        ++slowUiFrames;
+}
+
+void AudioEngine::watchdog (double now)
+{
+    if (! started || now - lastWatchdog < 0.5)
+        return;
+    lastWatchdog = now;
+
+    const auto cb = callbackCount.load (std::memory_order_relaxed);
+    if (cb != lastSeenCallbacks)
+    {
+        lastSeenCallbacks = cb;
+        lastCallbackSeenAt = now;
+    }
+
+    const bool running = isDeviceRunning();
+    const bool stalled = running && now - lastCallbackSeenAt > 2.5;
+    if (running && ! stalled)
+    {
+        retryDelay = 2.0;
+        // A saved device that was unplugged is back: switch to it.
+        if (switchBackPending && now >= nextRetryAt)
+        {
+            nextRetryAt = now + 2.0;
+            if (auto* type = findType (settings.deviceType))
+            {
+                const bool inBack = settings.inputDevice != activeInput && type->getDeviceNames (true).contains (settings.inputDevice);
+                const bool outBack = settings.outputDevice != activeOutput && type->getDeviceNames (false).contains (settings.outputDevice);
+                if (inBack || outBack)
+                {
+                    ++automaticReopens;
+                    if (openWithFallback ({ settings.deviceType }, "saved device reconnected").isEmpty())
+                        restartTuner();
+                }
+            }
+        }
+        return;
+    }
+    if (now < nextRetryAt)
+        return;
+
+    // Device lost (unplugged, wireless headset asleep, taken by another app) or
+    // never opened: reopen the user's choice, backing off up to 30 s.
+    ++automaticReopens;
+    const auto error = openWithFallback ({ settings.deviceType }, stalled ? "audio stopped" : "device not running");
+    nextRetryAt = nowSeconds() + retryDelay;
+    retryDelay = juce::jmin (retryDelay * 2.0, 30.0);
+    if (error.isEmpty())
+    {
+        restartTuner();
+        captureAndSaveSettings();
+    }
+}
+
 void AudioEngine::tick()
 {
+    const double t0 = nowSeconds();
     graph.collectGarbage();
     const double now = nowSeconds();
     saveGraphIfChanged (now);
     updateInputHealth (now);
+    watchdog (now);
     const int xruns = deviceManager.getXRunCount();
 
     if (xruns > lastXruns)
@@ -291,41 +451,37 @@ void AudioEngine::tick()
     if (tunerPending && now >= tunerStartAt)
     {
         tunerPending = false;
-        if (auto* device = deviceManager.getCurrentAudioDevice())
+        if (isDeviceRunning())
         {
+            auto* device = deviceManager.getCurrentAudioDevice();
             const auto available = device->getAvailableBufferSizes();
             tuner.start ({ available.begin(), available.end() }, device->getCurrentBufferSizeSamples(), now, xruns);
         }
-        return;
     }
-
-    if (! tuner.isActive())
-        return;
-
-    switch (tuner.update (now, xruns))
+    else if (tuner.isActive())
     {
-        case BufferSizeTuner::Action::StepUp:
+        switch (tuner.update (now, xruns))
         {
-            auto setup = deviceManager.getAudioDeviceSetup();
-            lastMessage = "Dropouts at " + juce::String (tuner.getCurrentSize()) + " samples, trying "
-                          + juce::String (tuner.getRecommendedSize());
-            setup.bufferSize = tuner.getRecommendedSize();
-            deviceManager.setAudioDeviceSetup (setup, true);
-            restartTuner();
-            break;
+            case BufferSizeTuner::Action::StepUp:
+                lastMessage = "Dropouts at " + juce::String (tuner.getCurrentSize()) + " samples, trying "
+                              + juce::String (tuner.getRecommendedSize());
+                changeLiveSetup (0.0, tuner.getRecommendedSize());
+                restartTuner();
+                break;
+            case BufferSizeTuner::Action::Settled:
+                settings.bufferSize = tuner.getCurrentSize();
+                lastMessage = "Buffer size settled at " + juce::String (settings.bufferSize)
+                              + " samples (no dropouts detected)";
+                captureAndSaveSettings();
+                break;
+            case BufferSizeTuner::Action::GaveUp:
+                lastMessage = "Dropouts even at the largest buffer size. Try another device mode.";
+                break;
+            case BufferSizeTuner::Action::None:
+                break;
         }
-        case BufferSizeTuner::Action::Settled:
-            settings.bufferSize = tuner.getCurrentSize();
-            lastMessage = "Buffer size settled at " + juce::String (settings.bufferSize)
-                          + " samples (no dropouts detected)";
-            captureAndSaveSettings();
-            break;
-        case BufferSizeTuner::Action::GaveUp:
-            lastMessage = "Dropouts even at the largest buffer size. Try another device mode.";
-            break;
-        case BufferSizeTuner::Action::None:
-            break;
     }
+    slowestTickMs = juce::jmax (slowestTickMs, (nowSeconds() - t0) * 1000.0);
 }
 
 void AudioEngine::updateInputHealth (double now)
@@ -335,8 +491,7 @@ void AudioEngine::updateInputHealth (double now)
     lastHealthCheck = now;
 
     auto* device = deviceManager.getCurrentAudioDevice();
-    const auto setup = deviceManager.getAudioDeviceSetup();
-    const juce::String key = deviceManager.getCurrentAudioDeviceType() + "|" + setup.inputDeviceName + "|"
+    const juce::String key = activeType + "|" + activeInput + "|"
                            + juce::String (device != nullptr ? device->getCurrentSampleRate() : 0.0) + "|"
                            + juce::String (device != nullptr ? device->getCurrentBufferSizeSamples() : 0);
     if (key != healthKey)
@@ -348,9 +503,9 @@ void AudioEngine::updateInputHealth (double now)
     }
 
     lastInputPeak = std::max (inputMeter.left.readHealthAndReset(), inputMeter.right.readHealthAndReset());
-    const int channels = device != nullptr && setup.inputDeviceName.isNotEmpty()
+    const int channels = device != nullptr && activeInput.isNotEmpty()
                            ? callbackInputChannels.load (std::memory_order_relaxed) : 0;
-    inputHealth.update (now, device != nullptr, channels, lastInputPeak, callbackCount.load (std::memory_order_relaxed));
+    inputHealth.update (now, isDeviceRunning(), channels, lastInputPeak, callbackCount.load (std::memory_order_relaxed));
 }
 
 AudioEngine::Status AudioEngine::getStatus() const
@@ -362,17 +517,17 @@ AudioEngine::Status AudioEngine::getStatus() const
     s.xruns = deviceManager.getXRunCount();
     s.xrunsRecently = (nowSeconds() - lastXrunTime) < xrunWarningSeconds;
     s.cpuLoad = deviceManager.getCpuUsage();
+    s.inputDevice = activeInput;
+    s.outputDevice = activeOutput;
 
-    if (auto* device = deviceManager.getCurrentAudioDevice())
+    if (isDeviceRunning())
     {
-        const auto setup = deviceManager.getAudioDeviceSetup();
+        auto* device = deviceManager.getCurrentAudioDevice();
         s.deviceOpen = true;
-        s.inputDevice = setup.inputDeviceName;
-        s.outputDevice = setup.outputDeviceName;
         s.sampleRate = device->getCurrentSampleRate();
         s.bufferSize = device->getCurrentBufferSizeSamples();
         s.xrunsSupported = device->getXRunCount() >= 0;
-        s.inputChannels = setup.inputDeviceName.isNotEmpty() ? callbackInputChannels.load (std::memory_order_relaxed) : 0;
+        s.inputChannels = activeInput.isNotEmpty() ? callbackInputChannels.load (std::memory_order_relaxed) : 0;
 
         s.latency.sampleRate = s.sampleRate;
         s.latency.inputSamples = device->getInputLatencyInSamples();
@@ -385,42 +540,34 @@ AudioEngine::Status AudioEngine::getStatus() const
 
 void AudioEngine::setDeviceType (const juce::String& typeName)
 {
-    if (typeName == deviceManager.getCurrentAudioDeviceType())
+    if (typeName == settings.deviceType && isDeviceRunning() && typeName == deviceManager.getCurrentAudioDeviceType())
         return;
-
-    const auto error = openType (typeName);
-    lastMessage = error.isEmpty() ? juce::String() : "Could not open " + typeName + ": " + error;
-
-    if (settings.autoBufferSize)
+    settings.deviceType = typeName;
+    if (openWithFallback ({ typeName }, "device mode changed").isEmpty() && settings.autoBufferSize)
         applySmallestBufferAndStartTuner();
     captureAndSaveSettings();
 }
 
 void AudioEngine::setInputDevice (const juce::String& name)
 {
-    auto setup = deviceManager.getAudioDeviceSetup();
-    setup.inputDeviceName = name;
-    lastMessage = deviceManager.setAudioDeviceSetup (setup, true);
-    if (settings.autoBufferSize)
+    settings.inputDevice = name;
+    if (openWithFallback ({ settings.deviceType }, "microphone changed").isEmpty() && settings.autoBufferSize)
         applySmallestBufferAndStartTuner();
     captureAndSaveSettings();
 }
 
 void AudioEngine::setOutputDevice (const juce::String& name)
 {
-    auto setup = deviceManager.getAudioDeviceSetup();
-    setup.outputDeviceName = name;
-    lastMessage = deviceManager.setAudioDeviceSetup (setup, true);
-    if (settings.autoBufferSize)
+    settings.outputDevice = name;
+    if (openWithFallback ({ settings.deviceType }, "output changed").isEmpty() && settings.autoBufferSize)
         applySmallestBufferAndStartTuner();
     captureAndSaveSettings();
 }
 
 void AudioEngine::setSampleRate (double rate)
 {
-    auto setup = deviceManager.getAudioDeviceSetup();
-    setup.sampleRate = rate;
-    lastMessage = deviceManager.setAudioDeviceSetup (setup, true);
+    settings.sampleRate = rate;
+    lastMessage = changeLiveSetup (rate, 0);
     restartTuner();
     captureAndSaveSettings();
 }
@@ -428,10 +575,9 @@ void AudioEngine::setSampleRate (double rate)
 void AudioEngine::setBufferSize (int samples)
 {
     settings.autoBufferSize = false;
+    settings.bufferSize = samples;
     tuner.stop();
-    auto setup = deviceManager.getAudioDeviceSetup();
-    setup.bufferSize = samples;
-    lastMessage = deviceManager.setAudioDeviceSetup (setup, true);
+    lastMessage = changeLiveSetup (0.0, samples);
     captureAndSaveSettings();
 }
 
@@ -467,7 +613,10 @@ void AudioEngine::applyMute (bool shouldMute)
 
 void AudioEngine::changeListenerCallback (juce::ChangeBroadcaster*)
 {
-    captureAndSaveSettings();
+    // Deliberately NOT copied into the saved settings: after a failure JUCE's
+    // own setup has cleared device names, and saving that silently replaced
+    // the user's choice (v0.1.0-alpha.3: output became empty). The watchdog
+    // reopens the saved choice instead.
 }
 
 void AudioEngine::captureAndSaveSettings()
@@ -475,19 +624,14 @@ void AudioEngine::captureAndSaveSettings()
     if (! started)
         return;
 
-    const auto setup = deviceManager.getAudioDeviceSetup();
-    settings.deviceType = deviceManager.getCurrentAudioDeviceType();
-    settings.inputDevice = setup.inputDeviceName;
-    settings.outputDevice = setup.outputDeviceName;
-
-    if (auto* device = deviceManager.getCurrentAudioDevice())
+    if (isDeviceRunning())
     {
+        auto* device = deviceManager.getCurrentAudioDevice();
         settings.sampleRate = device->getCurrentSampleRate();
         // In auto mode only a settled size is persisted.
         if (! settings.autoBufferSize)
             settings.bufferSize = device->getCurrentBufferSizeSamples();
     }
-
     settings.muted = muted;
 
     if (settings != savedSettings)
@@ -511,6 +655,7 @@ juce::String AudioEngine::getDiagnostics() const
         }
         return "checking";
     };
+    auto orNone = [] (const juce::String& x) { return x.isEmpty() ? juce::String ("<none>") : x; };
 
     juce::String r;
     r << "VoiceChanger " << VC_VERSION_STRING << " diagnostics\n"
@@ -519,19 +664,24 @@ juce::String AudioEngine::getDiagnostics() const
 
     const auto s = getStatus();
     const auto setup = deviceManager.getAudioDeviceSetup();
-    r << "Device mode: " << s.deviceType << "\n"
-      << "Input device: " << (setup.inputDeviceName.isEmpty() ? juce::String ("<none>") : setup.inputDeviceName) << "\n"
-      << "Output device: " << setup.outputDeviceName << "\n"
-      << "Device open: " << (s.deviceOpen ? "yes" : "no") << "\n";
-    if (auto* device = deviceManager.getCurrentAudioDevice())
+    auto* device = deviceManager.getCurrentAudioDevice();
+    r << "Open now: mode " << orNone (activeType) << " | mic " << orNone (activeInput) << " | output " << orNone (activeOutput) << "\n"
+      << "Chosen (saved): mode " << orNone (settings.deviceType) << " | mic " << orNone (settings.inputDevice)
+      << " | output " << orNone (settings.outputDevice) << "\n"
+      << "JUCE current: mode " << orNone (deviceManager.getCurrentAudioDeviceType()) << " | mic "
+      << orNone (setup.inputDeviceName) << " | output " << orNone (setup.outputDeviceName) << "\n"
+      << "Device: " << (device == nullptr ? juce::String ("none")
+                                          : juce::String ("object yes, open ") + (device->isOpen() ? "yes" : "NO")
+                                                + ", playing " + (device->isPlaying() ? "yes" : "NO"))
+      << " -> running: " << (s.deviceOpen ? "yes" : "NO") << "\n";
+    if (device != nullptr)
     {
         const auto inNames = device->getInputChannelNames();
-        const auto active = device->getActiveInputChannels();
         r << "Sample rate: " << device->getCurrentSampleRate() << " Hz, buffer " << device->getCurrentBufferSizeSamples()
           << " samples, bit depth " << device->getCurrentBitDepth() << "\n"
-          << "Input channels on device: " << inNames.joinIntoString (", ") << "\n"
-          << "Active input channels (mask): " << active.toString (2) << "\n"
-          << "Active output channels (mask): " << device->getActiveOutputChannels().toString (2) << "\n"
+          << "Device input channels: " << inNames.size()
+          << " | active input mask: " << device->getActiveInputChannels().toString (2)
+          << " | active output mask: " << device->getActiveOutputChannels().toString (2) << "\n"
           << "Latency reported by the driver: in " << s.latency.inputSamples << " / out " << s.latency.outputSamples
           << " samples; app " << s.latency.appSamples << " samples; total " << juce::String (s.latency.totalMs(), 2) << " ms\n";
     }
@@ -543,11 +693,20 @@ juce::String AudioEngine::getDiagnostics() const
       << "Effect bypassed: " << (isBypassed() ? "yes" : "no") << "\n"
       << "Dropouts: " << s.xruns << ", CPU " << juce::String (s.cpuLoad * 100.0, 1) << "%\n"
       << "Status message: " << s.message << "\n"
+      << "Automatic reopens: " << automaticReopens << "\n"
+      << "UI thread: slowest frame " << juce::String (slowestUiFrameMs, 1) << " ms, frames over 50 ms: " << slowUiFrames
+      << ", slowest engine tick " << juce::String (slowestTickMs, 1) << " ms, slowest device open "
+      << juce::String (slowestOpenMs, 0) << " ms\n"
       << "Power throttling: " << powerStatus << "\n"
       << "Settings file: " << store.getFile().getFullPathName() << "\n\n";
 
+    r << "Recent device opens (newest last):\n";
+    for (const auto& e : openLog)
+        r << "  " << e.time << "  " << juce::String (e.ms, 0) << " ms  " << e.what << "  ->  " << e.result << "\n";
+    r << "\n";
+
     r << "Available devices:\n";
-    for (auto* type : const_cast<juce::AudioDeviceManager&> (deviceManager).getAvailableDeviceTypes())
+    for (auto* type : const_cast<EngineDeviceManager&> (deviceManager).getAvailableDeviceTypes())
     {
         r << "  [" << type->getTypeName() << "]\n";
         const auto ins = type->getDeviceNames (true);

@@ -23,6 +23,8 @@ set(VC_TEST_CASES
   buffer_size_tuner_steps_up_on_xruns_then_settles
   device_mode_policy_prefers_lowest_latency
   default_microphone_skips_virtual_cables_and_loopback
+  device_open_attempts_fall_back_to_shared_mode
+  device_really_open_check_catches_created_but_unopened
   input_health_advice_names_the_windows_fixes
   input_health_detects_silent_and_missing_microphones
   level_meter_health_reader_is_independent

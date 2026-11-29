@@ -10,6 +10,8 @@
 #include "core/SettingsStore.h"
 
 #include <atomic>
+#include <functional>
+#include <vector>
 
 namespace vc {
 
@@ -27,7 +29,7 @@ class AudioEngine final : private juce::AudioIODeviceCallback,
 public:
     struct Status
     {
-        bool deviceOpen = false;
+        bool deviceOpen = false;      // verified: opened AND running (not just created)
         juce::String deviceType;      // "Device mode"
         juce::String inputDevice, outputDevice;
         double sampleRate = 0.0;
@@ -49,6 +51,11 @@ public:
     /** `graphFileToUse`: where the graph (EQ, mixer, limiter values) persists;
         default = app-data/graph.json. */
     explicit AudioEngine (juce::File graphFileToUse = {});
+
+    /** Test hook: custom settings file and device types (instead of the
+        platform's), used by --engine-selftest with simulated devices. */
+    using DeviceTypeFactory = std::function<void (juce::OwnedArray<juce::AudioIODeviceType>&)>;
+    AudioEngine (juce::File graphFileToUse, juce::File settingsFileToUse, DeviceTypeFactory deviceTypes);
     ~AudioEngine() override;
 
     /** Loads settings and opens the lowest-latency device mode that works. */
@@ -61,9 +68,15 @@ public:
 
     juce::AudioDeviceManager& getDeviceManager() noexcept { return deviceManager; }
 
+    /** Device changes: each one is a single explicit, verified open of the
+        saved choice; if the chosen mode can't open the devices, "Windows Audio"
+        (shared) is tried next and the reason is reported in Status::message.
+        These block the message thread while Windows opens the device. */
     void setDeviceType (const juce::String& typeName);
     void setInputDevice (const juce::String& name);
     void setOutputDevice (const juce::String& name);
+    /** The devices the user chose (what the app tries to open). */
+    const DeviceSettings& getChosenDevices() const noexcept { return settings; }
     void setSampleRate (double rate);
     void setBufferSize (int samples);   // disables auto-tuning
     void setAutoBufferSize (bool shouldAutoTune);
@@ -97,6 +110,9 @@ public:
         muted to avoid speaker feedback. */
     bool wasAutoMutedForFeedback() const noexcept { return autoMutedForFeedback; }
 
+    /** UI timer duration (ms), for the diagnostics' "UI thread" line. */
+    void noteUiFrame (double ms) noexcept;
+
 private:
     // juce::AudioIODeviceCallback (audio thread)
     void audioDeviceIOCallbackWithContext (const float* const* inputChannelData, int numInputChannels,
@@ -110,13 +126,47 @@ private:
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
 
     juce::AudioIODeviceType* findType (const juce::String& name);
-    juce::AudioDeviceManager::AudioDeviceSetup makeSetupFor (juce::AudioIODeviceType& type) const;
-    juce::String openType (const juce::String& typeName);
+
+    struct Choice
+    {
+        juce::String type, input, output;
+        bool inputMissing = false, outputMissing = false;   // saved device not connected: substituted
+    };
+    /** The saved choice for `typeName`, with missing/unplugged devices replaced
+        by sensible defaults (real mic, virtual cable or default output). */
+    Choice resolveChoice (const juce::String& typeName);
+    /** Tries the modes in order (each followed by the shared fallback) until a
+        device really runs. Updates `settings` on success. Returns "" or the error. */
+    juce::String openWithFallback (const juce::StringArray& typeOrder, const juce::String& reason);
+    /** Closes whatever is open and opens exactly this pair with explicit channel
+        masks (never JUCE's remembered state), then verifies it really runs. */
+    juce::String openExactly (const juce::String& type, const juce::String& input, const juce::String& output,
+                              double rate, int bufferSize, const juce::String& reason);
+    juce::String verifyRunning (bool wantInput, bool wantOutput) const;
+    bool isDeviceRunning() const;
+    /** Rate/buffer change on the running device; restores the previous setup on failure. */
+    juce::String changeLiveSetup (double rate, int bufferSize);
+    void watchdog (double now);
+    void logOpen (const juce::String& what, const juce::String& result, double ms);
     void applySmallestBufferAndStartTuner();
     void restartTuner();
     void captureAndSaveSettings();
 
-    juce::AudioDeviceManager deviceManager;
+    /** AudioDeviceManager whose device types can be replaced (tests). */
+    class EngineDeviceManager final : public juce::AudioDeviceManager
+    {
+    public:
+        DeviceTypeFactory factory;
+        void createAudioDeviceTypes (juce::OwnedArray<juce::AudioIODeviceType>& types) override
+        {
+            if (factory)
+                factory (types);
+            else
+                juce::AudioDeviceManager::createAudioDeviceTypes (types);
+        }
+    };
+
+    EngineDeviceManager deviceManager;
     SettingsStore store;
     DeviceSettings settings, savedSettings;
     BufferSizeTuner tuner;
@@ -142,6 +192,24 @@ private:
     std::atomic<bool> bypassed { true };
 
     juce::String lastMessage, powerStatus;
+
+    // What is actually open (may differ from `settings` while a saved device is unplugged)
+    juce::String activeType, activeInput, activeOutput;
+    bool switchBackPending = false;      // a saved device was missing: reopen it when it returns
+
+    // Device watchdog (hot-plug, wireless headset sleep, stalled callbacks)
+    double nextRetryAt = 0.0, retryDelay = 2.0, lastWatchdog = 0.0, lastCallbackSeenAt = 0.0;
+    std::uint32_t lastSeenCallbacks = 0;
+    int automaticReopens = 0;
+
+    struct OpenLogEntry
+    {
+        juce::String time, what, result;
+        double ms = 0.0;
+    };
+    std::vector<OpenLogEntry> openLog;   // newest last, capped
+    double slowestOpenMs = 0.0, slowestUiFrameMs = 0.0, slowestTickMs = 0.0;
+    int slowUiFrames = 0;                // UI timer callbacks over 50 ms
     bool started = false;
     bool autoMutedForFeedback = false;
     int lastXruns = 0;

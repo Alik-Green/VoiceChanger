@@ -220,6 +220,7 @@ if(VC_BUILD_APP)
   target_sources(VoiceChanger PRIVATE
     src/app/Main.cpp
     src/app/AudioEngine.cpp
+    src/app/EngineSelfTest.cpp
     src/app/ConsoleOutput.cpp
     src/app/PlatformTuning.cpp
     src/ui/MainComponent.cpp

@@ -7,6 +7,9 @@
 //   VoiceChanger.exe --list-device-modes
 //                                 lists the audio device types ("Device modes")
 //                                 compiled into this build, without opening any device
+//   VoiceChanger.exe --engine-selftest
+//                                 device-handling scenarios against simulated Windows
+//                                 devices (no hardware, real settings untouched), exit 0 = pass
 //   VoiceChanger.exe --diagnostics
 //                                 opens the saved/default devices for ~4 s, then prints
 //                                 the device + microphone-health report (no window)
@@ -19,6 +22,7 @@
 
 #include "app/AudioEngine.h"
 #include "app/ConsoleOutput.h"
+#include "app/EngineSelfTest.h"
 #include "app/PlatformTuning.h"
 #include "core/SelfTest.h"
 #include "graph/GraphRuntime.h"
@@ -108,6 +112,7 @@ public:
                             "  --version   print version and exit\n"
                             "  --selftest  run the offline self-test (no window, no audio device)\n"
                             "  --list-device-modes  list audio device modes in this build (opens no device)\n"
+                            "  --engine-selftest    device-handling scenarios on simulated devices (~25 s)\n"
                             "  --diagnostics        open the audio devices for ~4 s and print a device/mic report\n"
                             "  --screenshot <dir>   render the UI offscreen to PNG files (no audio device)\n");
             finishHeadless (0);
@@ -127,6 +132,14 @@ public:
             }
             console::write (out);
             finishHeadless (0);
+            return;
+        }
+
+        if (args.contains ("--engine-selftest"))
+        {
+            const auto result = runEngineSelfTest();
+            console::write (result.report);
+            finishHeadless (result.passed ? 0 : 1);
             return;
         }
 

@@ -4,8 +4,9 @@
 
   1. --version prints "VoiceChanger <ExpectedVersion>" (if given)
   2. --selftest exits 0 (offline: no window, no audio device)
-  3. --list-device-modes includes all three JUCE WASAPI modes
-  4. dumpbin /dependents shows no MSVC runtime DLLs (static CRT, /MT)
+  3. --engine-selftest exits 0 (device handling on simulated devices)
+  4. --list-device-modes includes all three JUCE WASAPI modes
+  5. dumpbin /dependents shows no MSVC runtime DLLs (static CRT, /MT)
 
   Must run inside a VS developer environment (for dumpbin).
 #>
@@ -58,6 +59,12 @@ Write-Host $s.Output
 if ($s.ExitCode -ne 0) { throw "--selftest FAILED with exit code $($s.ExitCode)" }
 if ($s.Output -notmatch "-> PASS") { throw "--selftest exited 0 but report does not say PASS" }
 
+Write-Host "== $Exe --engine-selftest"
+$e = Invoke-Headless "--engine-selftest" 300
+Write-Host $e.Output
+if ($e.ExitCode -ne 0) { throw "--engine-selftest FAILED with exit code $($e.ExitCode)" }
+if ($e.Output -notmatch "ENGINE SELFTEST -> PASS") { throw "--engine-selftest exited 0 but report does not say PASS" }
+
 Write-Host "== $Exe --list-device-modes"
 $m = Invoke-Headless "--list-device-modes" 120
 Write-Host $m.Output
@@ -74,4 +81,4 @@ if ($deps -match "(?i)(vcruntime|msvcp|ucrtbase|api-ms-win-crt|concrt)") {
 }
 
 $size = (Get-Item $Exe).Length
-Write-Host ("OK: {0} ({1:N1} MB), static CRT, self-test passed, all WASAPI modes present" -f $Exe, ($size / 1MB))
+Write-Host ("OK: {0} ({1:N1} MB), static CRT, self-tests passed, all WASAPI modes present" -f $Exe, ($size / 1MB))

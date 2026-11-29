@@ -41,9 +41,9 @@ DevicePanel::DevicePanel (AudioEngine& e) : engine (e)
         "Discord/OBS: install VB-Cable, choose \"CABLE Input\" as the output here and \"CABLE Output\" as the mic there "
         "(not yet tested with VB-Cable).");
 
-    modeBox.onChange = [this] (const juce::String& id) { if (! refreshing) engine.setDeviceType (id); };
-    inputBox.onChange = [this] (const juce::String& id) { if (! refreshing) engine.setInputDevice (id == "<none>" ? juce::String() : id); };
-    outputBox.onChange = [this] (const juce::String& id) { if (! refreshing) engine.setOutputDevice (id); };
+    modeBox.onChange = [this] (const juce::String& id) { if (! refreshing) deferDeviceChange ([this, id] { engine.setDeviceType (id); }); };
+    inputBox.onChange = [this] (const juce::String& id) { if (! refreshing) deferDeviceChange ([this, id] { engine.setInputDevice (id); }); };
+    outputBox.onChange = [this] (const juce::String& id) { if (! refreshing) deferDeviceChange ([this, id] { engine.setOutputDevice (id); }); };
     rateBox.onChange = [this] (const juce::String& id) { if (! refreshing) engine.setSampleRate (id.getDoubleValue()); };
     bufferBox.onChange = [this] (const juce::String& id)
     {
@@ -60,6 +60,21 @@ DevicePanel::DevicePanel (AudioEngine& e) : engine (e)
     setSize (620, 470);
     timerCallback();   // fill the status/health lines immediately
     startTimerHz (4);
+}
+
+void DevicePanel::deferDeviceChange (std::function<void()> change)
+{
+    statusText.setText ("Opening the audio device...");
+    statusText.setColourRole ((int) Role::textSecondary);
+    juce::Component::SafePointer<DevicePanel> safe (this);
+    juce::Timer::callAfterDelay (40, [safe, change = std::move (change)]
+    {
+        if (safe == nullptr)
+            return;
+        change();
+        safe->refreshKey = {};
+        safe->refresh();
+    });
 }
 
 DevicePanel::~DevicePanel()
@@ -90,6 +105,22 @@ void DevicePanel::timerCallback()
 
 void DevicePanel::refresh()
 {
+    // Called on every device-manager change message: skip the rebuild when
+    // nothing visible changed (rebuilding while a popup is open felt laggy).
+    {
+        auto& dmk = engine.getDeviceManager();
+        const auto& chosen = engine.getChosenDevices();
+        juce::String key = dmk.getCurrentAudioDeviceType() + "|" + chosen.inputDevice + "|" + chosen.outputDevice + "|"
+                         + juce::String ((int) engine.isAutoBufferSize());
+        if (auto* d = dmk.getCurrentAudioDevice())
+            key << "|" << d->getCurrentSampleRate() << "|" << d->getCurrentBufferSizeSamples() << "|" << (int) d->isOpen();
+        if (auto* t = dmk.getCurrentDeviceTypeObject())
+            key << "|" << t->getDeviceNames (true).joinIntoString (",") << "|" << t->getDeviceNames (false).joinIntoString (",");
+        if (key == refreshKey)
+            return;
+        refreshKey = key;
+    }
+
     const juce::ScopedValueSetter<bool> svs (refreshing, true);
     auto& dm = engine.getDeviceManager();
 
@@ -100,7 +131,7 @@ void DevicePanel::refresh()
     modeBox.setSelectedId (dm.getCurrentAudioDeviceType());
 
     const auto setup = dm.getAudioDeviceSetup();
-    std::vector<DropdownItem> ins { { "<none>", "None" } }, outs;
+    std::vector<DropdownItem> ins, outs;
     if (auto* type = dm.getCurrentDeviceTypeObject())
     {
         for (const auto& name : type->getDeviceNames (true))
@@ -110,9 +141,10 @@ void DevicePanel::refresh()
             outs.push_back ({ name, name, {}, true, DeviceModePolicy::looksLikeVirtualCable (name.toStdString()) ? "virtual cable" : "" });
     }
     inputBox.setItems (ins);
-    inputBox.setSelectedId (setup.inputDeviceName.isEmpty() ? "<none>" : setup.inputDeviceName);
+    // Show the user's choice, not JUCE's state (cleared after a failed open).
+    inputBox.setSelectedId (engine.getChosenDevices().inputDevice);
     outputBox.setItems (outs);
-    outputBox.setSelectedId (setup.outputDeviceName);
+    outputBox.setSelectedId (engine.getChosenDevices().outputDevice);
 
     std::vector<DropdownItem> rates, buffers;
     if (auto* device = dm.getCurrentAudioDevice())

@@ -50,6 +50,7 @@ find a virtual cable, it **starts with the mic muted** to avoid speaker feedback
 | `--version` | Print the version and exit |
 | `--selftest` | Offline self-test: no window, no audio device. Exits 0 on pass, 1 on fail. Prints a report |
 | `--list-device-modes` | List the audio device modes compiled into this build (opens no device) |
+| `--engine-selftest` | Device-handling scenarios against simulated Windows devices (no hardware; your settings are untouched). Exits 0 on pass |
 | `--diagnostics` | Open the saved/default audio devices for ~4 s and print a device + microphone-health report (no window) |
 | `--screenshot <dir>` | Render every workspace in each theme to PNGs offscreen, for UI review. Opens no device and writes no settings |
 
@@ -72,6 +73,12 @@ problem:
 
 On first launch the app now prefers your Windows default microphone, but skips virtual cables and
 Stereo Mix in favour of a real input.
+
+If the chosen **Device mode** can't open your devices (Exclusive and Low Latency Mode can't share a
+device with apps like SteelSeries Sonar, and need matching sample rates), the app switches to
+**Windows Audio** (shared) and says why in Audio setup. It never swaps your microphone for a
+different one, except temporarily while a saved headset is unplugged or asleep. It switches back
+when the headset returns.
 
 To report a problem, click **Copy diagnostics** (in the banner or in Audio setup) and paste the
 text. Or run `.\VoiceChanger.exe --diagnostics | Out-String`. It lists the device mode, the selected

@@ -91,6 +91,8 @@ struct DropdownItem
     juce::String id, text, section;
     bool enabled = true;
     juce::String detail;   // secondary text on the right
+
+    bool operator== (const DropdownItem&) const = default;
 };
 
 /**

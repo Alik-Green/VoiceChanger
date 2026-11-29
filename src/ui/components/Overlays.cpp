@@ -269,6 +269,9 @@ public:
         refilter();
     }
 
+    /** The owner's items changed while open: rebuild the filtered rows. */
+    void itemsChanged() { refilter(); }
+
     void parentHierarchyChanged() override
     {
         if (! isShowing())
@@ -438,7 +441,11 @@ Dropdown::~Dropdown()
 
 void Dropdown::setItems (std::vector<DropdownItem> i)
 {
+    if (i == items)
+        return;   // periodic refreshes must not disturb an open popup
     items = std::move (i);
+    if (auto* p = dynamic_cast<Popup*> (popup.getComponent()))
+        p->itemsChanged();   // keeps row indices valid
     repaint();
 }
 
