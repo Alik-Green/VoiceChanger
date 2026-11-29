@@ -1,0 +1,38 @@
+#pragma once
+
+#include <juce_gui_basics/juce_gui_basics.h>
+
+#include "app/AudioEngine.h"
+#include "ui/components/Controls.h"
+#include "ui/components/Overlays.h"
+
+namespace vc::ui {
+
+/** "Audio setup" dialog content: device mode, input, output, sample rate, buffer, auto-buffer. */
+class DevicePanel final : public juce::Component,
+                          private juce::ChangeListener,
+                          private juce::Timer
+{
+public:
+    explicit DevicePanel (AudioEngine&);
+    ~DevicePanel() override;
+
+    void refresh();
+    void resized() override;
+    void paint (juce::Graphics&) override;
+
+private:
+    void changeListenerCallback (juce::ChangeBroadcaster*) override { refresh(); }
+    void timerCallback() override;
+
+    AudioEngine& engine;
+    TextLabel modeLabel { "Device mode", TextLabel::Style::secondary }, inputLabel { "Microphone", TextLabel::Style::secondary },
+        outputLabel { "Output", TextLabel::Style::secondary }, rateLabel { "Sample rate", TextLabel::Style::secondary },
+        bufferLabel { "Buffer size", TextLabel::Style::secondary };
+    Dropdown modeBox, inputBox, outputBox, rateBox, bufferBox;
+    juce::ToggleButton autoBuffer { "Auto: smallest buffer without dropouts" };
+    TextLabel statusText { {}, TextLabel::Style::body }, notesText { {}, TextLabel::Style::small };
+    bool refreshing = false;
+};
+
+} // namespace vc::ui

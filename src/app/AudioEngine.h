@@ -39,7 +39,9 @@ public:
         juce::String message;         // last error / tuner state
     };
 
-    AudioEngine();
+    /** `graphFileToUse`: where the graph (EQ, mixer, limiter values) persists;
+        default = app-data/graph.json. */
+    explicit AudioEngine (juce::File graphFileToUse = {});
     ~AudioEngine() override;
 
     /** Loads settings and opens the lowest-latency device mode that works. */
@@ -68,8 +70,14 @@ public:
     void setBypassed (bool shouldBypass) noexcept { bypassed.store (shouldBypass); }
     bool isBypassed() const noexcept { return bypassed.load(); }
 
-    LevelMeter& getInputMeter() noexcept { return inputMeter; }
-    LevelMeter& getOutputMeter() noexcept { return outputMeter; }
+    StereoLevelMeter& getInputMeter() noexcept { return inputMeter; }
+    StereoLevelMeter& getOutputMeter() noexcept { return outputMeter; }
+    /** Soundboard bus meter (fed from Phase 5). */
+    StereoLevelMeter& getSoundboardMeter() noexcept { return soundboardMeter; }
+
+    /** UI preferences live in the same settings.json (schema v2). */
+    UiSettings getUiSettings() const { return store.loadUiSettings(); }
+    void setUiSettings (const UiSettings& ui) { store.saveUiSettings (ui); }
 
     /** The live node graph (message thread). Node parameters are atomics and
         may be changed directly from the UI. */
@@ -109,10 +117,14 @@ private:
     double tunerStartAt = 0.0;
 
     void applyMute (bool shouldMute);
+    void saveGraphIfChanged (double now);
 
     GraphRuntime graph;
     bool muted = false;
-    LevelMeter inputMeter, outputMeter;
+    StereoLevelMeter inputMeter, outputMeter, soundboardMeter;
+    juce::File graphFile;
+    juce::String lastSavedGraph;
+    double lastGraphCheck = 0.0;
     std::atomic<bool> bypassed { true };
 
     juce::String lastMessage, powerStatus;

@@ -53,4 +53,24 @@ private:
     std::atomic<float> peakValue { 0.0f };
 };
 
+/** Two LevelMeters (left/right). Mono sources feed both. REAL-TIME SAFE push. */
+class StereoLevelMeter
+{
+public:
+    /** REAL-TIME CRITICAL. */
+    void pushBlock (const float* const* channels, int numChannels, int numSamples) noexcept
+    {
+        if (channels == nullptr || numChannels <= 0)
+        {
+            left.pushPeak (0.0f);
+            right.pushPeak (0.0f);
+            return;
+        }
+        left.pushBlock (channels, 1, numSamples);
+        right.pushBlock (channels + (numChannels > 1 ? 1 : 0), 1, numSamples);
+    }
+
+    LevelMeter left, right;
+};
+
 } // namespace vc

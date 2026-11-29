@@ -3,96 +3,126 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "app/AudioEngine.h"
+#include "ui/components/Controls.h"
+#include "ui/components/Meter.h"
+#include "ui/components/Overlays.h"
+#include "ui/components/Tracks.h"
+
+#include <memory>
 
 namespace vc::ui {
 
-/** Dark theme used across the app. */
-class DarkLookAndFeel final : public juce::LookAndFeel_V4
-{
-public:
-    DarkLookAndFeel();
-};
+class EqPanel;
+class GraphView;
 
-/** Vertical peak meter fed from a lock-free LevelMeter, repainted by the owner's timer. */
-class MeterBar final : public juce::Component
-{
-public:
-    explicit MeterBar (juce::String label) : name (std::move (label)) {}
-    void setPeak (float linearPeak);
-    void paint (juce::Graphics&) override;
+/**
+    The main window content.
 
-private:
-    juce::String name;
-    float displayDb = -100.0f;
-    float holdDb = -100.0f;
-    int holdFrames = 0;
-};
+    Layout: top bar (brand, workspace switcher, customisable toolbar, settings)
+    | workspace content + master meter strip on the right | status bar with the
+    latency readout. Dialogs and toasts are drawn by the app (DialogHost,
+    ToastHost), never native message boxes.
 
-/** Devices tab: Device mode, input, output, sample rate, buffer size, auto-buffer. */
-class DevicePanel final : public juce::Component,
-                          private juce::ChangeListener
-{
-public:
-    explicit DevicePanel (AudioEngine&);
-    ~DevicePanel() override;
-
-    void resized() override;
-    void paint (juce::Graphics&) override;
-    void refresh();
-    void updateStatus (const AudioEngine::Status&);
-
-private:
-    void changeListenerCallback (juce::ChangeBroadcaster*) override;
-
-    AudioEngine& engine;
-    juce::Label modeLabel { {}, "Device mode" }, inputLabel { {}, "Input (mic)" },
-                outputLabel { {}, "Output" }, rateLabel { {}, "Sample rate" },
-                bufferLabel { {}, "Buffer size" };
-    juce::ComboBox modeBox, inputBox, outputBox, rateBox, bufferBox;
-    juce::ToggleButton autoBuffer { "Auto: smallest buffer without dropouts" };
-    juce::Label statusText, notesText;
-    bool refreshing = false;
-};
-
-/** Persistent bottom bar: meters, latency, tier, xruns, Bypass / Mute / Stop all. */
-class BottomBar final : public juce::Component
-{
-public:
-    explicit BottomBar (AudioEngine&);
-    void resized() override;
-    void paint (juce::Graphics&) override;
-    void update (const AudioEngine::Status&);
-
-private:
-    AudioEngine& engine;
-    MeterBar inMeter { "IN" }, outMeter { "OUT" };
-    juce::Label latencyText, tierText, xrunText;
-    juce::TextButton bypassButton { "Bypass" }, muteButton { "Mute mic" }, stopAllButton { "Stop all" },
-                     aboutButton { "About" };
-};
-
-/** Top-level content: tabs + bottom bar. Owns the 30 fps UI timer. */
+    Message thread only. A 30 fps timer drives engine.tick(), meters and status.
+*/
 class MainComponent final : public juce::Component,
-                            private juce::Timer
+                            public OverlayRoot,
+                            private juce::Timer,
+                            private juce::ChangeListener
 {
 public:
-    explicit MainComponent (AudioEngine&);
+    enum class Workspace { simple, voice, soundboard, graph };
+
+    explicit MainComponent (AudioEngine& engine);
     ~MainComponent() override;
 
-    void resized() override;
+    void setWorkspace (Workspace w, bool persist = true);
+    Workspace getWorkspace() const noexcept { return workspace; }
+
+    void showSettings();
+    void showAudioSetup();
+    void showAbout();
+
+    /** Screenshot/preview mode: fixed meter levels and a sample status, no engine ticks. */
+    void setPreviewMode (bool preview);
+
+    /** Applies + persists UI settings (theme, accent, toolbar, workspace). */
+    void applyUiSettings (const UiSettings& s, bool persist);
+
     void paint (juce::Graphics&) override;
+    void resized() override;
+
+    static juce::String workspaceId (Workspace w);
+    static Workspace workspaceFromId (const juce::String& id);
 
 private:
     void timerCallback() override;
+    void changeListenerCallback (juce::ChangeBroadcaster*) override;
+    void rebuildToolbar();
+    void updateStatus (const AudioEngine::Status& s);
+    void updateTrackContent();
+    void bindFader (Fader& f, const char* paramId);
+    AudioEngine::Status currentStatus() const;
 
     AudioEngine& engine;
-    juce::TabbedComponent tabs { juce::TabbedButtonBar::TabsAtTop };
-    DevicePanel* devicePanel = nullptr;   // owned by tabs
-    BottomBar bottomBar;
-    juce::Label banner;
-};
+    UiSettings ui;
+    Workspace workspace = Workspace::simple;
+    bool preview = false;
 
-/** Shows the About box (version, licences, links). */
-void showAboutBox();
+    // Top bar
+    SegmentedControl workspaces { { "Simple", "Voice", "Soundboard", "Graph" } };
+    IconButton settingsButton { Icon::gear, "Settings" }, aboutButton { Icon::info, "About VoiceChanger" };
+    PushButton audioSetupButton { "Audio setup", PushButton::Kind::ghost, Icon::speaker };
+    ToggleChip bypassChip { "Bypass", Icon::power }, muteChip { "Mute mic", Icon::micOff }, eqChip { "EQ", Icon::eq };
+    PushButton stopAllButton { "Stop all", PushButton::Kind::ghost, Icon::stop };
+    TextLabel latencyChip { {}, TextLabel::Style::body };
+    juce::Array<juce::Component*> toolbarItems;
+
+    // Feedback banner
+    class Banner;
+    std::unique_ptr<Banner> banner;
+
+    // Master strip
+    Meter inMeter { Meter::Orientation::vertical, true }, outMeter { Meter::Orientation::vertical, true };
+
+    // Workspaces
+    juce::Component simplePage, voicePage, soundboardPage, graphPage;
+
+    // Simple: track rows
+    RowHeader micHeader, sbHeader, outHeader;
+    class MicContent;
+    class SoundboardContent;
+    class OutputContent;
+    std::unique_ptr<MicContent> micContent;
+    std::unique_ptr<SoundboardContent> sbContent;
+    std::unique_ptr<OutputContent> outContent;
+    std::unique_ptr<TrackRow> micRow, sbRow, outRow;
+
+    // Voice
+    Card effectCard { "Voice effect" };
+    TextLabel effectText { {}, TextLabel::Style::secondary };
+    ToggleChip effectBypass { "Bypass effect", Icon::power };
+    Card eqCard { "Equalizer" };
+    std::unique_ptr<EqPanel> eqPanel;
+
+    // Soundboard
+    Card padsCard { "Soundboard" };
+    juce::OwnedArray<ClipBlock> padPlaceholders;
+
+    // Graph
+    std::unique_ptr<GraphView> graphView;
+
+    // Status bar text (painted)
+    juce::String statusLeft, statusLatency, statusTier, statusDropouts;
+    bool statusDeviceOpen = false, statusTierZero = true, statusDropoutsBad = false;
+
+    // Overlays (last = on top)
+    ToastHost toasts;
+    DialogHost dialogs;
+    juce::TooltipWindow tooltips { this, 600 };
+
+    int tickCount = 0;
+    bool lastMuted = false;
+};
 
 } // namespace vc::ui

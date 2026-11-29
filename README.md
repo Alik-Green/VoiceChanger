@@ -33,7 +33,7 @@ version.
 This app does **not** install a virtual audio driver. To route its output into other apps:
 
 1. Install [VB-Cable](https://vb-audio.com/Cable/) (free) and reboot if asked.
-2. In VoiceChanger → **Devices**: set **Input** to your real microphone and **Output** to
+2. In VoiceChanger → **Audio setup** (top bar): set **Microphone** to your real microphone and **Output** to
    **CABLE Input (VB-Audio Virtual Cable)**.
 3. In Discord/OBS, choose **CABLE Output (VB-Audio Virtual Cable)** as the microphone.
 
@@ -50,6 +50,7 @@ find a virtual cable, it **starts with the mic muted** to avoid speaker feedback
 | `--version` | Print the version and exit |
 | `--selftest` | Offline self-test: no window, no audio device. Exits 0 on pass, 1 on fail. Prints a report |
 | `--list-device-modes` | List the audio device modes compiled into this build (opens no device) |
+| `--screenshot <dir>` | Render every workspace in each theme to PNGs offscreen, for UI review. Opens no device and writes no settings |
 
 `VoiceChanger.exe` is a GUI app. When piping its output in PowerShell, use
 `.\VoiceChanger.exe --selftest | Out-String` so the shell waits for it.
@@ -154,7 +155,9 @@ ctest --preset linux-release
 ```
 src/core    vc_core: Tier A passthrough, meters, latency maths, settings JSON, self-test
 src/app     main, audio device engine, platform tuning (EcoQoS), console output
-src/ui      dark look-and-feel, tabs, Devices panel, bottom bar
+src/ui      theme (design tokens, live Theme, VcLookAndFeel), components (Meter, Knob,
+            Fader, ToggleChip, SegmentedControl, Card, RowHeader, Dropdown, Dialog, Toast,
+            vector icons), panels (EQ, Audio setup, Settings, Graph view), MainComponent
 tests/      CTest suite (Linux + Windows), allocation guard
 scripts/    CI helpers (exe verification, licence file generator)
 ```
@@ -245,13 +248,36 @@ Below the ceiling it leaves samples untouched.
 
 ---
 
+## User interface
+
+A flat, dark-by-default design drawn entirely by the app: a custom LookAndFeel paints every
+control, and dialogs and notifications are in-app (no native message boxes). All colours,
+radii and spacing come from design tokens (`src/ui/theme/ThemeTokens.*`); nothing is hard-coded.
+
+- **Workspaces** (top bar): **Simple** (track rows for Microphone / Soundboard / Output, each
+  with a header holding mute, meter and level, and the latency card), **Voice** (effect + Input/Output EQ),
+  **Soundboard** (Phase 5) and **Graph** (read-only view of the live audio graph; the editor
+  is planned for Stage 2).
+- **Master meter strip** on the right: input and output peak meters with a dB scale, peak hold
+  and a clip indicator (click to reset).
+- **Status bar**: device, sample rate, buffer, CPU, latency breakdown, tier and dropouts.
+- **Settings** (gear icon): Dark / Light / High-contrast themes, six accent presets plus a custom
+  colour picker, and a customisable toolbar (show/hide/reorder). Changes apply live and are
+  saved in `settings.json` (schema v2).
+- **EQ editor**: drag the handles on the curve (frequency + gain), use the mouse wheel for Q
+  and double-click a handle to turn the band on or off. Every EQ setting has zero latency.
+
+The EQ, mixer and limiter values are saved to `graph.json` next to `settings.json` (at most
+once a second while you edit, and on exit). Every JSON file carries a `schemaVersion`, and
+files from older versions are migrated on load (a one-time `.v<N>.bak` copy is kept).
+
 ## Roadmap
 
 | Phase | Content |
 |---|---|
 | 1 (done, `v0.0.1-alpha.1`) | Repo, CI, release pipeline, device layer, Tier A passthrough, meters, latency readout, `--selftest` |
-| 2 (in progress) | Graph core: `IAudioNode`, `NodeGraph`, compiled plan, registry, JSON, branching test |
-| 3 | Input/Output parametric EQ (minimum-phase biquads, zero latency) |
+| 2 (done, `v0.1.0-alpha.1`) | Graph core: `IAudioNode`, `NodeGraph`, compiled plan, registry, JSON, branching test |
+| 3 (in progress) | Input/Output parametric EQ UI (curve + bands), graph values persisted; new flat UI (Stage 2 Part A) |
 | 4 | Pitch Shift (Signalsmith Stretch) with latency/quality modes, effect library |
 | 5 | Soundboard: MP3/WAV/FLAC/OGG/AIFF, pads, voice pool, limiter, faders |
 | 6 | Latency audit, polish, `v0.1.0` |

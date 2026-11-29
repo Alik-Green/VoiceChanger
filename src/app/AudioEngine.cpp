@@ -1,6 +1,7 @@
 #include "AudioEngine.h"
 
 #include "core/DeviceModePolicy.h"
+#include "graph/GraphPersistence.h"
 
 namespace vc {
 
@@ -13,11 +14,15 @@ constexpr double xrunWarningSeconds = 3.0;   // "recent dropouts" window for the
 
 } // namespace
 
-AudioEngine::AudioEngine()
+AudioEngine::AudioEngine (juce::File graphFileToUse)
+    : graphFile (graphFileToUse == juce::File() ? GraphPersistence::defaultFile() : graphFileToUse)
 {
-    const auto error = graph.setGraph (buildStageOneGraph());
+    auto initial = GraphPersistence::loadStageOne (graphFile);
+    auto error = graph.setGraph (initial);
+    if (! error.empty())
+        error = graph.setGraph (buildStageOneGraph());   // corrupt values: fall back to defaults
     jassert (error.empty());
-    juce::ignoreUnused (error);
+    lastSavedGraph = graph.snapshotGraph().toJson();
 }
 
 AudioEngine::~AudioEngine()
@@ -25,6 +30,11 @@ AudioEngine::~AudioEngine()
     deviceManager.removeChangeListener (this);
     deviceManager.removeAudioCallback (this);
     deviceManager.closeAudioDevice();
+    if (started)
+    {
+        lastGraphCheck = -1.0e9;
+        saveGraphIfChanged (nowSeconds());
+    }
 }
 
 //==============================================================================
@@ -238,10 +248,23 @@ void AudioEngine::restartTuner()
     tunerStartAt = nowSeconds() + tunerGraceSeconds;
 }
 
+void AudioEngine::saveGraphIfChanged (double now)
+{
+    // Parameters change from the UI at any time; persist at most once a second.
+    if (! started || now - lastGraphCheck < 1.0)
+        return;
+    lastGraphCheck = now;
+    const auto snapshot = graph.snapshotGraph();
+    const juce::String json (snapshot.toJson());
+    if (json != lastSavedGraph && GraphPersistence::save (graphFile, snapshot))
+        lastSavedGraph = json;
+}
+
 void AudioEngine::tick()
 {
     graph.collectGarbage();
     const double now = nowSeconds();
+    saveGraphIfChanged (now);
     const int xruns = deviceManager.getXRunCount();
 
     if (xruns > lastXruns)
