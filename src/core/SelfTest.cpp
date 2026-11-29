@@ -5,6 +5,9 @@
 #include "TestSignals.h"
 #include "version.h"
 
+#include "graph/GraphRuntime.h"
+#include "nodes/ParametricEqNode.h"
+
 #include <cmath>
 #include <algorithm>
 #include <cstring>
@@ -209,8 +212,62 @@ SelfTestResult runOfflineSelfTest()
         rep.check (restored, "unmuted output returns to bit-exact passthrough");
     }
 
+    rep.out << "\nStage 1 graph (Mic -> InEQ -> Mixer -> OutEQ -> Limiter -> Out)\n";
+    for (double sr : { 44100.0, 48000.0 })
+    {
+        for (int bs : { 32, 128, 480 })
+        {
+            GraphRuntime rt;
+            rt.prepare (sr, bs);
+            const auto err = rt.setGraph (buildStageOneGraph());
+            const std::string name = "sr=" + std::to_string ((int) sr) + " block=" + std::to_string (bs);
+            if (! err.empty())
+            {
+                rep.check (false, name + " graph builds", err);
+                continue;
+            }
+
+            const auto signal = testsignals::makeProgramSignal ((int) sr, sr);
+            std::vector<float> l ((size_t) bs), r ((size_t) bs), ol ((size_t) bs), orr ((size_t) bs);
+            const float* ip[] = { l.data(), r.data() };
+            float* op[] = { ol.data(), orr.data() };
+            bool exact = true, finite = true;
+
+            auto runAll = [&] (bool checkExact)
+            {
+                for (size_t pos = 0; pos + (size_t) bs <= signal.size(); pos += (size_t) bs)
+                {
+                    for (int i = 0; i < bs; ++i)
+                    {
+                        l[(size_t) i] = signal[pos + (size_t) i];
+                        r[(size_t) i] = signal[pos + (size_t) i] * 0.75f;
+                    }
+                    rt.process (ip, 2, op, 2, bs);
+                    for (int i = 0; i < bs; ++i)
+                        finite = finite && std::isfinite (ol[(size_t) i]) && std::isfinite (orr[(size_t) i]);
+                    if (checkExact && (l != ol || r != orr))
+                        exact = false;
+                }
+            };
+
+            runAll (true);
+            rep.check (exact && finite, name + " EQ off: bit-exact, latency " + std::to_string (rt.getLatencySamples()) + " samples");
+
+            // Every EQ band on, extreme settings, then a live graph swap.
+            auto eq = rt.getNodeAs<ParametricEqNode> (chain::inEq);
+            for (const char* id : { "hpf_on", "ls_on", "p1_on", "p2_on", "p3_on", "hs_on" })
+                eq->setParameter (id, 1.0f);
+            for (const char* id : { "ls_gain", "p1_gain", "p2_gain", "p3_gain", "hs_gain" })
+                eq->setParameter (id, 12.0f);
+            runAll (false);
+            rt.setGraph (rt.snapshotGraph());
+            runAll (false);
+            rt.collectGarbage();
+            rep.check (finite && rt.getLatencySamples() == 0, name + " EQ on (all bands +12 dB): finite, limited, latency 0");
+        }
+    }
+
     rep.out << "\nNot yet implemented\n";
-    rep.skip ("Stage 1 graph build", "graph engine arrives in Phase 2");
     rep.skip ("Soundboard synthetic clip mix", "soundboard arrives in Phase 5");
 
     rep.out << "\nResult: " << (rep.run - rep.failed) << "/" << rep.run << " checks passed -> "

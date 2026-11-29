@@ -174,6 +174,13 @@ add_library(vc_core STATIC
   src/core/PassthroughProcessor.cpp
   src/core/SelfTest.cpp
   src/core/SettingsStore.cpp
+  src/graph/NodeGraph.cpp
+  src/graph/CompiledPlan.cpp
+  src/graph/GraphEngine.cpp
+  src/graph/GraphRuntime.cpp
+  src/graph/NodeRegistry.cpp
+  src/nodes/BasicNodes.cpp
+  src/nodes/ParametricEqNode.cpp
 )
 add_library(VoiceChanger::vc_core ALIAS vc_core)
 target_include_directories(vc_core PUBLIC

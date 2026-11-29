@@ -4,6 +4,7 @@ add_executable(vc_tests
   TestMain.cpp
   AllocationGuard.cpp
   test_core.cpp
+  test_graph.cpp
 )
 target_link_libraries(vc_tests PRIVATE VoiceChanger::vc_core)
 target_include_directories(vc_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -22,6 +23,21 @@ set(VC_TEST_CASES
   offline_selftest_passes
   allocation_guard_detects_allocations
   realtime_path_does_not_allocate
+  graph_stage_one_passthrough_is_bit_exact
+  graph_linear_chain_runs_in_place_in_one_buffer
+  graph_mono_input_is_duplicated_and_mono_output_downmixed
+  graph_bypassed_node_is_skipped_and_reports_no_latency
+  graph_branching_sums_paths_and_uses_critical_path_latency
+  graph_json_round_trip
+  graph_cycles_and_invalid_graphs_are_rejected
+  graph_plan_swap_and_processing_do_not_allocate
+  eq_all_bands_off_is_bit_exact_and_returns_to_bit_exact
+  eq_bands_shape_the_response
+  eq_parameter_changes_are_smooth
+  limiter_never_exceeds_ceiling
+  mixer_mute_ramps_without_clicks
+  graph_oversized_callback_is_chunked
+  graph_concurrent_plan_swaps_are_safe
 )
 
 foreach(test_case IN LISTS VC_TEST_CASES)
