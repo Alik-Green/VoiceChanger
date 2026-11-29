@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 3,
+  "device": {
+    "type": "Windows Audio",
+    "input": "Headset Microphone (CORSAIR HS80 RGB Wireless Gaming Headset)",
+    "output": "SteelSeries Sonar - Gaming (SteelSeries Sonar Virtual Audio Device)",
+    "sampleRate": 48000.0,
+    "bufferSize": 0,
+    "autoBufferSize": true,
+    "muted": false
+  },
+  "ui": {
+    "theme": "dark",
+    "accent": "violet",
+    "customAccent": "#5B8CFF",
+    "workspace": "eq",
+    "toolbar": [
+      "audio_setup",
+      "bypass",
+      "mute",
+      "eq",
+      "stop_all",
+      "latency"
+    ],
+    "uiScale": 1.0,
+    "windowState": "220 120 1280 800"
+  }
+}

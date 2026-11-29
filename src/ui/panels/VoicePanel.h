@@ -1,0 +1,79 @@
+#pragma once
+
+#include <juce_gui_basics/juce_gui_basics.h>
+
+#include "app/AudioEngine.h"
+#include "ui/components/Controls.h"
+#include "ui/components/Overlays.h"
+
+#include <memory>
+
+namespace vc::ui {
+
+class EqPanel;
+
+/**
+    The Voice view: the voice's effect chain (left) and the selected effect's
+    inspector (right).
+
+    Chain: Microphone -> effects in order -> Mixer -> Limiter -> Output. Effects
+    come from the catalogue ("Add effect"), can be switched off, reordered and
+    removed. Every effect is an ordinary graph node, so the same types are used
+    by custom graphs later. The Equalizer's inspector is the full EQ editor.
+
+    Message thread only. Structural edits go through AudioEngine::setVoiceEffects
+    (state-preserving: unchanged effects keep their instance).
+*/
+class VoicePanel final : public juce::Component
+{
+public:
+    VoicePanel (AudioEngine& engine, DialogHost& dialogs);
+    ~VoicePanel() override;
+
+    /** Rebuilds the rows from the engine's graph (after any structural change). */
+    void refresh();
+    /** UI timer (~5 Hz): row summaries + inspector. */
+    void tick();
+    void selectEffect (const juce::String& id);
+    const juce::String& getSelectedEffect() const noexcept { return selectedId; }
+    /** Mirrors the global Bypass switch (top bar) without notifying. */
+    void setBypassState (bool bypassed);
+
+    /** After effects were added / removed / reordered / switched. */
+    std::function<void()> onChainChanged;
+    /** The panel's own "Bypass effects" switch was clicked. */
+    std::function<void (bool)> onBypassClicked;
+
+    void resized() override;
+
+    /** "Equalizer", or "Equalizer 2" when the voice has several of that type. */
+    static juce::String displayName (const std::vector<NodeSpec>& fx, const NodeSpec& effect);
+
+private:
+    class EffectRow;
+    class Endpoint;
+
+    void applyEffects (const std::vector<NodeSpec>& fx, const juce::String& select);
+    void moveEffect (const juce::String& id, int delta);
+    void removeEffect (const juce::String& id);
+    void addEffect (const juce::String& typeId);
+    juce::String summaryFor (const NodeSpec& spec) const;
+    void updateInspector();
+
+    AudioEngine& engine;
+    DialogHost& dialogs;
+    std::vector<NodeSpec> effects;
+    juce::String selectedId;
+
+    Card chainCard { "Voice chain" }, inspectorCard { "Effect" };
+    ToggleChip bypassAll { "Bypass effects", Icon::power };
+    Dropdown addBox;
+    std::unique_ptr<Endpoint> micEnd, outEnd;
+    juce::OwnedArray<EffectRow> rows;
+    TextLabel chainNote { {}, TextLabel::Style::small };
+
+    std::unique_ptr<EqPanel> eqPanel;
+    TextLabel emptyText { {}, TextLabel::Style::secondary };
+};
+
+} // namespace vc::ui

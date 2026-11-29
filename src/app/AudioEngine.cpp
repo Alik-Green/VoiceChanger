@@ -2,6 +2,9 @@
 
 #include "core/DeviceModePolicy.h"
 #include "graph/GraphPersistence.h"
+#include "graph/VoiceChain.h"
+
+#include <algorithm>
 #include "version.h"
 
 namespace vc {
@@ -361,6 +364,47 @@ void AudioEngine::restartTuner()
     // The xrun baseline is taken after a grace period so start-up glitches of
     // a freshly (re)opened device don't count (see tick()).
     tunerStartAt = nowSeconds() + tunerGraceSeconds;
+}
+
+void AudioEngine::setBypassed (bool shouldBypass)
+{
+    bypassed.store (shouldBypass);
+    applyBypassToEffects();
+}
+
+void AudioEngine::applyBypassToEffects()
+{
+    const bool b = bypassed.load();
+    const auto& g = graph.getGraph();
+    for (const auto& spec : g.nodes)
+        if (const auto* info = builtinNodeRegistry().find (spec.type); info != nullptr && info->isUserEffect)
+            if (auto node = graph.getNode (spec.id))
+                node->setSuspended (b);
+}
+
+std::vector<NodeSpec> AudioEngine::getVoiceEffects() const
+{
+    return voice::effects (graph.snapshotGraph());
+}
+
+juce::String AudioEngine::setVoiceEffects (const std::vector<NodeSpec>& effects)
+{
+    auto next = voice::buildGraph (effects);
+    // Keep the live values of the fixed nodes (mixer faders, limiter); effects
+    // take exactly what the caller passed.
+    const auto live = graph.snapshotGraph();
+    for (auto& node : next.nodes)
+        if (const auto* s = live.findNode (node.id);
+            s != nullptr && s->type == node.type
+            && std::none_of (effects.begin(), effects.end(), [&] (const NodeSpec& e) { return e.id == node.id; }))
+        {
+            node.params = s->params;
+            node.bypassed = s->bypassed;
+        }
+    const auto error = graph.setGraph (next);
+    applyBypassToEffects();
+    lastGraphCheck = 0.0;   // persist on the next tick
+    return juce::String (error);
 }
 
 void AudioEngine::saveGraphIfChanged (double now)

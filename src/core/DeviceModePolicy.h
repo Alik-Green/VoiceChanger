@@ -14,9 +14,12 @@ namespace vc {
       "Windows Audio (Low Latency Mode)"  - shared, IAudioClient3 small periods
       "Windows Audio"                     - shared, ~10 ms engine period
 
-    Latency first: exclusive usually gives the lowest latency but locks the
-    device away from other apps; low-latency shared is next; plain shared is the
-    always-available fallback. Real-device behaviour is UNTESTED in CI.
+    Default (user decision, Stage 2): "fast shared" first - Low Latency Mode
+    keeps devices shared with Discord/Sonar/games while allowing small
+    periods; plain shared is the fallback (it opens almost anything). Exclusive
+    locks the device away from every other app, so it is only tried last and is
+    otherwise opt-in. Real-device behaviour is UNTESTED in CI, except the
+    user's report that plain shared works on their machine.
 */
 struct DeviceModePolicy
 {
@@ -26,7 +29,7 @@ struct DeviceModePolicy
 
     static std::vector<std::string> preferenceOrder()
     {
-        return { exclusive, lowLatency, shared };
+        return { lowLatency, shared, exclusive };
     }
 
     /** Preference order filtered to what is available, followed by any other

@@ -69,7 +69,8 @@ private:
 };
 
 /**
-    Phase 3 EQ editor: Input / Output EQ switch, bypass, reset, curve and bands.
+    Advanced inspector of one Equalizer voice effect: bypass, reset, response
+    curve with draggable handles, and six band strips.
     Zero latency in every setting (minimum-phase IIR).
 */
 class EqPanel final : public juce::Component
@@ -77,10 +78,11 @@ class EqPanel final : public juce::Component
 public:
     EqPanel (DialogHost& dialogs);
 
-    /** `which` = 0 input EQ, 1 output EQ. */
-    void setNodes (std::shared_ptr<ParametricEqNode> input, std::shared_ptr<ParametricEqNode> output);
-    void showEq (int which);
-    int getShownEq() const noexcept { return shown; }
+    /** The Equalizer effect to edit (nullptr = nothing). `name` is used in prompts. */
+    void setNode (std::shared_ptr<ParametricEqNode> eq, juce::String name);
+    std::shared_ptr<ParametricEqNode> getNode() const { return node; }
+    /** Called after bypass changes from this panel. */
+    std::function<void()> onBypassChanged;
 
     /** UI timer: pull node state into the controls. */
     void tick();
@@ -89,13 +91,13 @@ public:
     void resized() override;
 
 private:
-    std::shared_ptr<ParametricEqNode> current() const { return shown == 0 ? inputEq : outputEq; }
+    std::shared_ptr<ParametricEqNode> current() const { return node; }
     void selectBand (int b);
 
     DialogHost& dialogs;
-    std::shared_ptr<ParametricEqNode> inputEq, outputEq;
-    int shown = 0, selectedBand = 2;
-    SegmentedControl which { { "Input EQ", "Output EQ" } };
+    std::shared_ptr<ParametricEqNode> node;
+    juce::String nodeName;
+    int selectedBand = 2;
     ToggleChip bypass { "Bypass", Icon::power };
     PushButton reset { "Reset", PushButton::Kind::ghost, Icon::reset };
     TextLabel latencyNote { "Zero latency", TextLabel::Style::small };

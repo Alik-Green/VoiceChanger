@@ -187,6 +187,7 @@ add_library(vc_core STATIC
   src/graph/GraphRuntime.cpp
   src/graph/NodeRegistry.cpp
   src/graph/GraphPersistence.cpp
+  src/graph/VoiceChain.cpp
   src/nodes/BasicNodes.cpp
   src/nodes/ParametricEqNode.cpp
   src/ui/theme/ThemeTokens.cpp   # GUI-free design tokens (unit-tested)
@@ -236,6 +237,8 @@ if(VC_BUILD_APP)
     src/ui/panels/EqPanel.cpp
     src/ui/panels/GraphView.cpp
     src/ui/panels/SettingsPanel.cpp
+    src/ui/panels/SettingsDialog.cpp
+    src/ui/panels/VoicePanel.cpp
   )
   target_link_libraries(VoiceChanger PRIVATE VoiceChanger::vc_core)
   if(WIN32)

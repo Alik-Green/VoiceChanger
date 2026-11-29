@@ -33,7 +33,7 @@ version.
 This app does **not** install a virtual audio driver. To route its output into other apps:
 
 1. Install [VB-Cable](https://vb-audio.com/Cable/) (free) and reboot if asked.
-2. In VoiceChanger → **Audio setup** (top bar): set **Microphone** to your real microphone and **Output** to
+2. In VoiceChanger → **Settings** (gear icon) → **Audio**: set **Microphone** to your real microphone and **Output** to
    **CABLE Input (VB-Audio Virtual Cable)**.
 3. In Discord/OBS, choose **CABLE Output (VB-Audio Virtual Cable)** as the microphone.
 
@@ -68,19 +68,19 @@ problem:
 | *The microphone is sending pure silence* | Windows is blocking microphone access. Open **Settings → Privacy & security → Microphone**, turn on **Microphone access** and **Let desktop apps access your microphone**. Also check any mute switch on the mic or headset |
 | *The selected input is not a microphone* | A virtual cable ("CABLE Output") or **Stereo Mix** is selected. These are silent unless something plays into them. Pick your real mic (they're labelled "not a microphone" in the list) |
 | *No microphone selected* | Choose one in the dropdown. If the list is empty, check that the mic is plugged in and enabled in **Settings → System → Sound → Input** |
-| *The audio device stopped responding* | Another app may hold the device in exclusive mode, or it was unplugged. Try **Windows Audio** (shared) as the Device mode in Audio setup |
-| *Muted to prevent feedback* | On first launch without a virtual cable the mic starts muted. Click **Unmute** in the banner (use headphones) or pick an output in Audio setup |
+| *The audio device stopped responding* | Another app may hold the device in exclusive mode, or it was unplugged. Try **Windows Audio** (shared) as the Device mode in Settings → Audio |
+| *Muted to prevent feedback* | On first launch without a virtual cable the mic starts muted. Click **Unmute** in the banner (use headphones) or pick an output in Settings → Audio |
 
 On first launch the app now prefers your Windows default microphone, but skips virtual cables and
 Stereo Mix in favour of a real input.
 
-If the chosen **Device mode** can't open your devices (Exclusive and Low Latency Mode can't share a
-device with apps like SteelSeries Sonar, and need matching sample rates), the app switches to
-**Windows Audio** (shared) and says why in Audio setup. It never swaps your microphone for a
+If the chosen **Device mode** can't open your devices (Low Latency and Exclusive Mode need the
+mic and output to share a sample rate, and Exclusive can't share a device with apps like
+SteelSeries Sonar), the app switches to **Windows Audio** (shared) and says why in Settings → Audio. It never swaps your microphone for a
 different one, except temporarily while a saved headset is unplugged or asleep. It switches back
 when the headset returns.
 
-To report a problem, click **Copy diagnostics** (in the banner or in Audio setup) and paste the
+To report a problem, click **Copy diagnostics** (in the banner or in Settings → Audio) and paste the
 text. Or run `.\VoiceChanger.exe --diagnostics | Out-String`. It lists the device mode, the selected
 devices, input channels, callback count, input health, the last input peak, the mute state and
 every available device.
@@ -117,12 +117,14 @@ release build (CI checks this with `--list-device-modes`):
 
 | Mode | Notes |
 |---|---|
-| Windows Audio (Exclusive Mode) | Bypasses the Windows mixer. Usually the lowest latency, but **locks the device** so other apps can't use it |
-| Windows Audio (Low Latency Mode) | Shared mode with `IAudioClient3` small engine periods (Windows 10+, driver-dependent) |
-| Windows Audio | Plain shared mode. Uses the Windows engine period (~10 ms) and ignores the buffer size |
+| Windows Audio (Low Latency Mode) | **Default.** Shared mode with `IAudioClient3` small engine periods (Windows 10+, driver-dependent). Other apps keep using the devices |
+| Windows Audio | Plain shared mode, the fallback. Uses the Windows engine period (~10 ms) and ignores the buffer size. Opens almost anything |
+| Windows Audio (Exclusive Mode) | Opt-in. Bypasses the Windows mixer, but **locks the device** so Discord, Sonar or games can't use it |
 
-On first launch the app tries **Exclusive → Low Latency → Shared** and keeps the first one that
-opens. Your choice is saved after that.
+On first launch the app tries **Low Latency → Shared → Exclusive** and keeps the first one that
+opens. Your choice is saved after that. Upgrading from `v0.1.0-alpha.4` or older switches a saved
+*Windows Audio* or *Exclusive* choice to Low Latency Mode once (settings schema v4); if that
+can't open your devices the app falls back to Windows Audio and remembers it.
 
 ### Buffer size
 
@@ -187,7 +189,7 @@ src/core    vc_core: Tier A passthrough, meters, latency maths, settings JSON, s
 src/app     main, audio device engine, platform tuning (EcoQoS), console output
 src/ui      theme (design tokens, live Theme, VcLookAndFeel), components (Meter, Knob,
             Fader, ToggleChip, SegmentedControl, Card, RowHeader, Dropdown, Dialog, Toast,
-            vector icons), panels (EQ, Audio setup, Settings, Graph view), MainComponent
+            vector icons), panels (Voice chain, EQ inspector, Settings with Audio/General tabs, Graph view), MainComponent
 tests/      CTest suite (Linux + Windows), allocation guard
 scripts/    CI helpers (exe verification, licence file generator)
 ```
@@ -264,13 +266,25 @@ Built-in node types: `input`, `output`, `eq`, `mixer`, `add`, `limiter`. `pitch_
 `soundboard_source` join in Phases 4 and 5. A disabled "Neural Voice (coming soon)" entry is
 registered for the Stage 2 graph editor.
 
-Graph JSON (`schemaVersion` 1):
+**Voices and effects.** A voice is `Mic → effect 1 → … → effect N → Mixer (+ soundboard) →
+Limiter → Out` (`src/graph/VoiceChain.h`). Effects are ordinary graph nodes picked from the
+catalogue (node types with `isUserEffect`), so the same effects work in custom graphs later. The
+**Equalizer** is one of them: add as many as you like, anywhere in the chain. Editing the chain
+is state-preserving (unchanged effects keep their instance and filter state). The global
+**Bypass** skips every effect without touching each effect's own on/off switch.
+
+Graph JSON (`schemaVersion` 2):
 
 ```json
-{"schemaVersion": 1,
- "nodes": [{"id": "in_eq", "type": "eq", "params": {"p1_on": 1, "p1_gain": 4.5}, "pos": [160, 0], "bypassed": false}],
- "connections": [{"from": "mic:out0", "to": "in_eq:in0"}]}
+{"schemaVersion": 2,
+ "nodes": [{"id": "eq_1", "type": "eq", "params": {"p1_on": 1, "p1_gain": 4.5}, "pos": [160, 0], "bypassed": false}],
+ "connections": [{"from": "mic:out0", "to": "eq_1:in0"}, {"from": "eq_1:out0", "to": "mixer:in0"}]}
 ```
+
+Schema 1 had fixed `in_eq` / `out_eq` nodes. The v1 → v2 migration keeps each one that had a
+band switched on as an Equalizer effect (`eq_1`, `eq_2`, in that order) and drops flat ones (they
+were skipped anyway). The old Output EQ now sits before the mixer, which sounds the same while
+there is no soundboard (Phase 5).
 
 Several connections into one input port are summed.
 
@@ -286,20 +300,23 @@ A flat, dark-by-default design drawn entirely by the app: a custom LookAndFeel p
 control, and dialogs and notifications are in-app (no native message boxes). All colours,
 radii and spacing come from design tokens (`src/ui/theme/ThemeTokens.*`); nothing is hard-coded.
 
-- **Workspaces** (top bar): **Simple** (track rows for Microphone / Soundboard / Output, each
-  with a header holding mute, meter and level, and the latency card), **Voice** (effect + Input/Output EQ),
+- **Workspaces** (top bar): **Mixer** (track rows for Microphone / Soundboard / Output, each
+  with a header holding mute, meter and level, and the latency card), **Voice** (the effect
+  chain: add from the catalogue, switch off, reorder, remove; the selected effect's settings on
+  the right, e.g. the full EQ editor),
   **Soundboard** (Phase 5) and **Graph** (read-only view of the live audio graph; the editor
   is planned for Stage 2).
 - **Master meter strip** on the right: input and output peak meters with a dB scale, peak hold
   and a clip indicator (click to reset).
 - **Status bar**: device, sample rate, buffer, CPU, latency breakdown, tier and dropouts.
-- **Settings** (gear icon): Dark / Light / High-contrast themes, six accent presets plus a custom
-  colour picker, and a customisable toolbar (show/hide/reorder). Changes apply live and are
-  saved in `settings.json` (schema v2).
-- **EQ editor**: drag the handles on the curve (frequency + gain), use the mouse wheel for Q
+- **Settings** (gear icon), two tabs. **Audio**: device mode, microphone, output, sample rate,
+  buffer, diagnostics. **General**: Dark / Light / High-contrast themes, six accent presets plus a
+  custom colour picker, and a customisable toolbar (show/hide/reorder). Changes apply live and
+  are saved in `settings.json` (schema v4).
+- **Equalizer settings**: drag the handles on the curve (frequency + gain), use the mouse wheel for Q
   and double-click a handle to turn the band on or off. Every EQ setting has zero latency.
 
-The EQ, mixer and limiter values are saved to `graph.json` next to `settings.json` (at most
+The voice's effects and their values, mixer and limiter are saved to `graph.json` next to `settings.json` (at most
 once a second while you edit, and on exit). Every JSON file carries a `schemaVersion`, and
 files from older versions are migrated on load (a one-time `.v<N>.bak` copy is kept).
 
@@ -313,3 +330,7 @@ files from older versions are migrated on load (a one-time `.v<N>.bak` copy is k
 | 4 | Pitch Shift (Signalsmith Stretch) with latency/quality modes, effect library |
 | 5 | Soundboard: MP3/WAV/FLAC/OGG/AIFF, pads, voice pool, limiter, faders |
 | 6 | Latency audit, polish, `v0.1.0` |
+| Stage 2 | UI design system, more effects, monitoring, graph engine + editor, global hotkeys (plan in [docs/TODO.md](docs/TODO.md)) |
+
+Ideas for later, such as multi-channel routing and per-app input channels, are in
+[docs/TODO.md](docs/TODO.md).

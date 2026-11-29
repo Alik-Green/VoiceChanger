@@ -13,8 +13,8 @@
 
 namespace vc::ui {
 
-class EqPanel;
 class GraphView;
+class VoicePanel;
 
 /**
     The main window content.
@@ -40,8 +40,9 @@ public:
     void setWorkspace (Workspace w, bool persist = true);
     Workspace getWorkspace() const noexcept { return workspace; }
 
-    void showSettings();
-    void showAudioSetup();
+    enum class SettingsTab { audio, general };
+    /** The Settings dialog (Audio / General tabs). */
+    void showSettings (SettingsTab tab = SettingsTab::audio);
     void showAbout();
     /** Copies AudioEngine::getDiagnostics() to the clipboard and confirms with a toast. */
     void copyDiagnostics();
@@ -83,7 +84,6 @@ private:
     // Top bar
     SegmentedControl workspaces { { "Mixer", "Voice", "Soundboard", "Graph" } };
     IconButton settingsButton { Icon::gear, "Settings" }, aboutButton { Icon::info, "About VoiceChanger" };
-    PushButton audioSetupButton { "Audio setup", PushButton::Kind::ghost, Icon::speaker };
     ToggleChip bypassChip { "Bypass", Icon::power }, muteChip { "Mute mic", Icon::micOff }, eqChip { "EQ", Icon::eq };
     PushButton stopAllButton { "Stop all", PushButton::Kind::ghost, Icon::stop };
     TextLabel latencyChip { {}, TextLabel::Style::body };
@@ -113,12 +113,9 @@ private:
     std::unique_ptr<OutputContent> outContent;
     std::unique_ptr<TrackRow> micRow, sbRow, outRow;
 
-    // Voice
-    Card effectCard { "Voice effect" };
-    TextLabel effectText { {}, TextLabel::Style::secondary };
-    ToggleChip effectBypass { "Bypass effect", Icon::power };
-    Card eqCard { "Equalizer" };
-    std::unique_ptr<EqPanel> eqPanel;
+    // Voice: effect chain + inspector (the Equalizer's inspector is the EQ editor)
+    std::unique_ptr<VoicePanel> voicePanel;
+    void setGlobalBypass (bool b);
 
     // Soundboard
     Card padsCard { "Soundboard" };

@@ -86,12 +86,12 @@ public:
                 return { "Microphone signal OK", "", false };
             case State::noInputDevice:
                 return { "No microphone selected",
-                         "Choose your microphone in the Microphone row (or Audio setup). If the list is empty, check that "
+                         "Choose your microphone in the Microphone row (or Settings > Audio). If the list is empty, check that "
                          "the mic is plugged in and enabled in Windows Sound settings.", true };
             case State::noCallbacks:
                 return { "The audio device stopped responding",
                          "Another app may have exclusive control of it, or it was unplugged. Try another Device mode in "
-                         "Audio setup (Windows Audio is the most compatible).", true };
+                         "Settings > Audio (Windows Audio is the most compatible).", true };
             case State::digitalSilence:
                 if (inputLooksLikeLoopback)
                     return { "The selected input is not a microphone",

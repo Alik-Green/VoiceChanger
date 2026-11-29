@@ -42,15 +42,16 @@ struct Connection
     The voice graph data model: nodes + connections. Pure data, message thread
     only. CompiledPlan turns it into something the audio thread can run.
 
-    JSON format (schemaVersion 1):
-      {"schemaVersion":1,
+    JSON format (schemaVersion 2; v1 had fixed "in_eq"/"out_eq" nodes, migrated
+    by GraphPersistence into voice effects):
+      {"schemaVersion":2,
        "nodes":[{"id":"n1","type":"eq","params":{"p1_gain":3},"pos":[x,y],"bypassed":false}],
        "connections":[{"from":"n1:out0","to":"n2:in0"}]}
 */
 class NodeGraph
 {
 public:
-    static constexpr int schemaVersion = 1;
+    static constexpr int schemaVersion = 2;
 
     std::vector<NodeSpec> nodes;
     std::vector<Connection> connections;

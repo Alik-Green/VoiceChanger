@@ -21,7 +21,7 @@ set(VC_TEST_CASES
   level_meter_holds_peak_until_read
   settings_json_round_trip
   buffer_size_tuner_steps_up_on_xruns_then_settles
-  device_mode_policy_prefers_lowest_latency
+  device_mode_policy_prefers_fast_shared
   default_microphone_skips_virtual_cables_and_loopback
   device_open_attempts_fall_back_to_shared_mode
   device_really_open_check_catches_created_but_unopened
@@ -37,6 +37,7 @@ set(VC_TEST_CASES
   graph_bypassed_node_is_skipped_and_reports_no_latency
   graph_branching_sums_paths_and_uses_critical_path_latency
   graph_json_round_trip
+  global_bypass_suspends_effects_without_touching_their_own_state
   graph_cycles_and_invalid_graphs_are_rejected
   graph_plan_swap_and_processing_do_not_allocate
   eq_all_bands_off_is_bit_exact_and_returns_to_bit_exact
@@ -48,10 +49,12 @@ set(VC_TEST_CASES
   graph_concurrent_plan_swaps_are_safe
   settings_v1_file_from_phase1_migrates_to_current
   settings_v2_file_from_phase3_migrates_to_current
+  settings_v3_file_from_alpha4_switches_to_fast_shared_mode
   settings_v2_round_trip_and_sanitising
   versioned_json_runs_migration_chain_and_handles_newer_files
   graph_file_round_trips_and_merges_into_current_chain
-  graph_v1_file_from_phase2_loads
+  graph_v1_file_from_phase2_migrates_eq_into_voice_effects
+  voice_effects_add_remove_reorder_preserve_state_and_zero_latency
   live_parameter_edits_survive_save_and_reload
   theme_tokens_meet_contrast_rules
 )

@@ -19,7 +19,7 @@ struct PaletteEntry
 const std::vector<PaletteEntry>& palette()
 {
     static const std::vector<PaletteEntry> p {
-        { "Microphone", Icon::mic, true },     { "Output", Icon::speaker, true },  { "Parametric EQ", Icon::eq, true },
+        { "Microphone", Icon::mic, true },     { "Output", Icon::speaker, true },  { "Equalizer", Icon::eq, true },
         { "Pitch Shift", Icon::wand, true },   { "Soundboard", Icon::grid, true }, { "Mixer", Icon::layers, true },
         { "Limiter", Icon::bolt, true },       { "Add", Icon::plus, true },
         { "Neural Voice (coming soon)", Icon::wand, false },
@@ -27,17 +27,21 @@ const std::vector<PaletteEntry>& palette()
     return p;
 }
 
-juce::String displayName (const NodeSpec& n)
+juce::String displayName (const NodeGraph& g, const NodeSpec& n)
 {
-    if (n.id == chain::mic) return "Microphone";
-    if (n.id == chain::inEq) return "Input EQ";
-    if (n.id == chain::effect) return "Voice effect";
-    if (n.id == chain::mixer) return "Mixer";
     if (n.id == chain::soundboard) return "Soundboard";
-    if (n.id == chain::outEq) return "Output EQ";
-    if (n.id == chain::limiter) return "Limiter";
-    if (n.id == chain::out) return "Output";
-    return juce::String (n.id);
+    // Effects: "Equalizer", or "Equalizer 2" when there are several (as in the Voice view).
+    int sameType = 0, index = 0;
+    for (const auto& other : g.nodes)
+        if (other.type == n.type)
+        {
+            ++sameType;
+            if (other.id == n.id)
+                index = sameType;
+        }
+    const auto* info = builtinNodeRegistry().find (n.type);
+    const juce::String name = info != nullptr ? juce::String (info->displayName) : juce::String (n.id);
+    return sameType > 1 ? name + " " + juce::String (index) : name;
 }
 
 Icon iconFor (const std::string& type)
@@ -215,7 +219,7 @@ void GraphView::paint (juce::Graphics& g)
         top.removeFromLeft (6.0f);
         g.setColour (p.bypassed ? col (Role::textSecondary) : col (Role::text));
         g.setFont (t.body (true));
-        g.drawFittedText (displayName (p.spec), top.toNearestInt(), juce::Justification::centredLeft, 1, 1.0f);
+        g.drawFittedText (displayName (snapshot, p.spec), top.toNearestInt(), juce::Justification::centredLeft, 1, 1.0f);
 
         g.setFont (t.small());
         g.setColour (col (Role::textSecondary));

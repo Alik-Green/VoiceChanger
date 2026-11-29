@@ -5,6 +5,7 @@
 #include "core/SettingsStore.h"
 #include "core/VersionedJson.h"
 #include "graph/GraphPersistence.h"
+#include "graph/VoiceChain.h"
 #include "graph/GraphRuntime.h"
 #include "ui/theme/ThemeTokens.h"
 
@@ -85,12 +86,41 @@ TEST (settings_v2_file_from_phase3_migrates_to_current)
     CHECK (s.ui.toolbar.contains ("latency"));
     CHECK (s.device.inputDevice == "Microphone (Realtek(R) Audio)");
     CHECK (s.device.muted);
+    CHECK (s.device.deviceType == "Windows Audio (Low Latency Mode)");   // Exclusive -> fast shared (v3 -> v4)
 
     auto ui = s.ui;
     ui.windowState = "100 100 1180 760";
     CHECK (store.saveUiSettings (ui));
     CHECK (t.file.getSiblingFile ("settings.json.v2.bak").existsAsFile());
     CHECK (store.load().ui.windowState == "100 100 1180 760");
+}
+
+TEST (settings_v3_file_from_alpha4_switches_to_fast_shared_mode)
+{
+    // v3 layout as written by v0.1.0-alpha.3/.4 (plain shared, EQ workspace).
+    TempCopy t ("settings_v3.json", "settings.json");
+    SettingsStore store (t.file);
+    const auto loaded = store.makeFile().load();
+    CHECK (loaded.valid && loaded.migrated);
+    CHECK_EQ (loaded.fileVersion, 3);
+
+    const auto s = store.load();
+    CHECK (s.device.deviceType == "Windows Audio (Low Latency Mode)");
+    CHECK (s.device.inputDevice == "Headset Microphone (CORSAIR HS80 RGB Wireless Gaming Headset)");
+    CHECK (s.device.outputDevice.startsWith ("SteelSeries Sonar - Gaming"));
+    CHECK (s.ui.workspace == "voice");            // the EQ view is now the Equalizer effect in Voice
+    CHECK (s.ui.windowState == "220 120 1280 800");
+    CHECK (! s.device.muted);
+
+    CHECK (store.saveDeviceSettings (s.device));
+    CHECK (t.file.getSiblingFile ("settings.json.v3.bak").existsAsFile());
+    CHECK (store.load() == s);
+
+    // A mode chosen after the upgrade (e.g. the plain-shared fallback) is kept.
+    auto d = s.device;
+    d.deviceType = "Windows Audio";
+    CHECK (store.saveDeviceSettings (d));
+    CHECK (store.load().device.deviceType == "Windows Audio");
 }
 
 TEST (settings_v2_round_trip_and_sanitising)
@@ -110,7 +140,7 @@ TEST (settings_v2_round_trip_and_sanitising)
     CHECK (store.save (a));
     CHECK (store.load() == a);
 
-    CHECK (tmp.getFile().replaceWithText (R"({"schemaVersion":3,"ui":{"uiScale":99,"workspace":"bogus"}})"));
+    CHECK (tmp.getFile().replaceWithText (R"({"schemaVersion":4,"ui":{"uiScale":99,"workspace":"bogus"}})"));
     CHECK_NEAR (store.load().ui.uiScale, 1.0, 0.0);
     CHECK (store.load().ui.workspace == "mixer");
 }
@@ -154,44 +184,91 @@ TEST (versioned_json_runs_migration_chain_and_handles_newer_files)
 TEST (graph_file_round_trips_and_merges_into_current_chain)
 {
     juce::TemporaryFile tmp (".json");
-    auto g = buildStageOneGraph();
-    g.findNode (chain::inEq)->params = { { "p1_on", 1 }, { "p1_gain", -4 } };
-    g.findNode (chain::outEq)->bypassed = true;
+    NodeSpec eq { "eq_1", "eq", { { "p1_on", 1 }, { "p1_gain", -4 } } };
+    NodeSpec eq2 { "eq_2", "eq", {} };
+    eq2.bypassed = true;
+    auto g = voice::buildGraph ({ eq, eq2 });
     g.findNode (chain::mixer)->params = { { "master_db", -3 } };
     CHECK (GraphPersistence::save (tmp.getFile(), g));
 
     const auto loaded = GraphPersistence::loadStageOne (tmp.getFile());
     CHECK (loaded == g);
+    CHECK_EQ (voice::effects (loaded).size(), (size_t) 2);
 
-    // An older file that lacks some nodes and has an unknown one still loads.
-    CHECK (tmp.getFile().replaceWithText (R"({"schemaVersion":1,
-        "nodes":[{"id":"in_eq","type":"eq","params":{"hpf_on":1}},
-                 {"id":"ghost","type":"eq","params":{}},
-                 {"id":"limiter","type":"mixer","params":{"mic_db":-9}}],
-        "connections":[]})"));
+    // Unknown effect types are dropped; fixed nodes with the wrong type keep defaults.
+    CHECK (tmp.getFile().replaceWithText (R"({"schemaVersion":2,
+        "nodes":[{"id":"mic","type":"input"},{"id":"ghost_1","type":"ghost"},{"id":"eq_1","type":"eq","params":{"hpf_on":1}},
+                 {"id":"mixer","type":"mixer"},{"id":"limiter","type":"mixer","params":{"mic_db":-9}}],
+        "connections":[{"from":"mic:out0","to":"ghost_1:in0"},{"from":"ghost_1:out0","to":"eq_1:in0"},
+                       {"from":"eq_1:out0","to":"mixer:in0"}]})"));
     const auto merged = GraphPersistence::loadStageOne (tmp.getFile());
-    CHECK (merged.findNode ("ghost") == nullptr);
-    CHECK_NEAR (merged.findNode (chain::inEq)->params.at ("hpf_on"), 1.0, 0.0);
-    CHECK (merged.findNode (chain::limiter)->params.empty()); // type mismatch ignored
-    CHECK (merged.connections == buildStageOneGraph().connections);
+    CHECK (merged.findNode ("ghost_1") == nullptr);
+    CHECK_NEAR (merged.findNode ("eq_1")->params.at ("hpf_on"), 1.0, 0.0);
+    CHECK (merged.findNode (chain::limiter)->params.empty());
 
-    // Corrupt / missing -> defaults.
+    // Corrupt / missing -> defaults (an empty voice).
     CHECK (tmp.getFile().replaceWithText ("nope"));
     CHECK (GraphPersistence::loadStageOne (tmp.getFile()) == buildStageOneGraph());
+    CHECK (voice::effects (buildStageOneGraph()).empty());
 }
 
-TEST (graph_v1_file_from_phase2_loads)
+TEST (graph_v1_file_from_phase2_migrates_eq_into_voice_effects)
 {
+    // Written by the Phase 2 code (fixed in_eq/out_eq nodes) - never regenerate.
     TempCopy t ("graph_v1.json", "graph.json");
     const auto g = GraphPersistence::loadStageOne (t.file);
-    CHECK_NEAR (g.findNode (chain::inEq)->params.at ("p2_gain"), 3.5, 1e-6);
-    CHECK_NEAR (g.findNode (chain::inEq)->params.at ("hpf_on"), 1.0, 0.0);
-    CHECK (g.findNode (chain::outEq)->bypassed);
+    const auto fx = voice::effects (g);
+    CHECK_EQ (fx.size(), (size_t) 1);                  // in_eq had bands on; out_eq was flat -> dropped
+    CHECK (fx[0].id == "eq_1" && fx[0].type == "eq");
+    CHECK_NEAR (fx[0].params.at ("p2_gain"), 3.5, 1e-6);
+    CHECK_NEAR (fx[0].params.at ("hpf_on"), 1.0, 0.0);
+    CHECK (g.findNode ("in_eq") == nullptr && g.findNode ("out_eq") == nullptr);
     CHECK_NEAR (g.findNode (chain::mixer)->params.at ("mic_db"), -2.0, 1e-6);
 
     GraphRuntime rt;
     rt.prepare (48000.0, 128);
     CHECK (rt.setGraph (g).empty());
+    CHECK_EQ (rt.getLatencySamples(), 0);
+
+    // Saving upgrades the file once, keeping a backup of the v1 file.
+    CHECK (GraphPersistence::save (t.file, g));
+    CHECK (t.file.getSiblingFile ("graph.json.v1.bak").existsAsFile());
+    juce::var raw;
+    CHECK (juce::JSON::parse (t.file.loadFileAsString(), raw).wasOk());
+    CHECK_EQ ((int) raw.getProperty ("schemaVersion", 0), NodeGraph::schemaVersion);
+    CHECK (GraphPersistence::loadStageOne (t.file) == g);
+}
+
+TEST (voice_effects_add_remove_reorder_preserve_state_and_zero_latency)
+{
+    GraphRuntime rt;
+    rt.prepare (48000.0, 128);
+    std::vector<NodeSpec> fx { { "eq_1", "eq", { { "p1_on", 1 } } } };
+    fx.push_back ({ voice::newEffectId (fx, "eq"), "eq", {} });
+    CHECK (fx[1].id == "eq_2");
+    CHECK (rt.setGraph (voice::buildGraph (fx)).empty());
+    const auto first = rt.getNode ("eq_1");
+    CHECK (first != nullptr);
+    CHECK (first->setParameter ("p1_gain", 6.0f));
+
+    // Reorder: the existing instance (and its live parameters) is kept.
+    auto snap = voice::effects (rt.snapshotGraph());
+    std::swap (snap[0], snap[1]);
+    CHECK (rt.setGraph (voice::buildGraph (snap)).empty());
+    CHECK (rt.getNode ("eq_1") == first);
+    CHECK_NEAR (rt.getNode ("eq_1")->getParameter ("p1_gain"), 6.0, 1e-6);
+    CHECK (voice::effects (rt.getGraph())[0].id == "eq_2");
+    CHECK_EQ (rt.getLatencySamples(), 0);   // EQ is minimum-phase IIR: Tier A
+
+    // Remove.
+    snap.erase (snap.begin());
+    CHECK (rt.setGraph (voice::buildGraph (snap)).empty());
+    CHECK (rt.getNode ("eq_2") == nullptr);
+    CHECK_EQ (voice::effects (rt.getGraph()).size(), (size_t) 1);
+
+    // The Equalizer is in the effect catalogue (and usable in graphs).
+    const auto* info = builtinNodeRegistry().find ("eq");
+    CHECK (info != nullptr && voice::isCatalogueType (*info) && info->available);
 }
 
 TEST (live_parameter_edits_survive_save_and_reload)
@@ -201,23 +278,23 @@ TEST (live_parameter_edits_survive_save_and_reload)
     {
         GraphRuntime rt;
         rt.prepare (48000.0, 128);
-        CHECK (rt.setGraph (buildStageOneGraph()).empty());
-        auto eq = rt.getNode (chain::inEq);
+        CHECK (rt.setGraph (voice::buildGraph ({ { "eq_1", "eq", {} } })).empty());
+        auto eq = rt.getNode ("eq_1");
         CHECK (eq != nullptr);
         CHECK (eq->setParameter ("p2_on", 1.0f));
         CHECK (eq->setParameter ("p2_gain", 5.5f));
         CHECK (eq->setParameter ("p2_freq", 2500.0f));
-        rt.getNode (chain::outEq)->setBypassed (true);
+        eq->setBypassed (true);
         rt.getNode (chain::mixer)->setParameter ("sb_db", -6.0f);
         CHECK (GraphPersistence::save (tmp.getFile(), rt.snapshotGraph()));
     }
     GraphRuntime rt;
     rt.prepare (48000.0, 128);
     CHECK (rt.setGraph (GraphPersistence::loadStageOne (tmp.getFile())).empty());
-    CHECK_NEAR (rt.getNode (chain::inEq)->getParameter ("p2_on"), 1.0, 0.0);
-    CHECK_NEAR (rt.getNode (chain::inEq)->getParameter ("p2_gain"), 5.5, 1e-6);
-    CHECK_NEAR (rt.getNode (chain::inEq)->getParameter ("p2_freq"), 2500.0, 1e-3);
-    CHECK (rt.getNode (chain::outEq)->isBypassed());
+    CHECK_NEAR (rt.getNode ("eq_1")->getParameter ("p2_on"), 1.0, 0.0);
+    CHECK_NEAR (rt.getNode ("eq_1")->getParameter ("p2_gain"), 5.5, 1e-6);
+    CHECK_NEAR (rt.getNode ("eq_1")->getParameter ("p2_freq"), 2500.0, 1e-3);
+    CHECK (rt.getNode ("eq_1")->isBypassed());
     CHECK_NEAR (rt.getNode (chain::mixer)->getParameter ("sb_db"), -6.0, 1e-6);
     CHECK_NEAR (rt.getNode (chain::mixer)->getParameter ("mic_db"), 0.0, 0.0);   // untouched = default
 }

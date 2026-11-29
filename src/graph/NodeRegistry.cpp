@@ -13,7 +13,7 @@ void registerBuiltinNodes (NodeRegistry& r)
              simple ([] { return std::make_unique<InputNode>(); }) });
     r.add ({ "output", "Output", "IO", "Audio to the selected output device.", false, true,
              simple ([] { return std::make_unique<OutputNode>(); }) });
-    r.add ({ "eq", "Parametric EQ", "EQ", "HPF, low shelf, 3 peaks, high shelf. Zero latency.", false, true,
+    r.add ({ "eq", "Equalizer", "EQ", "High-pass, low shelf, 3 peaks, high shelf. Zero latency.", true, true,
              simple ([] { return std::make_unique<ParametricEqNode>(); }) });
     r.add ({ "mixer", "Mixer", "Mix", "Mic + soundboard with level faders. Zero latency.", false, true,
              simple ([] { return std::make_unique<MixerNode>(); }) });

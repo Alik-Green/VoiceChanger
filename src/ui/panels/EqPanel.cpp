@@ -340,22 +340,21 @@ void EqBandStrip::resized()
 //==============================================================================
 EqPanel::EqPanel (DialogHost& d) : dialogs (d)
 {
-    which.onChange = [this] (int i) { showEq (i); };
-    addAndMakeVisible (which);
-
-    bypass.setTooltip ("Bypass this EQ. A bypassed EQ (or one with every band off) is skipped entirely: bit-exact, zero latency.");
+    bypass.setTooltip ("Bypass this Equalizer. A bypassed EQ (or one with every band off) is skipped entirely: bit-exact, zero latency.");
     bypass.setOnColourRole ((int) Role::warning);
     bypass.onClick = [this]
     {
         if (auto n = current())
             n->setBypassed (bypass.getToggleState());
         curve.repaint();
+        if (onBypassChanged)
+            onBypassChanged();
     };
     addAndMakeVisible (bypass);
 
     reset.onClick = [this]
     {
-        dialogs.confirm ("Reset " + juce::String (shown == 0 ? "input" : "output") + " EQ?",
+        dialogs.confirm ("Reset " + nodeName + "?",
                          "All six bands go back to their defaults (off, flat).", "Reset", [this]
                          {
                              if (auto n = current())
@@ -385,20 +384,13 @@ EqPanel::EqPanel (DialogHost& d) : dialogs (d)
     selectBand (selectedBand);
 }
 
-void EqPanel::setNodes (std::shared_ptr<ParametricEqNode> input, std::shared_ptr<ParametricEqNode> output)
+void EqPanel::setNode (std::shared_ptr<ParametricEqNode> eq, juce::String name)
 {
-    inputEq = std::move (input);
-    outputEq = std::move (output);
-    showEq (shown);
-}
-
-void EqPanel::showEq (int i)
-{
-    shown = juce::jlimit (0, 1, i);
-    which.setSelectedIndex (shown, juce::dontSendNotification);
-    curve.setNode (current());
-    for (auto& s : strips)
-        s->bind (current());
+    node = std::move (eq);
+    nodeName = std::move (name);
+    curve.setNode (node);
+    for (auto& st : strips)
+        st->bind (node);
     lastHash = 0;
     tick();
 }
@@ -441,8 +433,6 @@ void EqPanel::resized()
     const auto& m = metrics();
     auto r = getLocalBounds();
     auto header = r.removeFromTop (34);
-    which.setBounds (header.removeFromLeft (juce::jmin (header.getWidth() / 2, which.getIdealWidth())));
-    header.removeFromLeft (m.space3);
     latencyNote.setBounds (header.removeFromLeft (110));
     reset.setBounds (header.removeFromRight (reset.getIdealWidth()));
     header.removeFromRight (m.space2);

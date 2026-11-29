@@ -230,15 +230,11 @@ private:
         bool ok = true;
         {
             AudioEngine previewEngine (tempGraph);
-            if (auto eq = previewEngine.getGraph().getNodeAs<ParametricEqNode> (chain::inEq))
-            {
-                // A typical voice EQ so the curve is visible in the review images.
-                for (const auto& [id, v] : std::initializer_list<std::pair<const char*, float>> {
-                         { "hpf_on", 1.0f }, { "hpf_freq", 90.0f }, { "p2_on", 1.0f }, { "p2_gain", 4.5f },
-                         { "p2_freq", 2500.0f }, { "p1_on", 1.0f }, { "p1_gain", -3.0f }, { "p1_freq", 350.0f },
-                         { "hs_on", 1.0f }, { "hs_gain", -2.0f } })
-                    eq->setParameter (id, v);
-            }
+            // A voice with a typical Equalizer so the curve is visible in the review images.
+            previewEngine.setVoiceEffects ({ { "eq_1", "eq", { { "hpf_on", 1.0f }, { "hpf_freq", 90.0f }, { "p2_on", 1.0f },
+                                                               { "p2_gain", 4.5f }, { "p2_freq", 2500.0f }, { "p1_on", 1.0f },
+                                                               { "p1_gain", -3.0f }, { "p1_freq", 350.0f }, { "hs_on", 1.0f },
+                                                               { "hs_gain", -2.0f } } } });
             ui::MainComponent mc (previewEngine);
             mc.setPreviewMode (true);
             mc.setSize (1280, 800);
@@ -271,16 +267,16 @@ private:
             }
             UiSettings s;
             s.accent = "teal";
-            s.toolbar = { "audio_setup", "bypass", "mute", "eq", "stop_all", "latency" };
+            s.toolbar = { "bypass", "mute", "eq", "stop_all", "latency" };
             mc.applyUiSettings (s, false);
             mc.setWorkspace (ui::MainComponent::Workspace::mixer, false);
             mc.setPreviewInputHealth (InputHealth::State::digitalSilence);
             save ("dark_mixer_mic_blocked");
             mc.setPreviewInputHealth (InputHealth::State::ok);
-            mc.showSettings();
-            save ("dark_settings_dialog");
-            mc.showAudioSetup();
-            save ("dark_audio_setup_dialog");
+            mc.showSettings (ui::MainComponent::SettingsTab::audio);
+            save ("dark_settings_audio");
+            mc.showSettings (ui::MainComponent::SettingsTab::general);
+            save ("dark_settings_general");
             mc.showAbout();
             save ("dark_about_dialog");
         }

@@ -7,19 +7,18 @@ namespace vc::ui {
 const std::vector<ToolbarItemInfo>& allToolbarItems()
 {
     static const std::vector<ToolbarItemInfo> items {
-        { "audio_setup", "Audio setup" },
-        { "bypass", "Bypass effect" },
+        { "bypass", "Bypass effects" },
         { "mute", "Mute mic" },
         { "stop_all", "Stop all sounds" },
         { "latency", "Latency readout" },
-        { "eq", "EQ on/off" },
+        { "eq", "Equalizer on/off" },
     };
     return items;
 }
 
 juce::StringArray defaultToolbar()
 {
-    return { "audio_setup", "bypass", "mute", "stop_all", "latency" };
+    return { "bypass", "mute", "stop_all", "latency" };
 }
 
 juce::StringArray sanitiseToolbar (const juce::StringArray& items)

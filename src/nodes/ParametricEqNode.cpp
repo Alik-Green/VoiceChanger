@@ -59,7 +59,7 @@ int ParametricEqNode::paramIndex (int band, const char* field) const noexcept
 bool ParametricEqNode::bandWantsOn (int b) const noexcept
 {
     const auto& band = bands[(size_t) b];
-    if (isBypassed() || param (band.onIdx) < 0.5f)
+    if (isBypassActive() || param (band.onIdx) < 0.5f)
         return false;
     if (band.gainIdx >= 0 && std::abs (param (band.gainIdx)) < kIdleGainDb)
         return false;

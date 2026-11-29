@@ -113,10 +113,20 @@ public:
     /** True when the node is a no-op for this block and the executor should
         SKIP it entirely (no processing, no latency). Default: bypassed.
         Nodes override this to also report e.g. "all EQ bands disabled". */
-    virtual bool canSkip() const noexcept { return isBypassable() && isBypassed(); }
+    virtual bool canSkip() const noexcept { return isBypassable() && isBypassActive(); }
 
+    /** The node's own (persisted) bypass switch. */
     void setBypassed (bool b) noexcept { bypassed.store (b, std::memory_order_relaxed); }
     bool isBypassed() const noexcept { return bypassed.load (std::memory_order_relaxed); }
+
+    /** Temporary bypass from outside (the global "Bypass effects" switch). Not
+        persisted and independent of setBypassed(), so turning global bypass off
+        restores each effect's own state. */
+    void setSuspended (bool s) noexcept { suspended.store (s, std::memory_order_relaxed); }
+    bool isSuspended() const noexcept { return suspended.load (std::memory_order_relaxed); }
+
+    /** REAL-TIME SAFE. What processing should honour: own bypass OR suspended. */
+    bool isBypassActive() const noexcept { return isBypassed() || isSuspended(); }
 
     //==========================================================================
     const std::vector<ParamDescriptor>& getParameterDescriptors() const noexcept { return descriptors; }
@@ -170,6 +180,7 @@ private:
     std::vector<ParamDescriptor> descriptors;
     std::unique_ptr<std::atomic<float>[]> values;
     std::atomic<bool> bypassed { false };
+    std::atomic<bool> suspended { false };
 };
 
 } // namespace vc

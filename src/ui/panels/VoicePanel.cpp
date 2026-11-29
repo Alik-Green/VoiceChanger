@@ -1,0 +1,438 @@
+#include "VoicePanel.h"
+
+#include "EqPanel.h"
+#include "graph/VoiceChain.h"
+#include "nodes/ParametricEqNode.h"
+#include "ui/theme/Theme.h"
+
+namespace vc::ui {
+
+namespace {
+constexpr int rowHeight = 54;
+constexpr int endpointHeight = 30;
+constexpr int connectorGap = 10;
+} // namespace
+
+//==============================================================================
+/** Fixed start / end of the chain ("Microphone", "Mixer > Limiter > Output"). */
+class VoicePanel::Endpoint final : public juce::Component
+{
+public:
+    Endpoint (juce::String t, Icon i) : text (std::move (t)), icon (i) { setInterceptsMouseClicks (false, false); }
+    void paint (juce::Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat().reduced (0.5f);
+        g.setColour (col (Role::divider));
+        g.drawRoundedRectangle (r, r.getHeight() / 2.0f, 1.0f);
+        auto inner = getLocalBounds().reduced (12, 0);
+        drawIcon (g, icon, inner.removeFromLeft (16).toFloat().withSizeKeepingCentre (14.0f, 14.0f), col (Role::textSecondary));
+        inner.removeFromLeft (8);
+        g.setColour (col (Role::textSecondary));
+        g.setFont (Theme::get().small());
+        g.drawFittedText (text, inner, juce::Justification::centredLeft, 1, 1.0f);
+    }
+
+private:
+    juce::String text;
+    Icon icon;
+};
+
+//==============================================================================
+class VoicePanel::EffectRow final : public juce::Component
+{
+public:
+    explicit EffectRow (juce::String effectId) : id (std::move (effectId))
+    {
+        power.setClickingTogglesState (true);
+        power.setOnColourRole ((int) Role::success);
+        for (auto* c : std::initializer_list<juce::Component*> { &power, &up, &down, &remove })
+            addAndMakeVisible (c);
+        setWantsKeyboardFocus (true);
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    }
+
+    void set (juce::String n, juce::String s, bool on, bool sel, bool first, bool last)
+    {
+        name = std::move (n);
+        summary = std::move (s);
+        power.setToggleState (on, juce::dontSendNotification);
+        power.setTooltip (on ? "Turn " + name + " off" : "Turn " + name + " on");
+        selected = sel;
+        up.setEnabled (! first);
+        down.setEnabled (! last);
+        setTitle (name + ", " + summary);
+        repaint();
+    }
+    void setSummary (const juce::String& s)
+    {
+        if (s != summary)
+        {
+            summary = s;
+            repaint();
+        }
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat().reduced (0.5f);
+        const float rad = metrics().radiusControl;
+        g.setColour (col (selected ? Role::raised : Role::panel));
+        g.fillRoundedRectangle (r, rad);
+        g.setColour (selected ? col (Role::accent) : col (Role::divider));
+        g.drawRoundedRectangle (r, rad, selected ? 1.5f : 1.0f);
+        if (hasKeyboardFocus (false))
+        {
+            g.setColour (col (Role::focus));
+            g.drawRoundedRectangle (r.reduced (2.0f), rad - 1.0f, 1.5f);
+        }
+
+        auto text = textArea;
+        const bool on = power.getToggleState();
+        g.setColour (on ? col (Role::text) : col (Role::textSecondary));
+        g.setFont (Theme::get().body (true));
+        g.drawFittedText (name, text.removeFromTop (text.getHeight() / 2), juce::Justification::bottomLeft, 1, 1.0f);
+        g.setColour (col (Role::textSecondary));
+        g.setFont (Theme::get().small());
+        g.drawFittedText (summary, text, juce::Justification::topLeft, 1, 1.0f);
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (8, 0);
+        power.setBounds (r.removeFromLeft (30).withSizeKeepingCentre (30, 30));
+        r.removeFromLeft (6);
+        remove.setBounds (r.removeFromRight (28).withSizeKeepingCentre (28, 28));
+        down.setBounds (r.removeFromRight (28).withSizeKeepingCentre (28, 28));
+        up.setBounds (r.removeFromRight (28).withSizeKeepingCentre (28, 28));
+        r.removeFromRight (4);
+        textArea = r.reduced (0, 6);
+    }
+
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (e.mouseWasClicked() && onSelect)
+            onSelect();
+    }
+    bool keyPressed (const juce::KeyPress& k) override
+    {
+        if (k == juce::KeyPress::deleteKey || k == juce::KeyPress::backspaceKey)
+        {
+            if (onRemove) onRemove();
+            return true;
+        }
+        if (k == juce::KeyPress::spaceKey || k == juce::KeyPress::returnKey)
+        {
+            if (onSelect) onSelect();
+            return true;
+        }
+        return false;
+    }
+    void focusGained (FocusChangeType) override { repaint(); }
+    void focusLost (FocusChangeType) override { repaint(); }
+
+    juce::String id, name, summary;
+    bool selected = false;
+    IconButton power { Icon::power, "On / off" }, up { Icon::arrowUp, "Move earlier in the chain" },
+        down { Icon::arrowDown, "Move later in the chain" }, remove { Icon::trash, "Remove effect" };
+    std::function<void()> onSelect, onRemove;
+
+private:
+    juce::Rectangle<int> textArea;
+};
+
+//==============================================================================
+VoicePanel::VoicePanel (AudioEngine& e, DialogHost& d)
+    : engine (e), dialogs (d),
+      micEnd (std::make_unique<Endpoint> ("Microphone", Icon::mic)),
+      outEnd (std::make_unique<Endpoint> ("Mixer (+ soundboard)  >  Limiter  >  Output", Icon::speaker))
+{
+    chainCard.setSubtitle ("Runs top to bottom");
+    bypassAll.setOnColourRole ((int) Role::warning);
+    bypassAll.setTooltip ("Skip every effect: clean, zero-latency path. Each effect's own on/off is kept.");
+    bypassAll.onClick = [this]
+    {
+        if (onBypassClicked)
+            onBypassClicked (bypassAll.getToggleState());
+    };
+
+    addBox.setPlaceholder ("Add effect...");
+    addBox.setTitle ("Add effect");
+    addBox.setTooltip ("Add an effect from the catalogue to the end of the chain");
+    std::vector<DropdownItem> items;
+    for (const auto* info : builtinNodeRegistry().list())
+        if (voice::isCatalogueType (*info))
+            items.push_back ({ info->typeId, info->displayName, info->category, info->available,
+                               info->available ? juce::String (info->description).upToFirstOccurrenceOf (".", false, false)
+                                               : juce::String ("coming soon") });
+    addBox.setItems (items);
+    addBox.onChange = [this] (const juce::String& typeId)
+    {
+        // After the popup has closed: applying the graph is quick but the
+        // dropdown shouldn't be rebuilt from inside its own callback.
+        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<VoicePanel> (this), typeId]
+        {
+            if (safe == nullptr)
+                return;
+            safe->addBox.setSelectedId ({});
+            safe->addEffect (typeId);
+        });
+    };
+
+    chainNote.setJustification (juce::Justification::topLeft);
+    for (auto* c : std::initializer_list<juce::Component*> { &bypassAll, &addBox, micEnd.get(), outEnd.get(), &chainNote })
+        chainCard.addAndMakeVisible (c);
+    addAndMakeVisible (chainCard);
+
+    eqPanel = std::make_unique<EqPanel> (dialogs);
+    eqPanel->onBypassChanged = [this]
+    {
+        refresh();
+        if (onChainChanged)
+            onChainChanged();
+    };
+    inspectorCard.addChildComponent (*eqPanel);
+    emptyText.setJustification (juce::Justification::topLeft);
+    inspectorCard.addChildComponent (emptyText);
+    addAndMakeVisible (inspectorCard);
+
+    bypassAll.setToggleState (engine.isBypassed(), juce::dontSendNotification);
+    refresh();
+}
+
+VoicePanel::~VoicePanel() = default;
+
+juce::String VoicePanel::displayName (const std::vector<NodeSpec>& fx, const NodeSpec& effect)
+{
+    const auto* info = builtinNodeRegistry().find (effect.type);
+    juce::String name = info != nullptr ? juce::String (info->displayName) : juce::String (effect.type);
+    int sameType = 0, index = 0;
+    for (const auto& f : fx)
+        if (f.type == effect.type)
+        {
+            ++sameType;
+            if (f.id == effect.id)
+                index = sameType;
+        }
+    return sameType > 1 ? name + " " + juce::String (index) : name;
+}
+
+juce::String VoicePanel::summaryFor (const NodeSpec& spec) const
+{
+    auto node = engine.getGraph().getNode (spec.id);
+    if (node == nullptr)
+        return "Unavailable";
+    if (node->isBypassed())
+        return "Off";
+    juce::String s;
+    if (auto eq = std::dynamic_pointer_cast<ParametricEqNode> (node))
+    {
+        int n = 0;
+        for (int b = 0; b < ParametricEqNode::numBands; ++b)
+            if (eq->getParameter (std::string (ParametricEqNode::bandPrefix (b)) + "_on") >= 0.5f)
+                ++n;
+        s = n == 0 ? juce::String ("Flat (skipped)") : juce::String (n) + (n == 1 ? " band" : " bands");
+    }
+    const int lat = node->getLatencySamples();
+    s << (s.isEmpty() ? "" : "  |  ") << (lat == 0 ? juce::String ("0 ms") : juce::String (lat) + " samples");
+    return s;
+}
+
+void VoicePanel::refresh()
+{
+    effects = engine.getVoiceEffects();
+    if (selectedId.isNotEmpty()
+        && std::none_of (effects.begin(), effects.end(), [&] (const NodeSpec& n) { return selectedId == juce::String (n.id); }))
+        selectedId = {};
+    if (selectedId.isEmpty() && ! effects.empty())
+        selectedId = effects.front().id;
+
+    // Rebuild rows only if the list of ids changed (keeps focus while toggling).
+    bool same = rows.size() == (int) effects.size();
+    for (int i = 0; same && i < rows.size(); ++i)
+        same = rows[i]->id == juce::String (effects[(size_t) i].id);
+    if (! same)
+    {
+        rows.clear();
+        for (const auto& fx : effects)
+        {
+            auto* row = rows.add (new EffectRow (fx.id));
+            const juce::String id (fx.id);
+            row->onSelect = [this, id] { selectEffect (id); };
+            row->onRemove = [this, id] { removeEffect (id); };
+            row->up.onClick = [this, id] { moveEffect (id, -1); };
+            row->down.onClick = [this, id] { moveEffect (id, 1); };
+            row->remove.onClick = [this, id] { removeEffect (id); };
+            row->power.onClick = [this, row, id]
+            {
+                if (auto n = engine.getGraph().getNode (id.toStdString()))
+                    n->setBypassed (! row->power.getToggleState());
+                refresh();
+                if (onChainChanged)
+                    onChainChanged();
+            };
+            chainCard.addAndMakeVisible (row);
+        }
+    }
+    for (int i = 0; i < rows.size(); ++i)
+    {
+        const auto& fx = effects[(size_t) i];
+        auto node = engine.getGraph().getNode (fx.id);
+        rows[i]->set (displayName (effects, fx), summaryFor (fx), node != nullptr && ! node->isBypassed(),
+                      rows[i]->id == selectedId, i == 0, i == rows.size() - 1);
+    }
+
+    const int latency = engine.getGraph().getLatencySamples();
+    chainNote.setText (effects.empty()
+                           ? juce::String ("No effects: the mic goes straight through (bit-exact, zero app latency).")
+                           : "Chain latency: " + (latency == 0 ? juce::String ("0 ms (Tier A)")
+                                                               : juce::String (latency) + " samples")
+                                 + ". Switched-off and flat effects are skipped entirely.");
+    updateInspector();
+    resized();
+}
+
+void VoicePanel::tick()
+{
+    for (int i = 0; i < rows.size() && i < (int) effects.size(); ++i)
+        rows[i]->setSummary (summaryFor (effects[(size_t) i]));
+    if (eqPanel->isVisible())
+        eqPanel->tick();
+}
+
+void VoicePanel::selectEffect (const juce::String& id)
+{
+    selectedId = id;
+    for (auto* r : rows)
+        if (r->selected != (r->id == id))
+        {
+            r->selected = r->id == id;
+            r->repaint();
+        }
+    updateInspector();
+}
+
+void VoicePanel::setBypassState (bool b)
+{
+    bypassAll.setToggleState (b, juce::dontSendNotification);
+}
+
+void VoicePanel::updateInspector()
+{
+    const NodeSpec* spec = nullptr;
+    for (const auto& f : effects)
+        if (juce::String (f.id) == selectedId)
+            spec = &f;
+
+    auto eq = spec != nullptr ? engine.getGraph().getNodeAs<ParametricEqNode> (spec->id) : nullptr;
+    if (spec != nullptr)
+    {
+        const auto name = displayName (effects, *spec);
+        inspectorCard.setTitle (name);
+        const auto* info = builtinNodeRegistry().find (spec->type);
+        inspectorCard.setSubtitle (info != nullptr ? juce::String (info->description) : juce::String());
+        if (eq != nullptr && eqPanel->getNode() != eq)
+            eqPanel->setNode (eq, name);
+    }
+    else
+    {
+        inspectorCard.setTitle ("Effect");
+        inspectorCard.setSubtitle ({});
+        eqPanel->setNode (nullptr, {});
+    }
+    eqPanel->setVisible (eq != nullptr);
+    emptyText.setVisible (eq == nullptr);
+    emptyText.setText (spec == nullptr
+                           ? "Add an effect with \"Add effect...\". The Equalizer is in the catalogue now; Pitch Shift and "
+                             "more effects arrive in the next phases. With no effects the mic goes straight through "
+                             "with zero app latency."
+                           : "This effect has no settings yet.");
+    inspectorCard.repaint();
+}
+
+void VoicePanel::applyEffects (const std::vector<NodeSpec>& fx, const juce::String& select)
+{
+    const auto error = engine.setVoiceEffects (fx);
+    if (error.isNotEmpty())
+        dialogs.message ("Couldn't change the voice", error + "\n\nThe voice kept running unchanged.");
+    if (select.isNotEmpty())
+        selectedId = select;
+    refresh();
+    if (onChainChanged)
+        onChainChanged();
+}
+
+void VoicePanel::moveEffect (const juce::String& id, int delta)
+{
+    auto fx = engine.getVoiceEffects();
+    for (size_t i = 0; i < fx.size(); ++i)
+        if (juce::String (fx[i].id) == id)
+        {
+            const auto j = (size_t) juce::jlimit (0, (int) fx.size() - 1, (int) i + delta);
+            if (j != i)
+            {
+                std::swap (fx[i], fx[j]);
+                applyEffects (fx, id);
+            }
+            return;
+        }
+}
+
+void VoicePanel::removeEffect (const juce::String& id)
+{
+    const auto fx = engine.getVoiceEffects();
+    const auto it = std::find_if (fx.begin(), fx.end(), [&] (const NodeSpec& n) { return juce::String (n.id) == id; });
+    if (it == fx.end())
+        return;
+    dialogs.confirm ("Remove " + displayName (fx, *it) + "?", "Its settings are removed with it.", "Remove", [this, id]
+                     {
+                         auto now = engine.getVoiceEffects();
+                         now.erase (std::remove_if (now.begin(), now.end(),
+                                                    [&] (const NodeSpec& n) { return juce::String (n.id) == id; }),
+                                    now.end());
+                         applyEffects (now, {});
+                     }, true);
+}
+
+void VoicePanel::addEffect (const juce::String& typeId)
+{
+    const auto* info = builtinNodeRegistry().find (typeId.toStdString());
+    if (info == nullptr || ! info->available)
+        return;
+    auto fx = engine.getVoiceEffects();
+    NodeSpec n;
+    n.type = info->typeId;
+    n.id = voice::newEffectId (fx, n.type);
+    fx.push_back (n);
+    applyEffects (fx, n.id);
+}
+
+void VoicePanel::resized()
+{
+    const auto& m = metrics();
+    auto r = getLocalBounds();
+    chainCard.setBounds (r.removeFromLeft (juce::jlimit (280, 360, r.getWidth() * 30 / 100)));
+    r.removeFromLeft (m.space3);
+    inspectorCard.setBounds (r);
+
+    auto c = chainCard.getContentBounds();
+    bypassAll.setBounds (c.removeFromTop (30).withWidth (juce::jmin (c.getWidth(), bypassAll.getIdealWidth())));
+    c.removeFromTop (m.space3);
+    micEnd->setBounds (c.removeFromTop (endpointHeight));
+    c.removeFromTop (connectorGap);
+    for (auto* row : rows)
+    {
+        row->setBounds (c.removeFromTop (rowHeight));
+        c.removeFromTop (connectorGap);
+    }
+    addBox.setBounds (c.removeFromTop (32));
+    c.removeFromTop (connectorGap);
+    outEnd->setBounds (c.removeFromTop (endpointHeight));
+    c.removeFromTop (m.space3);
+    chainNote.setBounds (c.removeFromTop (48));
+
+    auto ic = inspectorCard.getContentBounds();
+    eqPanel->setBounds (ic);
+    emptyText.setBounds (ic.withHeight (juce::jmin (ic.getHeight(), 80)));
+}
+
+} // namespace vc::ui

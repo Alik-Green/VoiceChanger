@@ -6,6 +6,7 @@
 #include "version.h"
 
 #include "graph/GraphRuntime.h"
+#include "graph/VoiceChain.h"
 #include "nodes/ParametricEqNode.h"
 
 #include <cmath>
@@ -212,14 +213,14 @@ SelfTestResult runOfflineSelfTest()
         rep.check (restored, "unmuted output returns to bit-exact passthrough");
     }
 
-    rep.out << "\nStage 1 graph (Mic -> InEQ -> Mixer -> OutEQ -> Limiter -> Out)\n";
+    rep.out << "\nVoice graph (Mic -> Equalizer -> Mixer -> Limiter -> Out)\n";
     for (double sr : { 44100.0, 48000.0 })
     {
         for (int bs : { 32, 128, 480 })
         {
             GraphRuntime rt;
             rt.prepare (sr, bs);
-            const auto err = rt.setGraph (buildStageOneGraph());
+            const auto err = rt.setGraph (voice::buildGraph ({ { "eq_1", "eq", {} } }));
             const std::string name = "sr=" + std::to_string ((int) sr) + " block=" + std::to_string (bs);
             if (! err.empty())
             {
@@ -254,7 +255,7 @@ SelfTestResult runOfflineSelfTest()
             rep.check (exact && finite, name + " EQ off: bit-exact, latency " + std::to_string (rt.getLatencySamples()) + " samples");
 
             // Every EQ band on, extreme settings, then a live graph swap.
-            auto eq = rt.getNodeAs<ParametricEqNode> (chain::inEq);
+            auto eq = rt.getNodeAs<ParametricEqNode> ("eq_1");
             for (const char* id : { "hpf_on", "ls_on", "p1_on", "p2_on", "p3_on", "hs_on" })
                 eq->setParameter (id, 1.0f);
             for (const char* id : { "ls_gain", "p1_gain", "p2_gain", "p3_gain", "hs_gain" })

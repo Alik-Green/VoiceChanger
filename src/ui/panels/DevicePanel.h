@@ -8,7 +8,7 @@
 
 namespace vc::ui {
 
-/** "Audio setup" dialog content: device mode, input, output, sample rate, buffer, auto-buffer. */
+/** Settings > Audio tab content: device mode, input, output, sample rate, buffer, auto-buffer. */
 class DevicePanel final : public juce::Component,
                           private juce::ChangeListener,
                           private juce::Timer

@@ -3,9 +3,11 @@
 #include "core/DeviceModePolicy.h"
 #include "nodes/ParametricEqNode.h"
 #include "ui/panels/DevicePanel.h"
-#include "ui/panels/EqPanel.h"
+#include "graph/VoiceChain.h"
 #include "ui/panels/GraphView.h"
+#include "ui/panels/SettingsDialog.h"
 #include "ui/panels/SettingsPanel.h"
+#include "ui/panels/VoicePanel.h"
 #include "ui/theme/Theme.h"
 #include "version.h"
 
@@ -22,27 +24,21 @@ juce::String fmtMs (double ms) { return juce::String (ms, 2) + " ms"; }
 // Track colours are content colours (like clip colours), not UI chrome: fixed hues.
 const juce::Colour micHue (0xFF8B7CF6), sbHue (0xFFF59E5B), outHue (0xFF4FC3C9);
 
-int countEnabledBands (const std::shared_ptr<ParametricEqNode>& eq)
+/** "Equalizer > Robot" or "No effects" for the Mixer's voice block. */
+juce::String voiceSummary (AudioEngine& engine)
 {
-    if (eq == nullptr)
-        return 0;
-    int n = 0;
-    for (int b = 0; b < ParametricEqNode::numBands; ++b)
-        if (eq->getParameter (std::string (ParametricEqNode::bandPrefix (b)) + "_on") >= 0.5f)
-            ++n;
-    return n;
-}
-
-juce::String eqSummary (const std::shared_ptr<ParametricEqNode>& eq)
-{
-    if (eq == nullptr)
-        return "Unavailable";
-    const int n = countEnabledBands (eq);
-    if (eq->isBypassed())
-        return "Bypassed. Click to edit.";
-    if (n == 0)
-        return "Flat (all bands off). Skipped: bit-exact. Click to edit.";
-    return juce::String (n) + (n == 1 ? " band" : " bands") + " on. Zero latency. Click to edit.";
+    const auto fx = engine.getVoiceEffects();
+    if (fx.empty())
+        return "No effects: clean, zero app latency. Click to add effects.";
+    juce::StringArray names;
+    for (const auto& f : fx)
+    {
+        auto n = VoicePanel::displayName (fx, f);
+        if (auto node = engine.getGraph().getNode (f.id); node != nullptr && node->isBypassed())
+            n << " (off)";
+        names.add (n);
+    }
+    return (engine.isBypassed() ? "Bypassed: " : "") + names.joinIntoString ("  >  ") + ". Click to edit.";
 }
 
 } // namespace
@@ -54,7 +50,6 @@ public:
     MicContent()
     {
         addAndMakeVisible (voice);
-        addAndMakeVisible (eq);
         addAndMakeVisible (deviceTitle);
         addAndMakeVisible (device);
         addAndMakeVisible (health);
@@ -82,16 +77,14 @@ public:
         d.removeFromTop (4);
         health.setBounds (d);
         r.removeFromLeft (metrics().space2);
-        voice.setBounds (r.removeFromLeft (r.getWidth() * 55 / 100));
-        r.removeFromLeft (metrics().space2);
-        eq.setBounds (r);
+        voice.setBounds (r);
     }
     void mouseUp (const juce::MouseEvent& e) override
     {
         if (onOpen && e.mouseWasClicked() && ! deviceArea.contains (e.getPosition()))
             onOpen();
     }
-    ClipBlock voice { "Voice effect", micHue }, eq { "Input EQ", micHue.withRotatedHue (0.08f) };
+    ClipBlock voice { "Voice", micHue };
     TextLabel deviceTitle { "INPUT DEVICE", TextLabel::Style::caps }, health { {}, TextLabel::Style::small };
     Dropdown device;
     juce::Rectangle<int> deviceArea;
@@ -134,7 +127,6 @@ class MainComponent::OutputContent final : public juce::Component
 public:
     OutputContent()
     {
-        addAndMakeVisible (eq);
         addAndMakeVisible (limiter);
         limiter.setBody ("Safety limiter, no lookahead (zero latency).");
         latencyTitle.setColourRole ((int) Role::textSecondary);
@@ -161,20 +153,12 @@ public:
         latencyValue.setBounds (la.removeFromTop (30));
         latencyDetail.setBounds (la);
         r.removeFromRight (metrics().space2);
-        eq.setBounds (r.removeFromLeft (r.getWidth() / 2));
-        r.removeFromLeft (metrics().space2);
         limiter.setBounds (r);
     }
-    void mouseUp (const juce::MouseEvent& e) override
-    {
-        if (onOpenEq && e.mouseWasClicked() && eq.getBounds().contains (e.getPosition()))
-            onOpenEq();
-    }
-    ClipBlock eq { "Output EQ", outHue }, limiter { "Limiter", outHue.withRotatedHue (0.06f) };
+    ClipBlock limiter { "Limiter", outHue.withRotatedHue (0.06f) };
     TextLabel latencyTitle { "LATENCY", TextLabel::Style::caps }, latencyValue { {}, TextLabel::Style::display },
         latencyDetail { {}, TextLabel::Style::small }, tier { {}, TextLabel::Style::small };
     juce::Rectangle<int> latencyArea;
-    std::function<void()> onOpenEq;
 };
 
 //==============================================================================
@@ -197,29 +181,27 @@ MainComponent::MainComponent (AudioEngine& e)
     addAndMakeVisible (settingsButton);
     addAndMakeVisible (aboutButton);
 
-    audioSetupButton.onClick = [this] { showAudioSetup(); };
-    bypassChip.setTooltip ("Skip the voice effect: clean, zero-latency path. (The effect arrives in Phase 4.)");
+    bypassChip.setTooltip ("Skip every voice effect: clean, zero-latency path. Each effect's own on/off is kept.");
     bypassChip.setOnColourRole ((int) Role::warning);
-    bypassChip.onClick = [this]
-    {
-        engine.setBypassed (bypassChip.getToggleState());
-        effectBypass.setToggleState (bypassChip.getToggleState(), juce::dontSendNotification);
-    };
+    bypassChip.onClick = [this] { setGlobalBypass (bypassChip.getToggleState()); };
     muteChip.setTooltip ("Mute the microphone (the soundboard still plays).");
     muteChip.setOnColourRole ((int) Role::danger);
     muteChip.onClick = [this] { engine.setMuted (muteChip.getToggleState()); };
-    eqChip.setTooltip ("Turn both EQs on or off. Off = skipped entirely (bit-exact, zero latency).");
+    eqChip.setTooltip ("Turn every Equalizer effect in the voice on or off. Off = skipped entirely (bit-exact, zero latency).");
     eqChip.onClick = [this]
     {
-        for (const char* id : { chain::inEq, chain::outEq })
-            if (auto n = engine.getGraph().getNode (id))
-                n->setBypassed (! eqChip.getToggleState());
+        for (const auto& f : engine.getVoiceEffects())
+            if (f.type == "eq")
+                if (auto n = engine.getGraph().getNode (f.id))
+                    n->setBypassed (! eqChip.getToggleState());
+        voicePanel->refresh();
+        updateTrackContent();
     };
     stopAllButton.setTooltip ("Stops all soundboard clips (soundboard arrives in Phase 5)");
     stopAllButton.setEnabled (false);
     latencyChip.setJustification (juce::Justification::centred);
     latencyChip.setTip ("Total latency: input + app + output. Device values are reported by the driver.");
-    for (auto* c : std::initializer_list<juce::Component*> { &audioSetupButton, &bypassChip, &muteChip, &eqChip,
+    for (auto* c : std::initializer_list<juce::Component*> { &bypassChip, &muteChip, &eqChip,
                                                              &stopAllButton, &latencyChip })
         addChildComponent (c);
 
@@ -263,16 +245,6 @@ MainComponent::MainComponent (AudioEngine& e)
     };
     sbContent = std::make_unique<SoundboardContent>();
     outContent = std::make_unique<OutputContent>();
-    outContent->onOpenEq = [this]
-    {
-        setWorkspace (Workspace::voice);
-        // Show the output EQ on arrival.
-        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MainComponent> (this)]
-        {
-            if (safe != nullptr && safe->eqPanel != nullptr)
-                safe->eqPanel->showEq (1);
-        });
-    };
 
     micHeader.meter().setSource (&engine.getInputMeter());
     sbHeader.meter().setSource (&engine.getSoundboardMeter());
@@ -297,26 +269,10 @@ MainComponent::MainComponent (AudioEngine& e)
     mixerPage.addAndMakeVisible (*outRow);
 
     // --- Voice workspace ---------------------------------------------------
-    effectText.setText ("No effect yet: the mic goes straight through with zero app latency.\n\n"
-                        "Pitch Shift and the effect library (Catalogue, My Library, presets Deep Voice, Chipmunk, "
-                        "Subtle Shift, Off-pitch) arrive in Phase 4. Each latency mode will show its measured delay.");
-    effectText.setJustification (juce::Justification::topLeft);
-    effectBypass.setOnColourRole ((int) Role::warning);
-    effectBypass.onClick = [this]
-    {
-        engine.setBypassed (effectBypass.getToggleState());
-        bypassChip.setToggleState (effectBypass.getToggleState(), juce::dontSendNotification);
-    };
-    effectCard.addAndMakeVisible (effectText);
-    effectCard.addAndMakeVisible (effectBypass);
-    voicePage.addAndMakeVisible (effectCard);
-
-    eqPanel = std::make_unique<EqPanel> (dialogs);
-    eqPanel->setNodes (engine.getGraph().getNodeAs<ParametricEqNode> (chain::inEq),
-                       engine.getGraph().getNodeAs<ParametricEqNode> (chain::outEq));
-    eqCard.setSubtitle ("Minimum-phase IIR: never adds latency");
-    eqCard.addAndMakeVisible (*eqPanel);
-    voicePage.addAndMakeVisible (eqCard);
+    voicePanel = std::make_unique<VoicePanel> (engine, dialogs);
+    voicePanel->onBypassClicked = [this] (bool b) { setGlobalBypass (b); };
+    voicePanel->onChainChanged = [this] { updateTrackContent(); };
+    voicePage.addAndMakeVisible (*voicePanel);
 
     // --- Soundboard workspace ---------------------------------------------
     padsCard.setSubtitle ("Arrives in Phase 5");
@@ -349,7 +305,7 @@ MainComponent::MainComponent (AudioEngine& e)
     muteChip.setToggleState (lastMuted, juce::dontSendNotification);
     micHeader.muteButton().setToggleState (lastMuted, juce::dontSendNotification);
     bypassChip.setToggleState (engine.isBypassed(), juce::dontSendNotification);
-    effectBypass.setToggleState (engine.isBypassed(), juce::dontSendNotification);
+    voicePanel->setBypassState (engine.isBypassed());
 
     setSize (1180, 760);
     startTimerHz (30);
@@ -452,8 +408,7 @@ void MainComponent::rebuildToolbar()
     toolbarItems.clear();
     for (const auto& id : ui.toolbar)
     {
-        juce::Component* c = id == "audio_setup" ? (juce::Component*) &audioSetupButton
-                           : id == "bypass"      ? (juce::Component*) &bypassChip
+        juce::Component* c = id == "bypass"      ? (juce::Component*) &bypassChip
                            : id == "mute"        ? (juce::Component*) &muteChip
                            : id == "stop_all"    ? (juce::Component*) &stopAllButton
                            : id == "latency"     ? (juce::Component*) &latencyChip
@@ -469,18 +424,22 @@ void MainComponent::rebuildToolbar()
 }
 
 //==============================================================================
-void MainComponent::showSettings()
+void MainComponent::showSettings (SettingsTab tab)
 {
-    auto panel = std::make_unique<SettingsPanel> (ui);
-    panel->onChange = [this] (const UiSettings& s) { applyUiSettings (s, true); };
+    auto panel = std::make_unique<SettingsDialog> (engine, ui, tab == SettingsTab::general ? SettingsDialog::Tab::general
+                                                                                          : SettingsDialog::Tab::audio);
+    panel->onUiChange = [this] (const UiSettings& s) { applyUiSettings (s, true); };
+    panel->onDiagnosticsCopied = [this] { toasts.show ("Diagnostics copied to the clipboard.", ToastHost::Kind::success); };
     dialogs.show ("Settings", std::move (panel), { { "Done", PushButton::Kind::primary, {} } });
 }
 
-void MainComponent::showAudioSetup()
+void MainComponent::setGlobalBypass (bool b)
 {
-    auto panel = std::make_unique<DevicePanel> (engine);
-    panel->onDiagnosticsCopied = [this] { toasts.show ("Diagnostics copied to the clipboard.", ToastHost::Kind::success); };
-    dialogs.show ("Audio setup", std::move (panel), { { "Done", PushButton::Kind::primary, {} } });
+    engine.setBypassed (b);
+    bypassChip.setToggleState (b, juce::dontSendNotification);
+    voicePanel->setBypassState (b);
+    voicePanel->refresh();
+    updateTrackContent();
 }
 
 void MainComponent::showAbout()
@@ -513,7 +472,7 @@ void MainComponent::setPreviewMode (bool p)
         micContent->device.setSelectedId (st.inputDevice);
         updateMicHealth (st);
         updateBanner (st);
-        eqPanel->tick();
+        voicePanel->refresh();
         graphView->refresh();
     }
     else
@@ -564,7 +523,8 @@ void MainComponent::timerCallback()
     if (++tickCount % 6 == 0)
     {
         updateTrackContent();
-        eqPanel->tick();
+        if (workspace == Workspace::voice)
+            voicePanel->tick();
         if (workspace == Workspace::graph)
             graphView->refresh();
 
@@ -616,7 +576,7 @@ void MainComponent::updateStatus (const AudioEngine::Status& s)
                            + " (" + juce::String (l.appSamples) + ")   Output " + fmtMs (l.outputMs()) + " ("
                            + juce::String (l.outputSamples) + ")\nTotal " + juce::String (l.totalSamples())
                            + " samples. Device values reported by the driver."
-                     : "No audio device open. Open Audio setup to choose devices.");
+                     : "No audio device open. Open Settings > Audio to choose devices.");
     outContent->tier.setText (statusTier);
     outContent->tier.setColourRole (statusTierZero ? (int) Role::success : (int) Role::warning);
 
@@ -625,18 +585,20 @@ void MainComponent::updateStatus (const AudioEngine::Status& s)
 
 void MainComponent::updateTrackContent()
 {
-    auto inEq = engine.getGraph().getNodeAs<ParametricEqNode> (chain::inEq);
-    auto outEq = engine.getGraph().getNodeAs<ParametricEqNode> (chain::outEq);
-    micContent->voice.setBody (engine.isBypassed() ? "Bypassed: clean passthrough, zero app latency. Effects arrive in Phase 4."
-                                                   : "No effect loaded (Phase 4). Clean passthrough, zero app latency.");
-    micContent->eq.setBody (eqSummary (inEq));
-    outContent->eq.setBody (eqSummary (outEq));
+    micContent->voice.setBody (voiceSummary (engine));
     if (auto lim = engine.getGraph().getNode (chain::limiter))
         outContent->limiter.setBody (lim->getParameter ("enabled") >= 0.5f
                                          ? "Ceiling " + juce::String (lim->getParameter ("ceiling_db"), 1) + " dBFS. No lookahead: zero latency."
                                          : "Off.");
-    const bool eqOn = (inEq && ! inEq->isBypassed()) || (outEq && ! outEq->isBypassed());
-    eqChip.setToggleState (eqOn, juce::dontSendNotification);
+    bool anyEq = false, eqOn = false;
+    for (const auto& f : engine.getVoiceEffects())
+        if (f.type == "eq")
+        {
+            anyEq = true;
+            eqOn = eqOn || ! f.bypassed;
+        }
+    eqChip.setEnabled (anyEq);
+    eqChip.setToggleState (anyEq && eqOn, juce::dontSendNotification);
 }
 
 //==============================================================================
@@ -701,12 +663,12 @@ void MainComponent::updateBanner (const AudioEngine::Status& s)
 
     if (reason == BannerReason::health)
         banner.show (Banner::Kind::error, juce::String (advice.title) + ". " + advice.detail,
-                     "Audio setup", [this] { showAudioSetup(); }, "Copy diagnostics", [this] { copyDiagnostics(); });
+                     "Audio settings", [this] { showSettings (SettingsTab::audio); }, "Copy diagnostics", [this] { copyDiagnostics(); });
     else if (reason == BannerReason::feedback)
         banner.show (Banner::Kind::warning,
                      "No virtual cable found, so the output is probably your speakers: the mic was muted to avoid "
-                     "feedback. Choose an output in Audio setup, or unmute if you're using headphones.",
-                     "Unmute", [this] { engine.setMuted (false); }, "Audio setup", [this] { showAudioSetup(); });
+                     "feedback. Choose an output in Settings > Audio, or unmute if you're using headphones.",
+                     "Unmute", [this] { engine.setMuted (false); }, "Audio settings", [this] { showSettings (SettingsTab::audio); });
     banner.setVisible (reason != BannerReason::none);
     resized();
 }
@@ -871,17 +833,7 @@ void MainComponent::resized()
         outRow->setBounds (p.removeFromTop (rowH));
     }
     // Voice
-    {
-        auto p = voicePage.getLocalBounds();
-        effectCard.setBounds (p.removeFromLeft (juce::jlimit (240, 320, p.getWidth() / 4)));
-        p.removeFromLeft (m.space3);
-        eqCard.setBounds (p);
-        auto ec = effectCard.getContentBounds();
-        effectBypass.setBounds (ec.removeFromTop (30).withWidth (effectBypass.getIdealWidth()));
-        ec.removeFromTop (m.space3);
-        effectText.setBounds (ec);
-        eqPanel->setBounds (eqCard.getContentBounds());
-    }
+    voicePanel->setBounds (voicePage.getLocalBounds());
     // Soundboard
     {
         padsCard.setBounds (soundboardPage.getLocalBounds());

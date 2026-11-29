@@ -5,6 +5,7 @@
 #include "TestHarness.h"
 
 #include "graph/GraphRuntime.h"
+#include "graph/VoiceChain.h"
 #include "nodes/BasicNodes.h"
 #include "nodes/ParametricEqNode.h"
 
@@ -16,6 +17,15 @@
 using namespace vc;
 
 namespace {
+
+// A voice with two (flat) Equalizer effects - the shape of the old fixed
+// Mic -> InEQ -> Mixer -> OutEQ chain's EQ count, now as ordinary effects.
+const char* const kEq1 = "eq_1";
+const char* const kEq2 = "eq_2";
+NodeGraph twoEqVoice()
+{
+    return voice::buildGraph ({ { kEq1, "eq", {} }, { kEq2, "eq", {} } });
+}
 
 /** Test node: output = input * gain. Reports (but does not apply) a latency. */
 class GainTestNode final : public IAudioNode
@@ -103,7 +113,10 @@ TEST (graph_stage_one_passthrough_is_bit_exact)
 {
     GraphRuntime rt;
     rt.prepare (48000.0, 256);
+    // The default voice (no effects) and flat effects are both bit-exact.
     CHECK (rt.setGraph (buildStageOneGraph()).empty());
+    CHECK (rt.getPlan()->aliasesDeviceOutput());
+    CHECK (rt.setGraph (twoEqVoice()).empty());
     CHECK_EQ (rt.getLatencySamples(), 0);
     CHECK (rt.getPlan()->aliasesDeviceOutput());
 
@@ -127,7 +140,7 @@ TEST (graph_linear_chain_runs_in_place_in_one_buffer)
 {
     GraphRuntime rt;
     rt.prepare (48000.0, 128);
-    CHECK (rt.setGraph (buildStageOneGraph()).empty());
+    CHECK (rt.setGraph (twoEqVoice()).empty());
     const auto* plan = rt.getPlan();
     // mic buffer + one scratch buffer for the unconnected mixer input.
     CHECK (plan->getNumBuffers() <= 2);
@@ -140,7 +153,7 @@ TEST (graph_mono_input_is_duplicated_and_mono_output_downmixed)
 {
     GraphRuntime rt;
     rt.prepare (48000.0, 64);
-    CHECK (rt.setGraph (buildStageOneGraph()).empty());
+    CHECK (rt.setGraph (twoEqVoice()).empty());
     std::vector<float> mono (64, 0.25f), ol (64), orr (64), monoOut (64);
     const float* in[] = { mono.data() };
     float* out[] = { ol.data(), orr.data() };
@@ -240,10 +253,10 @@ TEST (graph_branching_sums_paths_and_uses_critical_path_latency)
 
 TEST (graph_json_round_trip)
 {
-    NodeGraph g = buildStageOneGraph();
-    g.findNode (chain::inEq)->params["p1_gain"] = 4.5f;
-    g.findNode (chain::inEq)->params["p1_on"] = 1.0f;
-    g.findNode (chain::outEq)->bypassed = true;
+    NodeGraph g = twoEqVoice();
+    g.findNode (kEq1)->params["p1_gain"] = 4.5f;
+    g.findNode (kEq1)->params["p1_on"] = 1.0f;
+    g.findNode (kEq2)->bypassed = true;
     g.findNode (chain::limiter)->x = 12.5f;
 
     const auto json = g.toJson();
@@ -252,7 +265,7 @@ TEST (graph_json_round_trip)
     CHECK (back.has_value());
     if (back)
         CHECK (*back == g);
-    CHECK (json.contains ("\"schemaVersion\": 1") || json.contains ("\"schemaVersion\":1"));
+    CHECK (json.contains ("\"schemaVersion\": 2") || json.contains ("\"schemaVersion\":2"));
     CHECK (json.contains ("mixer:out0"));
 
     // Live values are captured by snapshotGraph().
@@ -262,8 +275,8 @@ TEST (graph_json_round_trip)
     rt.getNode (chain::mixer)->setParameter ("mic_db", -6.0f);
     const auto snap = rt.snapshotGraph();
     CHECK_NEAR (snap.findNode (chain::mixer)->params.at ("mic_db"), -6.0, 1e-6);
-    CHECK_NEAR (snap.findNode (chain::inEq)->params.at ("p1_gain"), 4.5, 1e-6);
-    CHECK (snap.findNode (chain::outEq)->bypassed);
+    CHECK_NEAR (snap.findNode (kEq1)->params.at ("p1_gain"), 4.5, 1e-6);
+    CHECK (snap.findNode (kEq2)->bypassed);
 
     // Port strings.
     CHECK (NodeGraph::parsePort ("n1:out0", true) == (PortRef { "n1", 0 }));
@@ -332,8 +345,8 @@ TEST (graph_plan_swap_and_processing_do_not_allocate)
 {
     GraphRuntime rt;
     rt.prepare (48000.0, 256);
-    auto g = buildStageOneGraph();
-    g.findNode (chain::inEq)->params = { { "p1_on", 1 }, { "p1_gain", 6 }, { "hpf_on", 1 } };
+    auto g = twoEqVoice();
+    g.findNode (kEq1)->params = { { "p1_on", 1 }, { "p1_gain", 6 }, { "hpf_on", 1 } };
     CHECK (rt.setGraph (g).empty());
     Signal s (256);
 
@@ -344,8 +357,8 @@ TEST (graph_plan_swap_and_processing_do_not_allocate)
         {
             // Message thread: change the graph (new plan) and the parameters.
             auto g2 = g;
-            g2.findNode (chain::outEq)->params["p3_on"] = (block / 10) % 2 == 0 ? 1.0f : 0.0f;
-            g2.findNode (chain::outEq)->params["p3_gain"] = -3.0f;
+            g2.findNode (kEq2)->params["p3_on"] = (block / 10) % 2 == 0 ? 1.0f : 0.0f;
+            g2.findNode (kEq2)->params["p3_gain"] = -3.0f;
             CHECK (rt.setGraph (g2).empty());
             rt.getNode (chain::mixer)->setParameter ("mic_db", (float) -block * 0.1f);
         }
@@ -364,8 +377,8 @@ TEST (eq_all_bands_off_is_bit_exact_and_returns_to_bit_exact)
 {
     GraphRuntime rt;
     rt.prepare (48000.0, 256);
-    CHECK (rt.setGraph (buildStageOneGraph()).empty());
-    auto eq = rt.getNodeAs<ParametricEqNode> (chain::inEq);
+    CHECK (rt.setGraph (twoEqVoice()).empty());
+    auto eq = rt.getNodeAs<ParametricEqNode> (kEq1);
     CHECK (eq->canSkip());
 
     // Enabled band with 0 dB gain is still a no-op.
@@ -400,8 +413,8 @@ TEST (eq_bands_shape_the_response)
 {
     GraphRuntime rt;
     rt.prepare (48000.0, 512);
-    CHECK (rt.setGraph (buildStageOneGraph()).empty());
-    auto eq = rt.getNodeAs<ParametricEqNode> (chain::inEq);
+    CHECK (rt.setGraph (twoEqVoice()).empty());
+    auto eq = rt.getNodeAs<ParametricEqNode> (kEq1);
     eq->setParameter ("p2_on", 1);
     eq->setParameter ("p2_freq", 1000);
     eq->setParameter ("p2_gain", 6);
@@ -432,8 +445,8 @@ TEST (eq_parameter_changes_are_smooth)
 {
     GraphRuntime rt;
     rt.prepare (48000.0, 64);
-    CHECK (rt.setGraph (buildStageOneGraph()).empty());
-    auto eq = rt.getNodeAs<ParametricEqNode> (chain::inEq);
+    CHECK (rt.setGraph (twoEqVoice()).empty());
+    auto eq = rt.getNodeAs<ParametricEqNode> (kEq1);
     eq->setParameter ("p1_on", 1);
     eq->setParameter ("p1_freq", 200);
 
@@ -465,7 +478,7 @@ TEST (limiter_never_exceeds_ceiling)
 {
     GraphRuntime rt;
     rt.prepare (48000.0, 256);
-    CHECK (rt.setGraph (buildStageOneGraph()).empty());
+    CHECK (rt.setGraph (twoEqVoice()).empty());
     rt.getNode (chain::mixer)->setParameter ("master_db", 12.0f);
     float peak = 0.0f;
     for (int block = 0; block < 50; ++block)
@@ -484,7 +497,7 @@ TEST (mixer_mute_ramps_without_clicks)
 {
     GraphRuntime rt;
     rt.prepare (48000.0, 64);
-    CHECK (rt.setGraph (buildStageOneGraph()).empty());
+    CHECK (rt.setGraph (twoEqVoice()).empty());
     std::vector<float> l (64, 0.5f), r (64, 0.5f), ol (64), orr (64);
     const float* in[] = { l.data(), r.data() };
     float* out[] = { ol.data(), orr.data() };
@@ -508,7 +521,7 @@ TEST (graph_oversized_callback_is_chunked)
 {
     GraphRuntime rt;
     rt.prepare (48000.0, 64);
-    CHECK (rt.setGraph (buildStageOneGraph()).empty());
+    CHECK (rt.setGraph (twoEqVoice()).empty());
     Signal s (1000, 11);
     rt.process (s.in, 2, s.out, 2, 1000);
     CHECK (s.bitExact());
@@ -520,7 +533,7 @@ TEST (graph_concurrent_plan_swaps_are_safe)
     // plans and frees retired ones. Run under TSan in CI.
     GraphRuntime rt;
     rt.prepare (48000.0, 128);
-    CHECK (rt.setGraph (buildStageOneGraph()).empty());
+    CHECK (rt.setGraph (twoEqVoice()).empty());
 
     std::atomic<bool> stop { false };
     std::atomic<int> blocks { 0 };
@@ -541,8 +554,8 @@ TEST (graph_concurrent_plan_swaps_are_safe)
     for (int i = 0; i < 200; ++i)
     {
         auto g = rt.snapshotGraph();
-        g.findNode (chain::outEq)->params["p1_on"] = (float) (i % 2);
-        g.findNode (chain::outEq)->params["p1_gain"] = 3.0f;
+        g.findNode (kEq2)->params["p1_on"] = (float) (i % 2);
+        g.findNode (kEq2)->params["p1_gain"] = 3.0f;
         CHECK (rt.setGraph (g).empty());
         rt.getNode (chain::mixer)->setParameter ("mic_db", (float) (i % 12) - 6.0f);
         rt.collectGarbage();
@@ -557,4 +570,30 @@ TEST (graph_concurrent_plan_swaps_are_safe)
     rt.collectGarbage();
     CHECK (finite.load());
     CHECK (blocks.load() > 0);
+}
+
+TEST (global_bypass_suspends_effects_without_touching_their_own_state)
+{
+    GraphRuntime rt;
+    rt.prepare (48000.0, 256);
+    CHECK (rt.setGraph (voice::buildGraph ({ { kEq1, "eq", { { "p2_on", 1 }, { "p2_gain", 9 }, { "p2_freq", 1000 } } } })).empty());
+    auto eq = rt.getNode (kEq1);
+
+    // Global bypass: suspended -> after the glide the EQ is skipped (bit-exact).
+    eq->setSuspended (true);
+    for (int block = 0; block < 200; ++block)
+    {
+        Signal s (256, (unsigned) block + 3);
+        rt.process (s.in, 2, s.out, 2, 256);
+    }
+    Signal off (256, 999);
+    rt.process (off.in, 2, off.out, 2, 256);
+    CHECK (off.bitExact());
+    CHECK (! eq->isBypassed());                         // its own switch is untouched
+    CHECK (rt.snapshotGraph().findNode (kEq1)->bypassed == false);   // not persisted as "off"
+    CHECK_EQ (rt.getLatencySamples(), 0);
+
+    // Released: the effect is audible again with its settings.
+    eq->setSuspended (false);
+    CHECK (sineGainDb (rt, 1000.0) > 8.0);
 }

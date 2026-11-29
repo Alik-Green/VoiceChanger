@@ -63,20 +63,18 @@ private:
     bool prepared = false;
 };
 
-/** Ids used by the hard-wired Stage 1 chain. */
+/** Fixed node ids of the voice graph (see VoiceChain.h). Effects in between
+    have ids like "eq_1". */
 namespace chain {
 inline constexpr const char* mic = "mic";
-inline constexpr const char* inEq = "in_eq";
-inline constexpr const char* effect = "fx";
 inline constexpr const char* mixer = "mixer";
 inline constexpr const char* soundboard = "sb";
-inline constexpr const char* outEq = "out_eq";
 inline constexpr const char* limiter = "limiter";
 inline constexpr const char* out = "out";
 } // namespace chain
 
-/** Mic -> InEQ -> [effect] -> Mixer(+Soundboard) -> OutEQ -> Limiter -> Out.
-    The effect and soundboard nodes are included only if their types are registered. */
+/** The default voice: Mic -> Mixer(+Soundboard) -> Limiter -> Out with no
+    effects (bit-exact, zero latency). Same as voice::buildGraph ({}). */
 NodeGraph buildStageOneGraph (const NodeRegistry& registry = builtinNodeRegistry());
 
 } // namespace vc

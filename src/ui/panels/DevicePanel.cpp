@@ -34,8 +34,8 @@ DevicePanel::DevicePanel (AudioEngine& e) : engine (e)
     notesText.setText (
         (engine.getPowerThrottlingStatus().isNotEmpty() ? engine.getPowerThrottlingStatus() + ". " : juce::String())
         + "Audio thread: high priority + MMCSS \"Pro Audio\" (set by JUCE's WASAPI backend).\n"
-        "Exclusive mode usually gives the lowest latency but locks the device away from other apps. Low Latency Mode "
-        "(shared, IAudioClient3) allows small buffers while sharing. Plain Windows Audio uses the ~10 ms engine period.\n"
+        "Low Latency Mode (the default) keeps devices shared and allows small buffers (IAudioClient3). Plain Windows "
+        "Audio is the fallback and uses the ~10 ms engine period. Exclusive locks the device away from other apps.\n"
         "If the meter stays empty: Windows Settings > Privacy & security > Microphone must allow desktop apps.\n"
         "Mic and output on different devices run on different clocks; the driver may add buffering this app cannot see.\n"
         "Discord/OBS: install VB-Cable, choose \"CABLE Input\" as the output here and \"CABLE Output\" as the mic there "

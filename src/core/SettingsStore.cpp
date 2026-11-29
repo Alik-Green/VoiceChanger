@@ -1,5 +1,7 @@
 #include "SettingsStore.h"
 
+#include "DeviceModePolicy.h"
+
 namespace vc {
 
 SettingsStore::SettingsStore()
@@ -33,6 +35,24 @@ VersionedJsonFile SettingsStore::makeFile() const
               if (auto* ui = o.getProperty ("ui").getDynamicObject())
                   if (ui->getProperty ("workspace").toString() == "simple")
                       ui->setProperty ("workspace", "mixer");
+          } },
+        // v3 -> v4: the default device mode became "fast shared" (Low Latency
+        // Mode). Plain shared / Exclusive were mostly picked automatically by
+        // the old Exclusive-first policy, so switch them once; if Low Latency
+        // can't open the devices, the engine falls back to plain shared and
+        // remembers that. The "eq" workspace became the Voice view (the
+        // Equalizer is now a voice effect).
+        { 3, [] (juce::DynamicObject& o)
+          {
+              if (auto* device = o.getProperty ("device").getDynamicObject())
+              {
+                  const auto type = device->getProperty ("type").toString();
+                  if (type == DeviceModePolicy::shared || type == DeviceModePolicy::exclusive)
+                      device->setProperty ("type", juce::String (DeviceModePolicy::lowLatency));
+              }
+              if (auto* ui = o.getProperty ("ui").getDynamicObject())
+                  if (ui->getProperty ("workspace").toString() == "eq")
+                      ui->setProperty ("workspace", "voice");
           } },
     };
     return VersionedJsonFile (file, schemaVersion, std::move (migrations));
@@ -99,7 +119,7 @@ AppSettings SettingsStore::fromVar (const juce::var& v)
         u.workspace    = ui.getProperty ("workspace", u.workspace).toString();
         u.uiScale      = (double) ui.getProperty ("uiScale", u.uiScale);
         u.windowState  = ui.getProperty ("windowState", u.windowState).toString();
-        if (! juce::StringArray { "mixer", "voice", "soundboard", "eq", "graph" }.contains (u.workspace))
+        if (! juce::StringArray { "mixer", "voice", "soundboard", "graph" }.contains (u.workspace))
             u.workspace = "mixer";
         if (auto* arr = ui.getProperty ("toolbar", {}).getArray())
             for (const auto& t : *arr)

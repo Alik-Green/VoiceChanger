@@ -85,10 +85,17 @@ public:
     void setMuted (bool shouldMute);
     bool isMuted() const noexcept { return muted; }
 
-    /** Bypass = the voice effect is skipped (Tier A: zero latency). Until the
-        effect node arrives (Phase 4) the path is always the bypass path. */
-    void setBypassed (bool shouldBypass) noexcept { bypassed.store (shouldBypass); }
+    /** Bypass = every voice effect is skipped (each effect's own on/off state
+        is kept and comes back when bypass is turned off). Zero latency. */
+    void setBypassed (bool shouldBypass);
     bool isBypassed() const noexcept { return bypassed.load(); }
+
+    /** The voice's effects in order (with live parameter values). Message thread. */
+    std::vector<NodeSpec> getVoiceEffects() const;
+    /** Replaces the voice's effect list. Existing effects (same id) keep their
+        instance and state; new ones are prepared before going live. Returns ""
+        or an error (the running graph is then unchanged). Message thread. */
+    juce::String setVoiceEffects (const std::vector<NodeSpec>& effects);
 
     StereoLevelMeter& getInputMeter() noexcept { return inputMeter; }
     StereoLevelMeter& getOutputMeter() noexcept { return outputMeter; }
@@ -175,6 +182,7 @@ private:
 
     void applyMute (bool shouldMute);
     void saveGraphIfChanged (double now);
+    void applyBypassToEffects();
 
     GraphRuntime graph;
     bool muted = false;
@@ -189,7 +197,7 @@ private:
     juce::File graphFile;
     juce::String lastSavedGraph;
     double lastGraphCheck = 0.0;
-    std::atomic<bool> bypassed { true };
+    std::atomic<bool> bypassed { false };   // not persisted: effects are live on every launch
 
     juce::String lastMessage, powerStatus;
 

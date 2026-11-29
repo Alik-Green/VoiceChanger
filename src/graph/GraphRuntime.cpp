@@ -1,4 +1,5 @@
 #include "GraphRuntime.h"
+#include "VoiceChain.h"
 
 namespace vc {
 
@@ -106,38 +107,7 @@ int GraphRuntime::getLatencySamples() const noexcept
 
 NodeGraph buildStageOneGraph (const NodeRegistry& registry)
 {
-    NodeGraph g;
-    const bool hasEffect = registry.find ("pitch_shift") != nullptr;
-    const bool hasSoundboard = registry.find ("soundboard_source") != nullptr;
-
-    g.addNode (chain::mic, "input", 0, 0);
-    g.addNode (chain::inEq, "eq", 160, 0);
-    if (hasEffect)
-        g.addNode (chain::effect, "pitch_shift", 320, 0).bypassed = true;
-    g.addNode (chain::mixer, "mixer", 480, 0);
-    if (hasSoundboard)
-        g.addNode (chain::soundboard, "soundboard_source", 320, 140);
-    g.addNode (chain::outEq, "eq", 640, 0);
-    g.addNode (chain::limiter, "limiter", 800, 0);
-    g.addNode (chain::out, "output", 960, 0);
-
-    if (hasEffect)
-    {
-        g.connect (chain::mic, 0, chain::inEq, 0);
-        g.connect (chain::inEq, 0, chain::effect, 0);
-        g.connect (chain::effect, 0, chain::mixer, 0);
-    }
-    else
-    {
-        g.connect (chain::mic, 0, chain::inEq, 0);
-        g.connect (chain::inEq, 0, chain::mixer, 0);
-    }
-    if (hasSoundboard)
-        g.connect (chain::soundboard, 0, chain::mixer, 1);
-    g.connect (chain::mixer, 0, chain::outEq, 0);
-    g.connect (chain::outEq, 0, chain::limiter, 0);
-    g.connect (chain::limiter, 0, chain::out, 0);
-    return g;
+    return voice::buildGraph ({}, registry);
 }
 
 } // namespace vc

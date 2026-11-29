@@ -213,15 +213,15 @@ TEST (buffer_size_tuner_steps_up_on_xruns_then_settles)
     CHECK (t.update (0.1, -1) == BufferSizeTuner::Action::Settled);
 }
 
-TEST (device_mode_policy_prefers_lowest_latency)
+TEST (device_mode_policy_prefers_fast_shared)
 {
     const auto c = DeviceModePolicy::candidates ({ "Windows Audio", "DirectSound",
                                                    "Windows Audio (Low Latency Mode)",
                                                    "Windows Audio (Exclusive Mode)" });
     CHECK_EQ (c.size(), (size_t) 4);
-    CHECK (c[0] == DeviceModePolicy::exclusive);
-    CHECK (c[1] == DeviceModePolicy::lowLatency);
-    CHECK (c[2] == DeviceModePolicy::shared);
+    CHECK (c[0] == DeviceModePolicy::lowLatency);   // fast shared
+    CHECK (c[1] == DeviceModePolicy::shared);
+    CHECK (c[2] == DeviceModePolicy::exclusive);    // never takes devices away unless nothing else works
     CHECK (c[3] == "DirectSound");
 
     const auto alsaOnly = DeviceModePolicy::candidates ({ "ALSA" });
