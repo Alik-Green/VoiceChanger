@@ -11,6 +11,7 @@ add_executable(vc_tests
   test_soundboard.cpp
   test_library.cpp
   test_monitor.cpp
+  test_graph_engine.cpp
 )
 target_link_libraries(vc_tests PRIVATE VoiceChanger::vc_core)
 target_include_directories(vc_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -106,6 +107,22 @@ set(VC_TEST_CASES
   voice_effects_add_remove_reorder_preserve_state_and_zero_latency
   live_parameter_edits_survive_save_and_reload
   theme_tokens_meet_contrast_rules
+  graph_parallel_paths_are_latency_aligned
+  graph_alignment_follows_latency_changes_and_bypass
+  graph_alignment_crossfade_is_bounded_and_glitch_free
+  graph_default_chain_has_no_alignment_and_stays_bit_exact
+  graph_plan_swap_fades_without_clicks_and_keeps_node_state
+  graph_value_only_edits_do_not_swap_plans
+  graph_non_finite_output_is_muted
+  graph_alignment_and_swaps_do_not_allocate
+  graph_rules_report_errors_and_warnings
+  graph_templates_are_valid_and_run
+  graph_custom_topology_persists_and_bad_files_fail_safe
+  blend_and_offset_nodes_behave
+  overload_policy_flags_sustained_load_and_recovers_with_hysteresis
+  graph_document_edits_undo_redo_and_gestures
+  graph_document_import_export_and_arrange
+  voice_adjustable_nodes_cover_branches
 )
 
 foreach(test_case IN LISTS VC_TEST_CASES)

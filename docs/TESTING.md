@@ -123,6 +123,22 @@ Labels used below:
 | E2.7 | Ctrl+H, or the **Monitor** toolbar button | Toggles monitoring; the button is orange when there's a problem or >30 ms | |
 | E2.8 | Set the monitor level to the far left | "Silent" | |
 
+## v0.2.0-alpha.7: graph engine and editor
+
+| Step | Do | Expected | Report if different |
+|---|---|---|---|
+| E3.1 | **Graph** workspace (Ctrl+4): **Templates** > Harmony | Your voice plus a copy a fifth higher, in time with each other (no echo or flam). The wire from Microphone to Blend shows "+20 ms aligned" | Echo between the two voices |
+| E3.2 | Select Pitch Shift, change Mode to Balanced while talking | The badge follows the new latency; no click, no echo | Clicks, flam |
+| E3.3 | Drag **Reverb** from the palette onto the canvas, then drag from its right dot to an input of Blend | Heard immediately; at most a very short dip (~6 ms) | A longer gap or a click |
+| E3.4 | Select the **Output** node, press Delete | Red "Not applied" message; your voice keeps playing unchanged. **Ctrl+Z** brings it back | Voice stopped or changed |
+| E3.5 | Undo / Redo several edits (Ctrl+Z / Ctrl+Y), move nodes, **Arrange**, **Fit** | Each step undoes cleanly; moving nodes never changes the sound | |
+| E3.6 | **Save voice** and name it; pick another voice in the Voice view, then yours again | The graph comes back exactly; My Library shows "graph, N nodes" | |
+| E3.7 | Restart the app | The custom graph is still running (not turned into a chain) | |
+| E3.8 | **Export**, then **Templates** > Simple chain, then **Import** the file | The exported graph is back | Error text |
+| E3.9 | Voice view while a custom graph runs | "Custom graph" lists the adjustable nodes in signal order; **Edit in Graph** opens the editor | |
+| E3.10 | Press **Bypass** with a graph voice | Your plain voice, zero app latency | |
+| E3.11 | Quit, put `{` into `graph.json` (next to `settings.json`), start | Red banner "Your saved voice couldn't be loaded..."; you are **not** heard (soundboard still works); choosing a voice fixes it | Your voice is heard |
+
 ---
 
 **Still unverified until you run it:** real device latency on your hardware, how each effect

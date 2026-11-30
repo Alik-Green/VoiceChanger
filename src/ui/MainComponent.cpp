@@ -5,7 +5,7 @@
 #include "nodes/ParametricEqNode.h"
 #include "ui/panels/DevicePanel.h"
 #include "graph/VoiceChain.h"
-#include "ui/panels/GraphView.h"
+#include "ui/panels/GraphEditor.h"
 #include "ui/panels/MonitorPanel.h"
 #include "ui/panels/SoundboardPanel.h"
 #include "ui/Shortcuts.h"
@@ -24,9 +24,10 @@ juce::String fmtMs (double ms) { return juce::String (ms, 2) + " ms"; }
 /** "Equalizer > Robot" or "No effects" for the Mixer's voice block. */
 juce::String voiceSummary (AudioEngine& engine)
 {
-    const auto fx = engine.getVoiceEffects();
+    const auto fx = engine.getAdjustableNodes();
     if (fx.empty())
-        return "No effects: clean, zero app latency. Click to add effects.";
+        return engine.isCustomGraph() ? juce::String ("Custom graph without adjustable nodes. Click to edit.")
+                                      : juce::String ("No effects: clean, zero app latency. Click to add effects.");
     juce::StringArray names;
     for (const auto& f : fx)
     {
@@ -35,7 +36,8 @@ juce::String voiceSummary (AudioEngine& engine)
             n << " (off)";
         names.add (n);
     }
-    return (engine.isBypassed() ? "Bypassed: " : "") + names.joinIntoString ("  >  ") + ". Click to edit.";
+    return (engine.isBypassed() ? "Bypassed: " : "") + (engine.isCustomGraph() ? juce::String ("Custom graph: ") : juce::String())
+           + names.joinIntoString (engine.isCustomGraph() ? ", " : "  >  ") + ". Click to edit.";
 }
 
 } // namespace
@@ -218,7 +220,7 @@ MainComponent::MainComponent (AudioEngine& e)
     eqChip.setTooltip ("Turn every Equalizer effect in the voice on or off. Off = skipped entirely (bit-exact, zero latency).");
     eqChip.onClick = [this]
     {
-        for (const auto& f : engine.getVoiceEffects())
+        for (const auto& f : engine.getAdjustableNodes())
             if (f.type == "eq")
                 if (auto n = engine.getGraph().getNode (f.id))
                     n->setBypassed (! eqChip.getToggleState());
@@ -242,6 +244,8 @@ MainComponent::MainComponent (AudioEngine& e)
             dismissedHealth = engine.getStatus().inputHealth;
         else if (bannerReason == BannerReason::feedback)
             feedbackDismissed = true;
+        else if (bannerReason == BannerReason::graph)
+            dismissedGraphProblem = engine.getGraphProblem();
         bannerReason = BannerReason::none;
         resized();
     };
@@ -310,7 +314,14 @@ MainComponent::MainComponent (AudioEngine& e)
     soundboardPage.addAndMakeVisible (*soundboardPanel);
 
     // --- Graph workspace ---------------------------------------------------
-    graphView = std::make_unique<GraphView> (engine.getGraph());
+    graphView = std::make_unique<GraphEditor> (engine, dialogs);
+    graphView->onGraphChanged = [this]
+    {
+        voicePanel->refresh();
+        updateTrackContent();
+    };
+    voicePanel->onOpenGraph = [this] { setWorkspace (Workspace::graph); };
+    graphView->onSave = [this] { voicePanel->saveToLibrary(); };
     graphPage.addAndMakeVisible (*graphView);
 
     for (auto* page : { &mixerPage, &voicePage, &soundboardPage, &graphPage })
@@ -672,6 +683,11 @@ void MainComponent::updateStatus (const AudioEngine::Status& s)
     statusDropoutsBad = s.xrunsRecently;
     if (s.xrunsRecently)
         statusDropouts << " - increase buffer size";
+    else if (s.overload == OverloadPolicy::State::overloaded)
+    {
+        statusDropouts << " - CPU overloaded, increase buffer size";
+        statusDropoutsBad = true;
+    }
 
     // Output row latency card
     juce::String monitorLine;
@@ -699,7 +715,7 @@ void MainComponent::updateTrackContent()
                                          ? "Ceiling " + juce::String (lim->getParameter ("ceiling_db"), 1) + " dBFS. No lookahead: zero latency."
                                          : "Off.");
     bool anyEq = false, eqOn = false;
-    for (const auto& f : engine.getVoiceEffects())
+    for (const auto& f : engine.getAdjustableNodes())
         if (f.type == "eq")
         {
             anyEq = true;
@@ -756,20 +772,27 @@ void MainComponent::updateBanner (const AudioEngine::Status& s)
     auto reason = BannerReason::none;
     const bool loopback = DeviceModePolicy::looksLikeLoopbackInput (s.inputDevice.toStdString());
     const auto advice = InputHealth::advise (s.inputHealth, loopback);
-    if (advice.isProblem && s.inputHealth != dismissedHealth)
+    const auto& graphProblem = engine.getGraphProblem();
+    if (graphProblem.isNotEmpty() && graphProblem != dismissedGraphProblem)
+        reason = BannerReason::graph;   // the mic is disconnected: the most important thing to know
+    else if (advice.isProblem && s.inputHealth != dismissedHealth)
         reason = BannerReason::health;
     else if (engine.wasAutoMutedForFeedback() && engine.isMuted() && ! feedbackDismissed)
         reason = BannerReason::feedback;
     if (! advice.isProblem)
         dismissedHealth = InputHealth::State::unknown;   // a new problem later shows again
 
-    const auto key = (int) reason * 16 + (int) s.inputHealth;
+    const auto key = (int) reason * 16 + (int) s.inputHealth + (reason == BannerReason::graph ? graphProblem.hashCode() * 64 : 0);
     if (reason == bannerReason && (reason == BannerReason::none || banner.getProperties()["key"] == juce::var (key)))
         return;
     bannerReason = reason;
     banner.getProperties().set ("key", key);
 
-    if (reason == BannerReason::health)
+    if (reason == BannerReason::graph)
+        banner.show (Banner::Kind::error,
+                     graphProblem,
+                     "Choose a voice", [this] { setWorkspace (Workspace::voice); }, "Copy diagnostics", [this] { copyDiagnostics(); });
+    else if (reason == BannerReason::health)
         banner.show (Banner::Kind::error, juce::String (advice.title) + ". " + advice.detail,
                      "Audio settings", [this] { showSettings (SettingsTab::audio); }, "Copy diagnostics", [this] { copyDiagnostics(); });
     else if (reason == BannerReason::feedback)
@@ -840,14 +863,15 @@ juce::String MainComponent::buildFeedbackReport() const
       << (d.isAutoRate() ? "Auto (max " + juce::String ((int) d.maxAutoRate) + " Hz)" : juce::String ((int) d.sampleRate) + " Hz")
       << ", buffer " << (d.autoBufferSize ? juce::String ("auto") : juce::String (d.bufferSize)) << "\n"
       << "Bypass " << (engine.isBypassed() ? "on" : "off") << ", mic mute " << (engine.isMuted() ? "on" : "off") << "\n"
-      << "Voice effects: ";
-    const auto fx = engine.getVoiceEffects();
+      << (engine.isCustomGraph() ? "Voice (custom graph, " + juce::String ((int) engine.getGraphSnapshot().nodes.size()) + " nodes): "
+                                 : juce::String ("Voice effects: "));
+    const auto fx = engine.getAdjustableNodes();
     if (fx.empty())
         r << "none";
     for (size_t i = 0; i < fx.size(); ++i)
     {
         r << (i > 0 ? " > " : "") << fx[i].type << (fx[i].bypassed ? " (off)" : "");
-        if (fx[i].type == "pitch")
+        if (fx[i].type == "pitch_shift")
             if (auto it = fx[i].params.find ("mode"); it != fx[i].params.end())
                 r << " [mode " << juce::String (it->second, 0) << "]";
     }
@@ -1091,7 +1115,8 @@ bool MainComponent::keyPressed (const juce::KeyPress& k)
         }
         if (code == 'S' || code == 's')
         {
-            setWorkspace (Workspace::voice);
+            if (workspace != Workspace::graph)   // the graph editor saves in place
+                setWorkspace (Workspace::voice);
             voicePanel->saveToLibrary();
             return true;
         }

@@ -40,10 +40,10 @@ void LibraryStrip::rebuildItems()
     for (const auto* v : engine.getLibrary().all())
     {
         const bool graphVoice = v->isGraphVoice();
-        juce::String detail = graphVoice ? juce::String ("graph voice")
+        juce::String detail = graphVoice ? juce::String ("graph, ") + juce::String ((int) v->graph->nodes.size()) + " nodes"
                                          : v->effects.empty() ? juce::String ("no effects")
                                                               : juce::String ((int) v->effects.size()) + (v->effects.size() == 1 ? " effect" : " effects");
-        items.push_back ({ v->id, v->name, v->builtin ? "Starter voices" : "My voices", ! graphVoice, detail });
+        items.push_back ({ v->id, v->name, v->builtin ? "Starter voices" : "My voices", true, detail });
     }
     voiceBox.setItems (std::move (items));
 }
@@ -60,9 +60,16 @@ void LibraryStrip::tick()
     if (! voiceBox.isPopupOpen() && voiceBox.getSelectedId() != juce::String (p != nullptr ? p->id : std::string()))
         voiceBox.setSelectedId (p != nullptr ? juce::String (p->id) : juce::String());
 
-    const auto current = engine.getVoiceEffects();
-    modified = p != nullptr ? (p->isGraphVoice() || ! lib.sameEffects (p->effects, current)) : ! current.empty();
-    const juce::String text = p == nullptr ? (current.empty() ? juce::String() : juce::String ("Not saved"))
+    const bool custom = engine.isCustomGraph();
+    const auto current = custom ? std::vector<NodeSpec> {} : engine.getVoiceEffects();
+    if (p != nullptr && p->isGraphVoice())
+        modified = ! lib.sameGraph (*p->graph, engine.getGraphSnapshot());
+    else if (p != nullptr)
+        modified = custom || ! lib.sameEffects (p->effects, current);
+    else
+        modified = custom || ! current.empty();
+    const bool hasContent = custom || ! current.empty();
+    const juce::String text = p == nullptr ? (hasContent ? juce::String ("Not saved") : juce::String())
                                            : modified ? juce::String ("Modified") : juce::String();
     if (text != lastState)
     {
@@ -89,14 +96,14 @@ void LibraryStrip::tick()
         resized();
     }
     saveButton.setTooltip (canSaveInPlace ? "Save the changes into \"" + p->name + "\" (Ctrl+S)"
-                                          : "Save the current chain as a new voice (Ctrl+S)");
+                                          : "Save the current voice as a new voice (Ctrl+S)");
 }
 
 void LibraryStrip::apply (const std::string& id)
 {
     auto& lib = engine.getLibrary();
     const auto* p = lib.find (id);
-    if (p == nullptr || p->isGraphVoice())
+    if (p == nullptr)
         return;
     const auto doApply = [this, id]
     {
@@ -104,7 +111,8 @@ void LibraryStrip::apply (const std::string& id)
         const auto* preset = library.find (id);
         if (preset == nullptr)
             return;
-        const auto error = engine.setVoiceEffects (preset->effects);
+        const auto error = preset->isGraphVoice() ? engine.setGraphVoice (*preset->graph)
+                                                  : engine.setVoiceEffects (preset->effects);
         if (error.isNotEmpty())
         {
             dialogs.message ("Couldn't load \"" + preset->name + "\"", error + "\n\nThe voice kept running unchanged.");
@@ -116,7 +124,7 @@ void LibraryStrip::apply (const std::string& id)
         if (onApplied)
             onApplied();
     };
-    if (modified && ! engine.getVoiceEffects().empty() && id != lib.getActiveId())
+    if (modified && (engine.isCustomGraph() || ! engine.getVoiceEffects().empty()) && id != lib.getActiveId())
     {
         voiceBox.setSelectedId (lib.getActiveId());   // until confirmed
         dialogs.confirm ("Discard your changes?",
@@ -131,9 +139,15 @@ void LibraryStrip::apply (const std::string& id)
 void LibraryStrip::save()
 {
     const auto* p = activePreset();
-    if (p != nullptr && ! p->builtin && ! p->isGraphVoice())
+    if (p != nullptr && ! p->builtin)
     {
-        engine.getLibrary().updateVoice (p->id, engine.getVoiceEffects());
+        // A voice keeps its kind unless the live voice changed kind: a custom
+        // graph can't be stored as a chain, and a chain voice edited into a
+        // graph is saved as a graph voice (the file supports both per voice).
+        if (engine.isCustomGraph() || p->isGraphVoice())
+            engine.getLibrary().updateGraphVoice (p->id, engine.getGraphSnapshot());
+        else
+            engine.getLibrary().updateVoice (p->id, engine.getVoiceEffects());
         tick();
         return;
     }
@@ -148,7 +162,8 @@ void LibraryStrip::saveAs()
     dialogs.prompt ("Save voice", "NAME", lib.uniqueName (base), "Save", [this] (const juce::String& name)
     {
         auto& library = engine.getLibrary();
-        const auto id = library.addChainVoice (name, engine.getVoiceEffects());
+        const auto id = engine.isCustomGraph() ? library.addGraphVoice (name, engine.getGraphSnapshot())
+                                               : library.addChainVoice (name, engine.getVoiceEffects());
         if (id.empty())
         {
             juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<LibraryStrip> (this)]
@@ -172,7 +187,7 @@ void LibraryStrip::showMenu()
     juce::PopupMenu menu;
     menu.addItem (1, "Rename...", user);
     menu.addItem (2, p != nullptr && p->builtin ? "Duplicate to edit" : "Duplicate", p != nullptr);
-    menu.addItem (3, "Revert changes", p != nullptr && modified && ! p->isGraphVoice());
+    menu.addItem (3, "Revert changes", p != nullptr && modified);
     menu.addSeparator();
     menu.addItem (4, "Delete...", user);
     const auto id = p != nullptr ? p->id : std::string();
@@ -210,7 +225,10 @@ void LibraryStrip::showMenu()
         }
         else if (r == 3)
         {
-            safe->engine.setVoiceEffects (v->effects);
+            if (v->isGraphVoice())
+                safe->engine.setGraphVoice (*v->graph);
+            else
+                safe->engine.setVoiceEffects (v->effects);
             safe->tick();
             if (safe->onApplied)
                 safe->onApplied();

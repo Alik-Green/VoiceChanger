@@ -1,13 +1,22 @@
 #include "GraphRuntime.h"
 #include "VoiceChain.h"
 
+#include <algorithm>
+#include <cmath>
+
 namespace vc {
 
 GraphRuntime::GraphRuntime (const NodeRegistry& r, NodeContext ctx) : registry (r), context (ctx) {}
 
+bool GraphRuntime::sameStructure (const NodeGraph& a, const NodeGraph& b)
+{
+    return NodeGraph::sameStructure (a, b);
+}
+
 void GraphRuntime::prepare (double sr, int maxBlockSize)
 {
     sampleRate = sr;
+    engine.setSwapFadeSamples ((int) std::lround (sr * 0.003));
     maxBlock = std::max (1, maxBlockSize);
     prepared = true;
     for (auto& [id, node] : instances)
@@ -26,6 +35,25 @@ std::string GraphRuntime::setGraph (const NodeGraph& newGraph)
 {
     if (auto err = newGraph.validate (registry); ! err.empty())
         return err;
+
+    // Same nodes and wires (only values / positions differ): update in place,
+    // no new plan, no swap fade.
+    if (prepared || ! graph.nodes.empty())
+        if (sameStructure (graph, newGraph) && engine.getLatestPlan() != nullptr)
+        {
+            for (const auto& spec : newGraph.nodes)
+                if (auto node = getNode (spec.id))
+                {
+                    for (const auto& d : node->getParameterDescriptors())
+                    {
+                        auto p = spec.params.find (d.id);
+                        node->setParameter (d.id, p != spec.params.end() ? p->second : d.defaultValue);
+                    }
+                    node->setBypassed (spec.bypassed);
+                }
+            graph = newGraph;
+            return {};
+        }
 
     std::map<std::string, std::shared_ptr<IAudioNode>> next;
     for (const auto& spec : newGraph.nodes)

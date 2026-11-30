@@ -15,8 +15,8 @@ Stage 1: latency, then real-time safety, then build/release, then features, then
 | 2 | Views + soundboard + library | **Required:** My Library + starter presets (Deep Voice, Chipmunk, Subtle Shift, Off-pitch). Also: remaining views, full soundboard (pads, waveform thumbnails, non-destructive trim/fades, resampling to the device rate), EQ view, Devices, Settings, workspaces, catalogue with search + categories, in-app shortcuts, `IPitchShifter` extraction. Done: soundboard engine + pads view + pad editor, My Library strip, catalogue dialog, shortcuts (F1), `IPitchShifter` | [x] `v0.2.0-alpha.5` |
 | 3 | Effects | Shipped early in `v0.2.0-alpha.1` (Stage 2 Part B): Gain, Gate, Compressor, Delay, Reverb, Chorus/Flanger, Distortion, Bitcrusher, Robot; pitch "Fast (granular)"; per-effect latency / no-allocation / NaN / CPU tests | [x] |
 | 4 | Monitoring | Optional second output (SPSC ring + drift compensation), safe on failure and replug, >30 ms warning. Done: `MonitorBridge` (wait-free ring, PI drift control, Catmull-Rom resampling, measured in tests), `MonitorOutput` (own shared-mode device, back-off + replug), Settings > Monitor tab, Monitor toolbar chip (Ctrl+H), mic-to-ears estimate in the latency card / report / diagnostics, settings schema v6, [D11](DECISIONS.md), TESTING E2 | [x] `v0.2.0-alpha.6` |
-| 5 | Graph engine | Fan-out, `add`/`gain`/`delay`, per-path latency, alignment, crossfaded state-preserving swaps, Graph Voices, fail-safe (never the raw mic unless Bypass), CPU overload policy, templates | [ ] |
-| 6 | Graph editor | Canvas, palette with search (incl. disabled "Neural Voice (coming soon)"), wires, undo/redo, inspector, JSON import/export | [ ] |
+| 5 | Graph engine | Fan-out, `add`/`gain`/`delay`, per-path latency, alignment, crossfaded state-preserving swaps, Graph Voices, fail-safe (never the raw mic unless Bypass), CPU overload policy, templates. Done: per-connection latency alignment in `CompiledPlan` (follows bypass / mode changes with a 128-sample crossfade, mic vs soundboard never aligned, creative delay never compensated), faded plan swaps (3 ms out + 3 ms in, every node runs once per block and keeps its state), value-only edits without a swap, NaN/Inf blocks muted, `Blend` + `Time offset` nodes, `GraphRules`, six templates, graph voices in My Library (starter "Harmony"), custom topologies persisted as they are, fail-safe graph for an unusable `graph.json` (mic disconnected), `OverloadPolicy` (classifies, never drops effects), [D12-D14](DECISIONS.md), TESTING E3 | [x] `v0.2.0-alpha.7` |
+| 6 | Graph editor | Canvas, palette with search (incl. disabled "Neural Voice (coming soon)"), wires, undo/redo, inspector, JSON import/export. Done: `GraphEditor` (drag / connect / re-wire / delete, zoom + pan, context menus, keyboard), `GraphDocument` (undo/redo, gestures, import/export, arrange; unit-tested), live apply with rule errors shown on the canvas, alignment badges on wires, the Voice view's inspector, templates menu, Save voice, Voice view lists custom graphs | [x] `v0.2.0-alpha.7` |
 | 7 | Global hotkeys | `RegisterHotKey` + `GetAsyncKeyState` (no low-level hooks), conflict detection | [ ] |
 | 8 | Audit + docs | Latency report, Stage 1 carry-overs (gate, chorus, robot, EffectNode crossfade/tail hold, LevelMeter, GraphRuntime multi-rate review), accessibility handlers for custom controls, backlog below, `v0.2.0` | [ ] |
 
@@ -83,6 +83,10 @@ Notes for the design:
       off the audio thread, windowed-sinc, see D8).
 - [x] Voice presets (Deep Voice, Chipmunk, Subtle Shift, Off-pitch) + My Library (`v0.2.0-alpha.5`).
       The starter values are **estimated** starting points, not tuned on real voices yet.
+- [ ] Graph editor: marquee selection, copy/paste between graphs, minimap; parameter changes as
+      undo steps (today undo covers structure, moves, on/off, templates and imports).
+- [ ] Overload policy: offer "use a larger buffer" from the status bar when it reports
+      Overloaded (today it shows in diagnostics; the auto-buffer tuner reacts to dropouts).
 - [ ] Soundboard: per-pad hotkeys (in-app keys 1-9/0 exist; global ones come with Phase 7).
 - [x] Pitch (Signalsmith) CPU was bursty (worst 64-sample block at 96 kHz: 85 % Balanced, 180 %
       Best quality). Fixed in Phase 1b (`v0.2.0-alpha.4`): split computation, same latency.

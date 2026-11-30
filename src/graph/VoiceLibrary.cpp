@@ -1,5 +1,7 @@
 #include "VoiceLibrary.h"
 
+#include "GraphTemplates.h"
+
 #include "VoiceChain.h"
 #include "core/SettingsStore.h"
 #include "core/VersionedJson.h"
@@ -29,6 +31,18 @@ VoicePreset starter (const char* id, const char* name, const char* description, 
     p.description = description;
     p.builtin = true;
     p.effects = std::move (effects);
+    return p;
+}
+
+VoicePreset starterGraph (const char* id, const char* name, const char* description, const char* templateId)
+{
+    VoicePreset p;
+    p.id = std::string ("starter:") + id;
+    p.name = name;
+    p.description = description;
+    p.builtin = true;
+    if (const auto* t = findGraphTemplate (templateId))
+        p.graph = t->graph;
     return p;
 }
 
@@ -86,6 +100,8 @@ const std::vector<VoicePreset>& VoiceLibrary::starterPresets()
                    fx ("eq_1", "eq", { { "hpf_on", 1.0f }, { "hpf_freq", 120.0f } }) }),
         starter ("subtle_shift", "Subtle Shift", "Two semitones lower with formants kept: still natural, harder to recognise. Adds 20 ms.",
                  { fx ("pitch_shift_1", "pitch_shift", { { "semitones", -2.0f }, { "mode", 0.0f }, { "preserve_formants", 1.0f } }) }),
+        starterGraph ("harmony", "Harmony", "Graph voice: your voice plus a copy a fifth higher, dry path aligned automatically. Adds 20 ms.",
+                      "harmony"),
         starter ("off_pitch", "Off-pitch", "Slightly sharp and gently wavering, like a detuned recording. Adds 20 ms.",
                  { fx ("pitch_shift_1", "pitch_shift", { { "cents", 45.0f }, { "mode", 0.0f }, { "preserve_formants", 1.0f } }),
                    fx ("chorus_1", "chorus", { { "mode", 0.0f }, { "rate_hz", 0.35f }, { "depth", 30.0f }, { "mix", 30.0f } }) }),
@@ -310,6 +326,23 @@ bool VoiceLibrary::sameEffects (const std::vector<NodeSpec>& a, const std::vecto
             if (std::abs (value (a[i]) - value (b[i])) > 1e-4f)
                 return false;
         }
+    }
+    return true;
+}
+
+bool VoiceLibrary::sameGraph (const NodeGraph& a, const NodeGraph& b) const
+{
+    if (! NodeGraph::sameStructure (a, b))
+        return false;
+    for (const auto& n : a.nodes)
+    {
+        const auto* m = b.findNode (n.id);
+        if (m == nullptr)
+            return false;
+        if (n.type == "input" || n.type == "output" || n.type == "mixer" || n.type == "soundboard_source" || n.type == "limiter")
+            continue;
+        if (! sameEffects ({ n }, { *m }))
+            return false;
     }
     return true;
 }

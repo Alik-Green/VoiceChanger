@@ -26,6 +26,13 @@ class IDeviceOutputNode;
       latency. (An in-place skipped node costs nothing at all.)
     - Several connections into one input port are summed into a scratch buffer.
     - Latency is the CRITICAL (longest) path from inputs to outputs, not a sum.
+    - Latency ALIGNMENT: where paths that share a source (e.g. the mic split into
+      a dry and a pitched branch) meet again, the faster ones are delayed by the
+      difference, so they line up sample-exactly (no comb filtering / flam).
+      The amount follows the nodes' CURRENT latency every block (a bypassed
+      pitch shifter needs no compensation), with a short crossfade when it
+      changes. Unrelated sources (mic vs soundboard) are never delayed for
+      each other. Creative delay (echo time) is never compensated.
 
     A plan holds shared_ptrs to its nodes, so nodes outlive any plan that may
     still be running. Plans are created and destroyed on the message thread
@@ -47,11 +54,21 @@ public:
     /** Critical-path latency with the nodes' CURRENT state (skipped nodes count 0). Any thread. */
     int computeLatencySamples() const noexcept;
 
-    /** Delay-compensation placeholder. For each node with several incoming
-        paths, the latency mismatch between its fastest and slowest path.
-        TODO(Stage 2): insert compensating delays on the faster paths. */
+    /** For each node with several incoming paths, the latency mismatch between
+        its fastest and slowest path (before alignment). Message thread. */
     struct CompensationInfo { std::string nodeId; int mismatchSamples = 0; };
     std::vector<CompensationInfo> computeCompensationReport() const;
+
+    /** Alignment delays the audio thread applied in its last block, one per
+        compensated connection. Any thread (atomics). */
+    struct EdgeDelay { Connection connection; int samples = 0; };
+    std::vector<EdgeDelay> getAppliedAlignment() const;
+    int getNumAlignedConnections() const noexcept { return (int) slots.size(); }
+
+    /** Longest alignment delay a connection can get (samples). */
+    static constexpr int kMaxAlignmentSamples = 65536 - 8192 - 1;
+    /** Crossfade length when an alignment delay changes (samples). */
+    static constexpr int kAlignmentFadeSamples = 128;
 
     int getMaxBlockSize() const noexcept { return maxBlock; }
     int getNumBuffers() const noexcept { return numBuffers; }
@@ -78,6 +95,27 @@ private:
     };
 
     void bindViews();
+    void runAlignment (size_t stepIndex, int numSamples) noexcept;
+
+    /** One compensated connection: its source buffer is written into a delay
+        line and read back `delay` samples later into its own buffer. */
+    struct AlignSlot
+    {
+        static constexpr int capacity = 65536;   // power of two
+        Connection connection;
+        int step = 0;                 // owning (destination) step
+        int srcStep = 0, srcBuffer = 0, dstBuffer = 0;
+        std::vector<int> peers;       // slots at the same step sharing a source
+        std::vector<float> line;      // kGraphChannels * capacity
+        int writePos = 0;
+        int delay = 0, prevDelay = 0, fadePos = kAlignmentFadeSamples;
+        long long silentAge = 1LL << 40;
+        bool primed = false;          // first block of a fresh plan: no fade
+        std::atomic<int> applied { 0 };
+    };
+    std::vector<std::unique_ptr<AlignSlot>> slots;
+    std::vector<std::vector<int>> slotsOfStep;   // [step] -> slot indices
+    std::vector<int> latScratch;                 // per step, audio thread
 
     std::vector<std::shared_ptr<IAudioNode>> keepAlive;
     std::vector<Step> steps;

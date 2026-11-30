@@ -67,6 +67,30 @@ std::unique_ptr<CompiledPlan> CompiledPlan::compile (const NodeGraph& graph, con
         lr = std::max (lr, stepOfNode[(size_t) b]);
     }
 
+    // Sources each node's signal derives from (nodes without incoming
+    // connections). Paths are only aligned against paths sharing a source.
+    std::vector<std::vector<char>> roots (n, std::vector<char> (n, 0));
+    for (int ni : *topo)
+    {
+        bool any = false;
+        for (auto& port : incoming[(size_t) ni])
+            for (auto& [sn, sp] : port)
+            {
+                any = true;
+                for (size_t r = 0; r < n; ++r)
+                    roots[(size_t) ni][r] |= roots[(size_t) sn][r];
+            }
+        if (! any)
+            roots[(size_t) ni][(size_t) ni] = 1;
+    }
+    auto shareRoot = [&] (int a, int b)
+    {
+        for (size_t r = 0; r < n; ++r)
+            if (roots[(size_t) a][r] && roots[(size_t) b][r])
+                return true;
+        return false;
+    };
+
     // Assign buffers in execution order, recycling freed ones.
     std::vector<std::vector<int>> outBuf (n);
     std::vector<int> freeList;
@@ -98,6 +122,37 @@ std::unique_ptr<CompiledPlan> CompiledPlan::compile (const NodeGraph& graph, con
 
         std::vector<int> toFree;
 
+        // Incoming connections that meet another path from the same source
+        // get an alignment slot (delay line + own buffer).
+        std::vector<std::pair<int, int>> allIncoming;   // (srcNode, srcPort) over every port
+        for (int p = 0; p < numIn; ++p)
+            for (auto& src : incoming[(size_t) ni][(size_t) p])
+                allIncoming.push_back (src);
+        auto needsSlot = [&] (int srcNode, int srcPort)
+        {
+            int peers = 0;
+            for (auto& [on, op] : allIncoming)
+                if (shareRoot (on, srcNode))
+                    ++peers;   // counts itself once
+            (void) srcPort;
+            return peers >= 2;
+        };
+        const size_t firstSlot = plan->slots.size();
+        auto makeSlot = [&] (int p, int srcNode, int srcPort, int srcBuffer)
+        {
+            auto slot = std::make_unique<AlignSlot>();
+            slot->connection = { { graph.nodes[(size_t) srcNode].id, srcPort }, { graph.nodes[(size_t) ni].id, p } };
+            slot->step = (int) s;
+            slot->srcStep = stepOfNode[(size_t) srcNode];
+            slot->srcBuffer = srcBuffer;
+            slot->dstBuffer = allocate();
+            slot->line.assign ((size_t) C * AlignSlot::capacity, 0.0f);
+            const int dst = slot->dstBuffer;
+            plan->slots.push_back (std::move (slot));
+            return dst;
+        };
+        std::vector<int> slotSrcNode;   // parallel to the slots created for this step
+
         for (int p = 0; p < numIn; ++p)
         {
             const auto& srcs = incoming[(size_t) ni][(size_t) p];
@@ -111,6 +166,13 @@ std::unique_ptr<CompiledPlan> CompiledPlan::compile (const NodeGraph& graph, con
                 step.inputBuffer[(size_t) p] = b;
                 if (lastReaderStep[(size_t) sn][(size_t) sp] == (int) s)
                     toFree.push_back (b);
+                if (needsSlot (sn, sp))
+                {
+                    const int d = makeSlot (p, sn, sp, b);
+                    slotSrcNode.push_back (sn);
+                    step.inputBuffer[(size_t) p] = d;
+                    toFree.push_back (d);
+                }
             }
             else
             {
@@ -126,12 +188,32 @@ std::unique_ptr<CompiledPlan> CompiledPlan::compile (const NodeGraph& graph, con
                     for (auto& [sn, sp] : srcs)
                     {
                         const int sb = outBuf[(size_t) sn][(size_t) sp];
-                        step.sumSources[(size_t) p].push_back (sb);
                         if (lastReaderStep[(size_t) sn][(size_t) sp] == (int) s)
                             toFree.push_back (sb);
+                        if (needsSlot (sn, sp))
+                        {
+                            const int d = makeSlot (p, sn, sp, sb);
+                            slotSrcNode.push_back (sn);
+                            step.sumSources[(size_t) p].push_back (d);
+                            toFree.push_back (d);
+                        }
+                        else
+                        {
+                            step.sumSources[(size_t) p].push_back (sb);
+                        }
                     }
                 }
             }
+        }
+
+        // Peers: slots of this step whose sources share a root.
+        plan->slotsOfStep.resize (s + 1);
+        for (size_t a = firstSlot; a < plan->slots.size(); ++a)
+        {
+            plan->slotsOfStep[s].push_back ((int) a);
+            for (size_t b = firstSlot; b < plan->slots.size(); ++b)
+                if (a != b && shareRoot (slotSrcNode[a - firstSlot], slotSrcNode[b - firstSlot]))
+                    plan->slots[a]->peers.push_back ((int) b);
         }
 
         // Deduplicate (a source can feed two input ports of the same node).
@@ -182,6 +264,8 @@ std::unique_ptr<CompiledPlan> CompiledPlan::compile (const NodeGraph& graph, con
     }
 
     plan->numBuffers = std::max (1, bufferCount);
+    plan->slotsOfStep.resize (plan->steps.size());
+    plan->latScratch.assign (plan->steps.size(), 0);
 
     // Alias the final buffer to the device output: allowed when there is one
     // output node with one input buffer that no later step reads or writes.
@@ -202,6 +286,9 @@ std::unique_ptr<CompiledPlan> CompiledPlan::compile (const NodeGraph& graph, con
                     if (has (srcs))
                         touchedLater = true;
             }
+            for (const auto& slot : plan->slots)   // alignment reads its source buffer later
+                if (slot->step > outputStep && (slot->srcBuffer == b || slot->dstBuffer == b))
+                    touchedLater = true;
             if (! touchedLater)
                 plan->aliasBuffer = b;
         }
@@ -268,8 +355,25 @@ void CompiledPlan::process (const float* const* in, int numIn, float* const* out
             livePtrs[(size_t) (aliasBuffer * C + c)] = canAlias ? out[c] : ownedPtrs[(size_t) (aliasBuffer * C + c)];
     }
 
-    for (auto& s : steps)
+    if (! slots.empty())
     {
+        // Current path latencies (bypass / mode changes apply immediately).
+        for (size_t s = 0; s < steps.size(); ++s)
+        {
+            int in = 0;
+            for (int src : steps[s].sourceSteps)
+                in = std::max (in, latScratch[(size_t) src]);
+            const auto* node = steps[s].node;
+            latScratch[s] = in + (node->canSkip() ? 0 : node->getLatencySamples());
+        }
+    }
+
+    for (size_t si = 0; si < steps.size(); ++si)
+    {
+        auto& s = steps[si];
+        if (! slotsOfStep[si].empty())
+            runAlignment (si, numSamples);
+
         // Prepare inputs: sums and unconnected ports.
         for (size_t p = 0; p < s.inputs.size(); ++p)
         {
@@ -336,6 +440,69 @@ void CompiledPlan::process (const float* const* in, int numIn, float* const* out
         for (size_t q = 0; q < s.outputs.size(); ++q)
             bufferSilent[(size_t) s.outputBuffer[q]] = s.outputs[q].silent ? 1 : 0;
     }
+}
+
+void CompiledPlan::runAlignment (size_t stepIndex, int numSamples) noexcept
+{
+    // REAL-TIME CRITICAL
+    constexpr int mask = AlignSlot::capacity - 1;
+    for (int idx : slotsOfStep[stepIndex])
+    {
+        auto& slot = *slots[(size_t) idx];
+        const int srcLat = latScratch[(size_t) slot.srcStep];
+        int target = srcLat;
+        for (int p : slot.peers)
+            target = std::max (target, latScratch[(size_t) slots[(size_t) p]->srcStep]);
+        const int want = std::clamp (target - srcLat, 0, std::min (kMaxAlignmentSamples, AlignSlot::capacity - numSamples - 1));
+        if (! slot.primed)
+        {
+            slot.primed = true;
+            slot.delay = slot.prevDelay = want;
+        }
+        else if (want != slot.delay)
+        {
+            slot.prevDelay = slot.delay;   // mid-fade changes restart from the current delay
+            slot.delay = want;
+            slot.fadePos = 0;
+        }
+
+        const bool srcSilent = bufferSilent[(size_t) slot.srcBuffer] != 0;
+        slot.silentAge = srcSilent ? slot.silentAge + numSamples : 0;
+        const bool fading = slot.fadePos < kAlignmentFadeSamples;
+
+        for (int c = 0; c < C; ++c)
+        {
+            const float* src = livePtrs[(size_t) (slot.srcBuffer * C + c)];
+            float* dst = livePtrs[(size_t) (slot.dstBuffer * C + c)];
+            float* line = slot.line.data() + (size_t) c * AlignSlot::capacity;
+            for (int i = 0; i < numSamples; ++i)
+                line[(slot.writePos + i) & mask] = src[i];
+            for (int i = 0; i < numSamples; ++i)
+            {
+                float v = line[(slot.writePos + i - slot.delay) & mask];
+                if (fading && slot.fadePos + i < kAlignmentFadeSamples)
+                {
+                    const float a = (float) (slot.fadePos + i + 1) / (float) kAlignmentFadeSamples;
+                    v = a * v + (1.0f - a) * line[(slot.writePos + i - slot.prevDelay) & mask];
+                }
+                dst[i] = v;
+            }
+        }
+        slot.writePos = (slot.writePos + numSamples) & mask;
+        if (fading)
+            slot.fadePos = std::min (kAlignmentFadeSamples, slot.fadePos + numSamples);
+        const long long reach = (long long) std::max (slot.delay, slot.prevDelay) + numSamples;
+        bufferSilent[(size_t) slot.dstBuffer] = srcSilent && slot.silentAge >= reach ? 1 : 0;
+        slot.applied.store (slot.delay, std::memory_order_relaxed);
+    }
+}
+
+std::vector<CompiledPlan::EdgeDelay> CompiledPlan::getAppliedAlignment() const
+{
+    std::vector<EdgeDelay> r;
+    for (const auto& s : slots)
+        r.push_back ({ s->connection, s->applied.load (std::memory_order_relaxed) });
+    return r;
 }
 
 int CompiledPlan::computeLatencySamples() const noexcept

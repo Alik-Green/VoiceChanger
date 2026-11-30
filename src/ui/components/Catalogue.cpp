@@ -14,9 +14,9 @@ Icon iconForNodeType (const std::string& type)
     if (type == "eq") return Icon::eq;
     if (type == "pitch_shift" || type == "neural_voice") return Icon::wand;
     if (type == "soundboard_source") return Icon::grid;
-    if (type == "mixer" || type == "add") return Icon::layers;
+    if (type == "mixer" || type == "add" || type == "blend") return Icon::layers;
     if (type == "limiter" || type == "compressor" || type == "gate") return Icon::bolt;
-    if (type == "delay" || type == "delay_comp" || type == "reverb") return Icon::clock;
+    if (type == "delay" || type == "delay_comp" || type == "reverb" || type == "offset") return Icon::clock;
     if (type == "gain" || type == "monitor_send") return Icon::headphones;
     if (type == "chorus") return Icon::loop;
     if (type == "distortion" || type == "bitcrusher" || type == "robot") return Icon::waveform;
@@ -161,9 +161,14 @@ void CatalogueBrowser::paintListBoxItem (int row, juce::Graphics& g, int w, int 
     auto top = r.removeFromTop (h / 2);
     g.setFont (th.small());
     const auto tag = e.category + (e.note.isNotEmpty() ? "  |  " + e.note : juce::String());
-    const int tagW = juce::GlyphArrangement::getStringWidthInt (th.small(), tag) + m.space3;
-    g.setColour (col (Role::textSecondary));
-    g.drawText (tag, top.removeFromRight (tagW), juce::Justification::bottomRight);
+    // Narrow lists (the Graph palette) drop the tag; the category chips filter instead.
+    if (w >= 300 || e.note.isNotEmpty())
+    {
+        const auto shown = w >= 300 ? tag : e.note;
+        const int tagW = juce::GlyphArrangement::getStringWidthInt (th.small(), shown) + m.space3;
+        g.setColour (col (Role::textSecondary));
+        g.drawText (shown, top.removeFromRight (tagW), juce::Justification::bottomRight);
+    }
     g.setColour (ink);
     g.setFont (th.body (true));
     g.drawText (e.name, top, juce::Justification::bottomLeft);
@@ -238,6 +243,22 @@ void CatalogueBrowser::resized()
     }
     r.setTop (y + m.rowHeight + m.space2);
     list.setBounds (r);
+}
+
+void CatalogueBrowser::setSearchPlaceholder (const juce::String& t)
+{
+    search.setTextToShowWhenEmpty (t, col (Role::textDisabled));
+}
+
+juce::var CatalogueBrowser::getDragSourceDescription (const juce::SparseSet<int>& rows)
+{
+    if (! dragEnabled || rows.isEmpty())
+        return {};
+    const int row = rows[0];
+    if (row < 0 || row >= (int) visible.size())
+        return {};
+    const auto& e = entries[(size_t) visible[(size_t) row]];
+    return e.enabled ? juce::var ("node:" + e.id) : juce::var();
 }
 
 } // namespace vc::ui

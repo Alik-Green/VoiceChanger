@@ -36,6 +36,7 @@
 #include "ui/panels/SoundboardPanel.h"
 #include "ui/panels/VoicePanel.h"
 #include "ui/panels/EffectInspector.h"
+#include "ui/panels/GraphEditor.h"
 #include "ui/theme/Theme.h"
 #include "ui/theme/VcLookAndFeel.h"
 #include "version.h"
@@ -413,6 +414,48 @@ private:
             mc.showShortcuts();
             save ("dark_shortcuts");
             mc.closeDialogs();
+
+            // Graph editor (Phase 6): a template with an aligned dry path, the
+            // inspector, an error state, a connection being dragged, and the
+            // Voice view showing a custom graph.
+            if (auto* ge = mc.getGraphEditor())
+            {
+                mc.setWorkspace (ui::MainComponent::Workspace::graph, false);
+                ge->loadTemplate ("harmony");
+                previewEngine.renderPreviewBlock();   // alignment published
+                ge->refresh();
+                ge->selectNode ("pitch_shift_1");
+                save ("dark_graph_editor");
+                ge->selectNode ("blend_1");
+                save ("dark_graph_blend");
+                mc.setWorkspace (ui::MainComponent::Workspace::voice, false);
+                save ("dark_voice_custom_graph");
+                mc.setWorkspace (ui::MainComponent::Workspace::graph, false);
+                auto& d = ge->getDocument();
+                const auto id = d.addNode ("reverb", 240.0f, 260.0f);
+                ge->commit();
+                ge->selectNode (id);
+                ge->previewConnection (id, 0, { 520.0f, 440.0f });
+                save ("dark_graph_connecting");
+                ge->previewConnection ({}, 0, {});
+                d.removeNodes ({ "out" });
+                ge->commit();
+                ge->selectNode ({});
+                save ("dark_graph_error");
+                d.undo();
+                d.undo();
+                ge->commit();
+                UiSettings light;
+                light.themeMode = "light";
+                light.accent = "violet";
+                mc.applyUiSettings (light, false);
+                mc.setPreviewMode (true);
+                ge->loadTemplate ("monster");
+                previewEngine.renderPreviewBlock();
+                ge->refresh();
+                ge->selectNode ("pitch_shift_2");
+                save ("light_graph_monster");
+            }
         }
         tempGraph.deleteFile();
         juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("vc_shot_clips").deleteRecursively();

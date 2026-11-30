@@ -44,6 +44,10 @@ public:
     std::function<void (const juce::String& id)> onChoose;
     void focusSearch();
     void setSearchText (const juce::String& t);
+    void setSearchPlaceholder (const juce::String& t);
+    /** Rows can be dragged (description "node:<id>") onto a DragAndDropTarget
+        inside the nearest DragAndDropContainer (the Graph editor palette). */
+    void setDragEnabled (bool shouldDrag) { dragEnabled = shouldDrag; }
     int getNumVisible() const noexcept { return (int) visible.size(); }
 
     void resized() override;
@@ -58,6 +62,8 @@ private:
     void textEditorReturnKeyPressed (juce::TextEditor&) override { choose (list.getSelectedRow()); }
     bool keyPressed (const juce::KeyPress&) override;
     juce::String getNameForRow (int row) override;
+    juce::var getDragSourceDescription (const juce::SparseSet<int>& rows) override;
+    bool dragEnabled = false;
 
     void refilter();
     void choose (int row);

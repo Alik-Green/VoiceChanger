@@ -50,6 +50,11 @@ public:
     /** Critical-path algorithmic latency of the current plan, in samples. */
     int getLatencySamples() const noexcept;
     const CompiledPlan* getPlan() const noexcept { return engine.getLatestPlan(); }
+    const GraphEngine& getEngine() const noexcept { return engine; }
+    bool isPrepared() const noexcept { return prepared; }
+
+    /** Same node ids/types and the same connections (values and positions ignored). */
+    static bool sameStructure (const NodeGraph& a, const NodeGraph& b);
     double getSampleRate() const noexcept { return sampleRate; }
 
 private:

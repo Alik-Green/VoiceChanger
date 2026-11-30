@@ -142,6 +142,133 @@ void AddNode::process (const std::vector<AudioView>& inputs, std::vector<AudioVi
 }
 
 //==============================================================================
+BlendNode::BlendNode()
+{
+    addParameter (ParamDescriptor::number ("mix", "Mix (A to B)", 0.0f, 100.0f, 50.0f, 1.0f, "%"));
+}
+
+float BlendNode::target (bool b) const noexcept
+{
+    const float m = param (mix) * 0.01f;
+    return b ? m : 1.0f - m;
+}
+
+void BlendNode::prepare (double sampleRate, int)
+{
+    gainA.prepare (sampleRate, 10.0);
+    gainB.prepare (sampleRate, 10.0);
+    reset();
+}
+
+void BlendNode::reset() noexcept
+{
+    gainA.reset (target (false));
+    gainB.reset (target (true));
+}
+
+void BlendNode::process (const std::vector<AudioView>& inputs, std::vector<AudioView>& outputs, int n) noexcept
+{
+    // REAL-TIME CRITICAL
+    const auto& a = inputs[0];
+    const auto& b = inputs[1];
+    auto& out = outputs[0];
+    gainA.setTarget (target (false));
+    gainB.setTarget (target (true));
+
+    out.copyFrom (a, n);   // no-op when in place
+    gainA.apply (out.channels, out.numChannels, n);
+    bool silent = a.silent || gainA.isZero();
+    if (! b.silent)
+    {
+        gainB.addScaled (out.channels, b.channels, out.numChannels, n);
+        silent = silent && gainB.isZero();
+    }
+    else
+    {
+        gainB.advance (n);
+    }
+    out.silent = silent;
+}
+
+//==============================================================================
+OffsetNode::OffsetNode()
+{
+    addParameter (ParamDescriptor::number ("time_ms", "Time", 0.0f, kMaxMs, 30.0f, 0.1f, "ms"));
+}
+
+int OffsetNode::targetSamples() const noexcept
+{
+    return (int) std::lround (param (timeMs) * 0.001 * sr);
+}
+
+void OffsetNode::prepare (double sampleRate, int maxBlockSize)
+{
+    sr = sampleRate;
+    int cap = 1;
+    while (cap < (int) std::ceil (kMaxMs * 0.001 * sr) + maxBlockSize + 1)
+        cap <<= 1;
+    capacity = cap;
+    line.assign ((size_t) kGraphChannels * (size_t) capacity, 0.0f);
+    reset();
+}
+
+void OffsetNode::reset() noexcept
+{
+    std::fill (line.begin(), line.end(), 0.0f);
+    writePos = 0;
+    delay = prevDelay = targetSamples();
+    fadePos = fadeLen;
+    silentAge = 1LL << 40;
+}
+
+void OffsetNode::process (const std::vector<AudioView>& inputs, std::vector<AudioView>& outputs, int n) noexcept
+{
+    // REAL-TIME CRITICAL
+    auto& out = outputs[0];
+    out.copyFrom (inputs[0], n);   // no-op when in place
+    if (capacity == 0)
+        return;
+    const int mask = capacity - 1;
+    if (skipped.exchange (false, std::memory_order_relaxed))
+    {
+        std::fill (line.begin(), line.end(), 0.0f);   // resuming after a bypass
+        fadePos = fadeLen;
+        delay = prevDelay = std::min (targetSamples(), capacity - n - 1);
+    }
+    const int want = std::min (targetSamples(), capacity - n - 1);
+    if (want != delay)
+    {
+        prevDelay = delay;
+        delay = want;
+        fadePos = 0;
+    }
+    const bool inSilent = out.silent;
+    silentAge = inSilent ? silentAge + n : 0;
+    const bool fading = fadePos < fadeLen;
+    for (int c = 0; c < out.numChannels && c < kGraphChannels; ++c)
+    {
+        float* ch = out.channels[c];
+        float* buf = line.data() + (size_t) c * (size_t) capacity;
+        for (int i = 0; i < n; ++i)
+            buf[(writePos + i) & mask] = ch[i];
+        for (int i = 0; i < n; ++i)
+        {
+            float v = buf[(writePos + i - delay) & mask];
+            if (fading && fadePos + i < fadeLen)
+            {
+                const float g = (float) (fadePos + i + 1) / (float) fadeLen;
+                v = g * v + (1.0f - g) * buf[(writePos + i - prevDelay) & mask];
+            }
+            ch[i] = v;
+        }
+    }
+    writePos = (writePos + n) & mask;
+    if (fading)
+        fadePos = std::min (fadeLen, fadePos + n);
+    out.silent = inSilent && silentAge >= (long long) std::max (delay, prevDelay) + n;
+}
+
+//==============================================================================
 LimiterNode::LimiterNode()
 {
     addParameter (ParamDescriptor::toggle ("enabled", "Limiter", true));

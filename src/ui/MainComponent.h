@@ -14,7 +14,7 @@
 
 namespace vc::ui {
 
-class GraphView;
+class GraphEditor;
 class SoundboardPanel;
 class VoicePanel;
 
@@ -72,6 +72,7 @@ public:
     void showShortcuts();
     SoundboardPanel* getSoundboardPanel() noexcept { return soundboardPanel.get(); }
     VoicePanel* getVoicePanel() noexcept { return voicePanel.get(); }
+    GraphEditor* getGraphEditor() noexcept { return graphView.get(); }
 
     static juce::String workspaceId (Workspace w);
     static Workspace workspaceFromId (const juce::String& id);
@@ -120,10 +121,11 @@ private:
 
     // Notices: input-health problems, first-launch feedback guard
     Banner banner;
-    enum class BannerReason { none, health, feedback };
+    enum class BannerReason { none, health, feedback, graph };
     BannerReason bannerReason = BannerReason::none;
     InputHealth::State dismissedHealth = InputHealth::State::unknown;
     bool feedbackDismissed = false;
+    juce::String dismissedGraphProblem;
     juce::String micListKey;
 
     // Master strip
@@ -150,7 +152,7 @@ private:
     std::unique_ptr<SoundboardPanel> soundboardPanel;
 
     // Graph
-    std::unique_ptr<GraphView> graphView;
+    std::unique_ptr<GraphEditor> graphView;
 
     // Status bar text (painted)
     juce::String statusLeft, statusLatency, statusTier, statusDropouts, statusTooltip;

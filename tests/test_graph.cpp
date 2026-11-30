@@ -221,10 +221,19 @@ TEST (graph_branching_sums_paths_and_uses_critical_path_latency)
     a->latency = 10;
     b->latency = 30;
 
+    // Phase 5: the faster path (a, 10 smp) is delayed by 20 samples so both
+    // paths arrive together (the test nodes only report latency).
     Signal s (64, 3);
     rt.process (s.in, 2, s.out, 2, 64);
     for (int i = 0; i < 64; ++i)
-        CHECK_NEAR (s.ol[(size_t) i], s.l[(size_t) i] * 0.75f, 1e-6);
+    {
+        const float delayedA = i >= 20 ? s.l[(size_t) (i - 20)] * 0.5f : 0.0f;
+        CHECK_NEAR (s.ol[(size_t) i], delayedA + s.l[(size_t) i] * 0.25f, 1e-6);
+    }
+    const auto applied = rt.getPlan()->getAppliedAlignment();
+    CHECK_EQ (applied.size(), (size_t) 2);
+    for (const auto& e : applied)
+        CHECK_EQ (e.samples, e.connection.from.node == "a" ? 20 : 0);
 
     CHECK_EQ (rt.getLatencySamples(), 30); // max, not sum
     const auto report = rt.getPlan()->computeCompensationReport();
@@ -245,6 +254,12 @@ TEST (graph_branching_sums_paths_and_uses_critical_path_latency)
     g2.connect ("a", 0, "out", 0);
     CHECK (rt.setGraph (g2).empty());
     rt.getNodeAs<GainTestNode> ("a")->gain = 1.0f;
+    rt.getNodeAs<GainTestNode> ("a")->latency = 0;
+    {
+        Signal settle (64, 9);   // old plan fades out, new plan fades in (3 ms)
+        for (int k = 0; k < 6; ++k)
+            rt.process (settle.in, 2, settle.out, 2, 64);
+    }
     Signal s2 (64, 4);
     rt.process (s2.in, 2, s2.out, 2, 64);
     rt.collectGarbage();

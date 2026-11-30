@@ -24,6 +24,26 @@ struct GraphPersistence
     /** Default Stage 1 graph with saved values applied (or plain defaults). */
     static NodeGraph loadStageOne (const juce::File& file, const NodeRegistry& registry = builtinNodeRegistry());
 
+    /** What the engine runs at launch. */
+    struct LiveGraph
+    {
+        NodeGraph graph;
+        bool custom = false;     // not a simple chain: edit it in the Graph editor
+        bool failSafe = false;   // the saved voice couldn't be used: mic disconnected
+        std::string problem;     // why (failSafe only), plain language
+    };
+
+    /** The saved voice: a chain (normalised, values merged), a custom graph
+        (must pass GraphRules), or - if the file is unreadable, from a newer
+        version, or uses an effect this version doesn't have - the FAIL-SAFE
+        graph. Never falls back to the unprocessed mic: a missing pitch shifter
+        must not reveal the user's real voice. No file = the default chain. */
+    static LiveGraph loadLive (const juce::File& file, const NodeRegistry& registry = builtinNodeRegistry());
+
+    /** Default chain with the mic DISCONNECTED (the soundboard still plays);
+        mixer / limiter values from `saved` when given. */
+    static NodeGraph failSafeGraph (const NodeGraph* saved, const NodeRegistry& registry = builtinNodeRegistry());
+
     static bool save (const juce::File& file, const NodeGraph& graph);
 
     /** Copies params/bypass from `saved` into `target` for nodes with the same id and type. */

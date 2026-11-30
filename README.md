@@ -9,7 +9,8 @@ A low-latency desktop voice changer and soundboard for Windows, written in C++20
 > fallbacks, a themeable UI (Dark, Light, High contrast; accent; UI size), and a one-click
 > feedback report, a soundboard (pads, trim, fades, loop, resampled to the device rate off the
 > audio thread), **My Library** with starter voices and an optional **monitor** output to hear
-> yourself on headphones. The graph editor and global hotkeys arrive in later phases (see [Roadmap](#roadmap)).
+> yourself on headphones, and a **graph editor** for voices with parallel paths (automatically
+> latency-aligned). Global hotkeys arrive in a later phase (see [Roadmap](#roadmap)).
 >
 > Docs: [testing checklist](docs/TESTING.md) · [design system / restyling](docs/DESIGN.md) ·
 > [decisions](docs/DECISIONS.md) · [backlog](docs/TODO.md)
@@ -268,7 +269,7 @@ src/core    vc_core: Tier A passthrough, meters, latency maths, settings JSON, s
 src/app     main, audio device engine, platform tuning (EcoQoS), console output
 src/ui      theme (design tokens, live Theme, VcLookAndFeel), components (Meter, Knob,
             Fader, ToggleChip, SegmentedControl, Card, RowHeader, Dropdown, Dialog, Toast,
-            vector icons), panels (Voice chain, EQ inspector, Settings with Audio/General tabs, Graph view), MainComponent
+            vector icons), panels (Voice chain, EQ inspector, Settings with Audio/General tabs, Graph editor), MainComponent
 tests/      CTest suite (Linux + Windows), allocation guard
 scripts/    CI helpers (exe verification, licence file generator)
 ```
@@ -336,18 +337,26 @@ The live path is a small node graph, compiled into a flat plan for the audio thr
   the last buffer is the device output itself, so Tier A costs one copy, like a plain passthrough.
   Bypassed nodes, and an EQ with every band off, are **skipped entirely** (bit-exact, no latency).
   Plan latency is the **critical path** (longest path), not the sum of all nodes.
-- **`GraphEngine`** swaps plans with one atomic exchange at the start of a block. The old plan is
-  freed later on the message thread, never on the audio thread.
-- Delay compensation between parallel paths with different latencies is **not done yet** (TODO,
-  Stage 2). The plan reports each mismatch (`computeCompensationReport`).
+- **`GraphEngine`** swaps plans with one atomic exchange at the start of a block, faded (~3 ms out,
+  ~3 ms in; nodes shared by both plans keep their state). The old plan is freed later on the
+  message thread, never on the audio thread. Value-only edits don't swap at all. Blocks with
+  NaN/Inf are muted ([D13](docs/DECISIONS.md)).
+- **Latency alignment:** inputs of a node that derive from the same source (e.g. a dry path next
+  to a pitch shifter) are delayed per connection so they arrive together, recomputed every block
+  (bypass and mode changes crossfade). Microphone vs soundboard and creative delays are never
+  aligned ([D12](docs/DECISIONS.md)).
+- **Fail-safe:** a saved voice that can't run starts with the microphone disconnected and a
+  banner, never the raw mic. CPU overload is reported, effects are never dropped
+  ([D14](docs/DECISIONS.md)).
 
-Built-in node types: `input`, `output`, `eq`, `mixer`, `add`, `limiter`, the voice effects below,
-and `soundboard_source` (at most one per graph). A disabled "Neural Voice (coming soon)" entry is
-registered for the Stage 2 graph editor.
+Built-in node types: `input`, `output`, `eq`, `mixer`, `add`, `blend` (A/B crossfade), `offset`
+(Time offset: a plain delay, never compensated), `limiter`, the voice effects below, and
+`soundboard_source` (at most one per graph). A disabled "Neural Voice (coming soon)" entry is in
+the palette.
 
 **Voices and effects.** A voice is `Mic → effect 1 → … → effect N → Mixer (+ soundboard) →
 Limiter → Out` (`src/graph/VoiceChain.h`). Effects are ordinary graph nodes picked from the
-catalogue (node types with `isUserEffect`), so the same effects work in custom graphs later. The
+catalogue (node types with `isUserEffect`), and the same effects work in custom graphs. The
 **Equalizer** is one of them: add as many as you like, anywhere in the chain. Editing the chain
 is state-preserving (unchanged effects keep their instance and filter state). The global
 **Bypass** skips every effect without touching each effect's own on/off switch.
@@ -431,9 +440,12 @@ radii and spacing come from design tokens (`src/ui/theme/ThemeTokens.*`); nothin
   the right, e.g. the full EQ editor),
   **Soundboard** (pads with waveforms; drop files or **Add sounds**; per pad: name, trim, fades,
   volume, restart / overlap / toggle, loop, colour; keys 1-9 and 0 play the first ten, Esc stops
-  all) and **Graph** (read-only view of the live audio graph; the editor is Stage 2 Phase 6).
+  all) and **Graph** (node editor for the live voice: palette with search, drag to connect,
+  undo/redo, templates, JSON import/export, Save voice; edits apply live; a graph with errors is
+  not applied and the reason is shown on the canvas; see [TESTING E3](docs/TESTING.md)).
 - **My Library** (top of the Voice view): starter voices (Clean, Deep Voice, Chipmunk, Subtle
-  Shift, Off-pitch; read-only, values untuned estimates) and your own voices. "Modified" shows
+  Shift, Off-pitch, and the graph voice Harmony; read-only, values untuned estimates) and your own
+  voices (chains or graphs). "Modified" shows
   when the live chain differs; Save, Save as, Rename, Duplicate, Delete, Revert. Saved in
   `library.json`.
 - **Add effect** opens the catalogue: search by name, category or description, filter by
@@ -448,7 +460,7 @@ radii and spacing come from design tokens (`src/ui/theme/ThemeTokens.*`); nothin
 - **Equalizer settings**: drag the handles on the curve (frequency + gain), use the mouse wheel for Q
   and double-click a handle to turn the band on or off. Every EQ setting has zero latency.
 
-The voice's effects and their values, mixer and limiter are saved to `graph.json` next to `settings.json` (at most
+The voice (a chain or a custom graph, with every value and node position), mixer and limiter are saved to `graph.json` next to `settings.json` (at most
 once a second while you edit, and on exit). Every JSON file carries a `schemaVersion`, and
 files from older versions are migrated on load (a one-time `.v<N>.bak` copy is kept).
 
@@ -460,7 +472,7 @@ files from older versions are migrated on load (a one-time `.v<N>.bak` copy is k
 | 2 (done, `v0.1.0-alpha.1`) | Graph core: `IAudioNode`, `NodeGraph`, compiled plan, registry, JSON, branching test |
 | 3 (done) | Parametric EQ UI (curve + bands), graph values persisted |
 | 4 (done) | Pitch Shift (Signalsmith Stretch) with latency/quality modes |
-| Stage 2 (in progress) | Effects (`v0.2.0-alpha.1`), devices (`alpha.2`), design system (`alpha.3`), pitch worst case (`alpha.4`), soundboard + My Library + catalogue (`alpha.5`), monitor output (`alpha.6`); next: graph engine + editor, global hotkeys, audit (plan in [docs/TODO.md](docs/TODO.md)) |
+| Stage 2 (in progress) | Effects (`v0.2.0-alpha.1`), devices (`alpha.2`), design system (`alpha.3`), pitch worst case (`alpha.4`), soundboard + My Library + catalogue (`alpha.5`), monitor output (`alpha.6`), graph engine + editor (`alpha.7`); next: global hotkeys, audit (plan in [docs/TODO.md](docs/TODO.md)) |
 
 Ideas for later, such as multi-channel routing and per-app input channels, are in
 [docs/TODO.md](docs/TODO.md).

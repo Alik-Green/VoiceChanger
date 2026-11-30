@@ -7,6 +7,22 @@
 
 namespace vc {
 
+bool NodeGraph::sameStructure (const NodeGraph& a, const NodeGraph& b)
+{
+    if (a.nodes.size() != b.nodes.size() || a.connections.size() != b.connections.size())
+        return false;
+    for (const auto& n : a.nodes)
+    {
+        const auto* m = b.findNode (n.id);
+        if (m == nullptr || m->type != n.type)
+            return false;
+    }
+    for (const auto& c : a.connections)
+        if (std::find (b.connections.begin(), b.connections.end(), c) == b.connections.end())
+            return false;
+    return true;
+}
+
 NodeSpec& NodeGraph::addNode (std::string id, std::string type, float x, float y)
 {
     NodeSpec n;
@@ -219,7 +235,7 @@ std::optional<NodeGraph> NodeGraph::fromVar (const juce::var& v, std::string* er
         return std::nullopt;
     };
 
-    if (! v.isObject())
+    if (! v.isObject() || v.isArray())   // JUCE: arrays are objects too
         return fail ("graph JSON is not an object");
     if ((int) v.getProperty ("schemaVersion", 1) > schemaVersion)
         return fail ("graph was saved by a newer version");

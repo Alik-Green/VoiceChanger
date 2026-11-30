@@ -22,6 +22,10 @@ void registerBuiltinNodes (NodeRegistry& r)
              simple ([] { return std::make_unique<MixerNode>(); }) });
     r.add ({ "add", "Add", "Mix", "Sums two signals. Zero latency.", false, true,
              simple ([] { return std::make_unique<AddNode>(); }) });
+    r.add ({ "blend", "Blend", "Mix", "Crossfades input A into input B (wet/dry). Zero latency.", false, true,
+             simple ([] { return std::make_unique<BlendNode>(); }) });
+    r.add ({ "offset", "Time offset", "Mix", "Plain delay, 0-250 ms, no feedback (doubling, slapback). Intentional, not latency.", false, true,
+             simple ([] { return std::make_unique<OffsetNode>(); }) });
     r.add ({ "soundboard_source", "Soundboard", "Source", "The soundboard's sounds (one per graph). Zero latency.", false, true,
              [] (const NodeContext& ctx) -> std::unique_ptr<IAudioNode> { return std::make_unique<SoundboardSourceNode> (ctx.soundboard); } });
     r.add ({ "limiter", "Limiter", "Dynamics", "Peak limiter without lookahead. Zero latency.", false, true,
