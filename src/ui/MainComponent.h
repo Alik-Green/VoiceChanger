@@ -43,7 +43,7 @@ public:
     void setWorkspace (Workspace w, bool persist = true);
     Workspace getWorkspace() const noexcept { return workspace; }
 
-    enum class SettingsTab { audio, general };
+    enum class SettingsTab { audio, monitor, general };
     /** The Settings dialog (Audio / General tabs). */
     void showSettings (SettingsTab tab = SettingsTab::audio);
     void showAbout();
@@ -110,7 +110,10 @@ private:
     // Top bar
     SegmentedControl workspaces { { "Mixer", "Voice", "Soundboard", "Graph" } };
     IconButton settingsButton { Icon::gear, "Settings" }, aboutButton { Icon::info, "About VoiceChanger" };
-    ToggleChip bypassChip { "Bypass", Icon::power }, muteChip { "Mute mic", Icon::micOff }, eqChip { "EQ", Icon::eq };
+    ToggleChip bypassChip { "Bypass", Icon::power }, muteChip { "Mute mic", Icon::micOff }, eqChip { "EQ", Icon::eq },
+        monitorChip { "Monitor", Icon::headphones };
+    void toggleMonitor();
+    void updateMonitorChip();
     PushButton stopAllButton { "Stop all", PushButton::Kind::ghost, Icon::stop };
     TextLabel latencyChip { {}, TextLabel::Style::body };
     juce::Array<juce::Component*> toolbarItems;

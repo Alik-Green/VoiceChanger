@@ -6,6 +6,7 @@
 #include "ui/panels/DevicePanel.h"
 #include "graph/VoiceChain.h"
 #include "ui/panels/GraphView.h"
+#include "ui/panels/MonitorPanel.h"
 #include "ui/panels/SoundboardPanel.h"
 #include "ui/Shortcuts.h"
 #include "ui/panels/SettingsDialog.h"
@@ -224,12 +225,13 @@ MainComponent::MainComponent (AudioEngine& e)
         voicePanel->refresh();
         updateTrackContent();
     };
+    monitorChip.onClick = [this] { toggleMonitor(); };
     stopAllButton.setTooltip ("Stop every soundboard sound (Esc)");
     stopAllButton.onClick = [this] { engine.getSoundboard().stopAll(); };
     stopAllButton.setEnabled (false);
     latencyChip.setJustification (juce::Justification::centred);
     latencyChip.setTip ("Total latency: input + app + output. Device values are reported by the driver.");
-    for (auto* c : std::initializer_list<juce::Component*> { &bypassChip, &muteChip, &eqChip,
+    for (auto* c : std::initializer_list<juce::Component*> { &bypassChip, &muteChip, &eqChip, &monitorChip,
                                                              &stopAllButton, &latencyChip })
         addChildComponent (c);
 
@@ -442,6 +444,7 @@ void MainComponent::rebuildToolbar()
                            : id == "stop_all"    ? (juce::Component*) &stopAllButton
                            : id == "latency"     ? (juce::Component*) &latencyChip
                            : id == "eq"          ? (juce::Component*) &eqChip
+                           : id == "monitor"     ? (juce::Component*) &monitorChip
                                                  : nullptr;
         if (c != nullptr)
         {
@@ -455,12 +458,40 @@ void MainComponent::rebuildToolbar()
 //==============================================================================
 void MainComponent::showSettings (SettingsTab tab)
 {
-    auto panel = std::make_unique<SettingsDialog> (engine, ui, tab == SettingsTab::general ? SettingsDialog::Tab::general
-                                                                                          : SettingsDialog::Tab::audio);
+    auto panel = std::make_unique<SettingsDialog> (engine, ui, tab == SettingsTab::general   ? SettingsDialog::Tab::general
+                                                               : tab == SettingsTab::monitor ? SettingsDialog::Tab::monitor
+                                                                                             : SettingsDialog::Tab::audio);
     panel->onUiChange = [this] (const UiSettings& s) { applyUiSettings (s, true); };
     panel->onDiagnosticsCopied = [this] { toasts.show ("Diagnostics copied to the clipboard.", ToastHost::Kind::success); };
     panel->onCopyFeedbackReport = [this] { copyFeedbackReport(); };
     dialogs.show ("Settings", std::move (panel), { { "Done", PushButton::Kind::primary, {} } });
+}
+
+void MainComponent::toggleMonitor()
+{
+    auto s = engine.getMonitorSettings();
+    if (s.device.isEmpty())
+    {
+        // Nothing to monitor on yet: choose a device first.
+        monitorChip.setToggleState (false, juce::dontSendNotification);
+        showSettings (SettingsTab::monitor);
+        return;
+    }
+    s.enabled = ! s.enabled;
+    engine.setMonitorSettings (s);
+    updateMonitorChip();
+}
+
+void MainComponent::updateMonitorChip()
+{
+    const auto& pref = engine.getMonitorSettings();
+    const auto st = engine.getMonitorStatus();
+    monitorChip.setToggleState (pref.enabled, juce::dontSendNotification);
+    const bool problem = pref.enabled && (st.state != MonitorOutput::State::running || st.warnLatency);
+    monitorChip.setOnColourRole ((int) (problem ? Role::warning : Role::accent));
+    monitorChip.setTooltip ((pref.enabled ? MonitorPanel::describe (st, true)
+                                          : juce::String ("Hear yourself on a second device (headphones). "))
+                            + " (Ctrl+H; set up in Settings > Monitor)");
 }
 
 void MainComponent::setGlobalBypass (bool b)
@@ -594,6 +625,7 @@ void MainComponent::timerCallback()
 void MainComponent::updateStatus (const AudioEngine::Status& s)
 {
     const auto& l = s.latency;
+    updateMonitorChip();
     statusDeviceOpen = s.deviceOpen;
     if (s.deviceOpen)
     {
@@ -604,6 +636,15 @@ void MainComponent::updateStatus (const AudioEngine::Status& s)
         statusLatency = "Latency " + fmtMs (l.totalMs()) + " (" + juce::String (l.totalSamples()) + " smp): in "
                       + fmtMs (l.inputMs()) + " + app " + fmtMs (l.appMs()) + " + out " + fmtMs (l.outputMs());
         latencyChip.setText (fmtMs (l.totalMs()));
+        // Monitor share: the second output's own path (drift buffer + its
+        // device), shown beside the main path, never added to it.
+        const auto mon = engine.getMonitorStatus();
+        if (engine.getMonitorSettings().enabled && mon.state == MonitorOutput::State::running)
+            statusLatency << "  |  monitor ~" << fmtMs (mon.totalMs);
+        latencyChip.setTip ("Total latency: input + app + output. Device values are reported by the driver."
+                            + (engine.getMonitorSettings().enabled && mon.state == MonitorOutput::State::running
+                                   ? "\nMonitor (your headphones): about " + fmtMs (mon.totalMs) + " from mic to ears (estimate)."
+                                   : juce::String()));
     }
     else
     {
@@ -633,12 +674,16 @@ void MainComponent::updateStatus (const AudioEngine::Status& s)
         statusDropouts << " - increase buffer size";
 
     // Output row latency card
+    juce::String monitorLine;
+    if (const auto mon = engine.getMonitorStatus(); engine.getMonitorSettings().enabled && mon.state == MonitorOutput::State::running)
+        monitorLine = "\nMonitor (headphones): about " + fmtMs (mon.totalMs) + " mic-to-ears (estimate)"
+                      + (mon.warnLatency ? juce::String (", above 30 ms") : juce::String()) + ".";
     outContent->latencyValue.setText (s.deviceOpen ? fmtMs (l.totalMs()) : "--");
     outContent->latencyDetail.setText (
         s.deviceOpen ? "Input " + fmtMs (l.inputMs()) + " (" + juce::String (l.inputSamples) + ")   App " + fmtMs (l.appMs())
                            + " (" + juce::String (l.appSamples) + ")   Output " + fmtMs (l.outputMs()) + " ("
                            + juce::String (l.outputSamples) + ")\nTotal " + juce::String (l.totalSamples())
-                           + " samples. Device values reported by the driver."
+                           + " samples. Device values reported by the driver." + monitorLine
                      : "No audio device open. Open Settings > Audio to choose devices.");
     outContent->tier.setText (statusTier);
     outContent->tier.setColourRole (statusTierZero ? (int) Role::success : (int) Role::warning);
@@ -1053,6 +1098,11 @@ bool MainComponent::keyPressed (const juce::KeyPress& k)
         if (code == ',')
         {
             showSettings();
+            return true;
+        }
+        if (code == 'H' || code == 'h')
+        {
+            toggleMonitor();
             return true;
         }
         return false;

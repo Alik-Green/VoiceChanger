@@ -13,6 +13,7 @@
 #include "core/LatencyReport.h"
 #include "sound/SoundboardEngine.h"
 #include "graph/VoiceLibrary.h"
+#include "app/MonitorOutput.h"
 
 #include <atomic>
 #include <functional>
@@ -134,6 +135,20 @@ public:
     /** Soundboard bus meter. */
     StereoLevelMeter& getSoundboardMeter() noexcept { return soundboard.getMeter(); }
 
+    /** Optional monitor output (hear yourself on a second device). The
+        preference is persisted; what happens to the device never changes it. */
+    void setMonitorSettings (const MonitorSettings& s);
+    const MonitorSettings& getMonitorSettings() const noexcept { return monitor->getPreference(); }
+    MonitorOutput::Status getMonitorStatus() const { return monitor->getStatus(); }
+    juce::StringArray getMonitorDevices() { return monitor->getAvailableDevices(); }
+    juce::String monitorSummary() const;
+    /** Screenshots: show a monitor preference + status without opening or saving anything. */
+    void setPreviewMonitor (const MonitorSettings& s, std::optional<MonitorOutput::Status> status)
+    {
+        monitor->setPreference (s);
+        monitor->setPreviewStatus (std::move (status));
+    }
+
     /** UI preferences live in the same settings.json (schema v2). */
     UiSettings getUiSettings() const { return store.loadUiSettings(); }
     void setUiSettings (const UiSettings& ui) { store.saveUiSettings (ui); }
@@ -235,6 +250,10 @@ private:
     std::uint64_t savedSoundboardChange = 0;
     void saveSoundboardIfChanged (bool force);
     GraphRuntime graph;
+    MonitorBridge monitorBridge;
+    std::unique_ptr<MonitorOutput> monitor;
+    bool monitorDirty = false;
+    double lastMonitorSave = 0.0;
     bool muted = false;
     StereoLevelMeter inputMeter, outputMeter;
     std::atomic<std::uint32_t> callbackCount { 0 };

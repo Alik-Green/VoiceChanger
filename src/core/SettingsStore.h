@@ -58,9 +58,22 @@ struct UiSettings
     bool operator== (const UiSettings&) const = default;
 };
 
+/** Optional second output for hearing yourself (settings.json schema v6+).
+    The PREFERENCE: an unplugged monitor device keeps its name here and is
+    reopened when it comes back. */
+struct MonitorSettings
+{
+    bool enabled = false;
+    juce::String device;       // output device name ("" = not chosen)
+    float levelDb = -6.0f;     // -60 (silent) .. +6
+
+    bool operator== (const MonitorSettings&) const = default;
+};
+
 struct AppSettings
 {
     DeviceSettings device;
+    MonitorSettings monitor;
     LastOpened lastOpened;
     UiSettings ui;
     bool operator== (const AppSettings&) const = default;
@@ -86,8 +99,9 @@ public:
     const juce::File& getFile() const noexcept { return file; }
 
     /** Schema history: v1 device only; v2 "ui"; v3 windowState; v4 fast shared;
-        v5 preference vs actual ("mode" auto, sampleRate 0 = Auto, maxAutoRate, lastOpened). */
-    static constexpr int schemaVersion = 5;
+        v5 preference vs actual ("mode" auto, sampleRate 0 = Auto, maxAutoRate, lastOpened);
+        v6 "monitor" (second output). */
+    static constexpr int schemaVersion = 6;
 
     /** Returns defaults if the file is missing or invalid. Older files are migrated. Never throws. */
     AppSettings load() const;
@@ -99,6 +113,8 @@ public:
     bool saveDeviceSettings (const DeviceSettings& settings) const;
     bool saveLastOpened (const LastOpened& lastOpened) const;
     UiSettings loadUiSettings() const { return load().ui; }
+    MonitorSettings loadMonitorSettings() const { return load().monitor; }
+    bool saveMonitorSettings (const MonitorSettings& settings) const;
     bool saveUiSettings (const UiSettings& settings) const;
 
     static juce::var toVar (const AppSettings& s);

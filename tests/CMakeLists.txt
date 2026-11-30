@@ -10,6 +10,7 @@ add_executable(vc_tests
   test_devices.cpp
   test_soundboard.cpp
   test_library.cpp
+  test_monitor.cpp
 )
 target_link_libraries(vc_tests PRIVATE VoiceChanger::vc_core)
 target_include_directories(vc_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -70,6 +71,12 @@ set(VC_TEST_CASES
   library_user_voices_add_rename_duplicate_remove_and_protect_starters
   library_same_effects_ignores_ids_and_default_values
   library_json_round_trip_graph_voices_and_hostile_input
+  monitor_bridge_tracks_clock_drift_without_underruns
+  monitor_bridge_converts_other_monitor_rates
+  monitor_bridge_recovers_from_stalls_jitter_and_restarts
+  monitor_bridge_never_allocates_and_is_inert_without_a_monitor
+  monitor_bridge_producer_and_consumer_threads_run_concurrently
+  monitor_policy_picks_shared_modes_refuses_the_main_output_and_backs_off
   auto_rate_equal_native_rates_open_low_latency_at_that_rate
   auto_rate_differing_rates_name_the_odd_device_and_skip_low_latency
   auto_rate_above_the_cap_is_treated_like_a_mismatch

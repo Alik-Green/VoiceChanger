@@ -113,8 +113,32 @@ Some things still need explicit approval and stay **off** until then:
 
 ## D10. Starter preset values are untuned estimates
 
-- **Decision:** Deep Voice (−5 st + low shelf + compressor), Chipmunk (+7 st), Subtle Shift
-  (−2 st, formants preserved) and Off-pitch (+45 cents + light chorus) use the Lowest-latency
-  pitch mode (20 ms, measured in CI). The values are **estimated** starting points; they will
+- **Decision:** besides Clean (no effects, zero latency), Deep Voice (−5 st + high-pass + low
+  shelf + compressor), Chipmunk (+7 st), Subtle Shift (−2 st, formants preserved) and Off-pitch
+  (+45 cents + light chorus) use the Lowest-latency pitch mode (20 ms, measured in CI). The values are **estimated** starting points; they will
   be retuned once the owner has listened to them.
 - **Revert / tune:** edit `starterPresets()` in `src/graph/VoiceLibrary.cpp`.
+
+## D11. Monitoring is a separate device fed by a wait-free bridge
+
+- **Decision:** the monitor is a second `AudioDeviceManager`, opened output-only in a shared
+  mode (Low Latency first, never Exclusive, never ASIO), on its own clock. The main callback
+  copies its final output into a wait-free SPSC ring (`MonitorBridge::push`, a no-op while no
+  monitor runs); the monitor callback reads it with a Catmull-Rom fractional reader whose step
+  is `sourceRate / monitorRate × (1 + correction)`. A PI controller (Kp 0.6, Ki 0.08, on a fill
+  EMA with τ 0.25 s, correction clamped to ±2000 ppm) holds the ring fill at a target of
+  producer block + consumer block + 5 ms; every underrun raises the target (up to a cap), and
+  a fill far above target (3 × target + 20 ms) is resynced. Fade-in on start, short fade-out on
+  underrun. Measured in `test_monitor.cpp`: ±250/−400 ppm drift tracked within 40 ppm, fill
+  within 0.2 ms of target, no allocation on either thread, TSan-clean concurrent run.
+- **Why the voice path is untouched:** the main path keeps its single device and zero added
+  latency; the monitor can only drop/repeat its own samples. A failing or unplugged monitor is
+  closed and retried with back-off (2, 4, 8, 10 s) by `MonitorOutput::tick`; the preference
+  (`settings.json` `"monitor"`, schema v6) is never changed by what happened.
+- **Alternatives:** JUCE combined in/out of two devices (one callback, the driver would block
+  the voice on the slower device); a fixed ratio without drift control (slowly under/overruns);
+  higher-order or windowed-sinc resampling (more CPU; the monitor is a "hear yourself" signal).
+- **Estimates:** the mic-to-ears figure is an estimate built from driver-reported latencies and
+  the bridge target; it is not measured on hardware.
+- **Revert:** remove the `monitorBridge.push` line in `AudioEngine`'s callback and the
+  `MonitorOutput` member; the rest is inert.

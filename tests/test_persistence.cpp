@@ -144,8 +144,12 @@ TEST (settings_v2_round_trip_and_sanitising)
     a.ui.toolbar = juce::StringArray { "bypass", "mute", "latency" };
     a.ui.uiScale = 1.25;
     a.ui.windowState = "fs 0 0 1920 1080";
+    a.monitor = { true, "Headphones (USB)", -12.0f };
     CHECK (store.save (a));
     CHECK (store.load() == a);
+    CHECK (store.saveMonitorSettings ({ false, "Speakers", 3.0f }));
+    CHECK (store.load().monitor == (MonitorSettings { false, "Speakers", 3.0f }));
+    CHECK (store.load().ui == a.ui);
 
     CHECK (tmp.getFile().replaceWithText (R"({"schemaVersion":5,"device":{"maxAutoRate":12345,"sampleRate":-3,"mode":""},"ui":{"uiScale":99,"workspace":"bogus"}})"));
     CHECK_NEAR (store.load().ui.uiScale, 1.0, 0.0);
@@ -153,6 +157,12 @@ TEST (settings_v2_round_trip_and_sanitising)
     CHECK (store.load().device.isAutoRate());
     CHECK (store.load().device.isAutoMode());
     CHECK (store.load().ui.workspace == "mixer");
+    CHECK (! store.load().monitor.enabled);   // v5 file: monitoring off
+
+    CHECK (tmp.getFile().replaceWithText (R"({"schemaVersion":6,"monitor":{"enabled":true,"levelDb":1e9,"device":7}})"));
+    CHECK (store.load().monitor.enabled);
+    CHECK_NEAR (store.load().monitor.levelDb, 6.0f, 0.0f);
+    CHECK (store.load().monitor.device == "7");
 }
 
 TEST (versioned_json_runs_migration_chain_and_handles_newer_files)

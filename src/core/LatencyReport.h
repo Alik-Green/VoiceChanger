@@ -40,6 +40,22 @@ struct LatencyReportData
     std::vector<std::string> failures;   // JUCE error strings per failed attempt
 
     ProbeReport probe;
+
+    // Optional monitor output (a second device; never affects the main path)
+    struct Monitor
+    {
+        bool enabled = false;
+        std::string device, state;        // state: plain-language status
+        bool running = false;
+        double rate = 0.0;
+        int buffer = 0;
+        double outputLatencyMs = 0.0;     // reported by the driver
+        double bridgeMs = 0.0;            // drift buffer target (app)
+        double totalMs = 0.0;             // mic-to-ears estimate
+        double correctionPpm = 0.0;
+        bool resampling = false;
+        int underruns = 0, resyncs = 0;
+    } monitor;
 };
 
 /** Human-readable report (English, plain text, ~80 columns). */
