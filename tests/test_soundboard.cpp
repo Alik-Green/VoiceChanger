@@ -147,12 +147,14 @@ TEST (soundboard_decodes_wav_flac_ogg_aiff_and_reports_bad_files)
 
     juce::WavAudioFormat wav;
     juce::FlacAudioFormat flac;
-    juce::OggVorbisAudioFormat ogg;
     juce::AiffAudioFormat aiff;
     const auto tone = sine (1, 24000, 440.0, 48000.0);   // mono, 0.5 s
     CHECK (writeFile (tmp.dir.getChildFile ("a.wav"), wav, tone, 48000.0));
     CHECK (writeFile (tmp.dir.getChildFile ("a.flac"), flac, tone, 48000.0));
-    CHECK (writeFile (tmp.dir.getChildFile ("a.ogg"), ogg, tone, 48000.0, 16));
+    // OGG comes from a committed fixture (the same 0.5 s 440 Hz tone at 0.5, encoded
+    // with libsndfile): libvorbis's ENCODER trips UBSan (psy.c index out of
+    // bounds) in the sanitizer build. Only decoding is app code.
+    CHECK (juce::File (VC_TEST_FIXTURES_DIR).getChildFile ("tone440_mono_48k.ogg").copyFileTo (tmp.dir.getChildFile ("a.ogg")));
     CHECK (writeFile (tmp.dir.getChildFile ("a.aiff"), aiff, tone, 48000.0));
     tmp.dir.getChildFile ("not_audio.wav").replaceWithText ("hello");
 
