@@ -76,10 +76,22 @@ PitchShiftNode::PitchShiftNode() : stretch (std::make_unique<Stretchers>())
 
 void PitchShiftNode::configureModes (double sr)
 {
+    // Signalsmith Stretch normally does a whole STFT frame (FFT + spectral
+    // processing for every channel) inside the one callback where a frame is
+    // due, and nothing in between. With small device buffers that one block
+    // can take longer than the block period (measured: Best quality p99 185 %
+    // at 96 kHz / 64). `splitComputation` spreads each frame's work over the
+    // following interval; it adds one interval of output latency, so the block
+    // and interval are shrunk by 20 % to keep the total latency exactly where
+    // it was (block + interval = 1.25 x 0.8 x the old block):
+    //   Lowest   20 ms -> block 16 ms, interval 4 ms, split  (latency 20 ms)
+    //   Balanced 50 ms -> block 40 ms, interval 10 ms, split (latency 50 ms)
+    //   Best    120 ms -> block 96 ms, interval 24 ms, split (latency 120 ms)
+    // p99 block time fell 5-10x in the release benchmark (vc_bench).
     auto& s = stretch->s;
-    s[0].configure (2, (int) (sr * 0.020), (int) (sr * 0.005));
-    s[1].configure (2, (int) (sr * 0.050), (int) (sr * 0.0125));
-    s[2].presetDefault (2, (float) sr);
+    s[0].configure (2, (int) (sr * 0.016), (int) (sr * 0.004), true);
+    s[1].configure (2, (int) (sr * 0.040), (int) (sr * 0.010), true);
+    s[2].configure (2, (int) (sr * 0.096), (int) (sr * 0.024), true);
     for (int m = 0; m < 3; ++m)
         latencies[(size_t) m] = s[(size_t) m].inputLatency() + s[(size_t) m].outputLatency();
     granularShifter.prepare (sr);

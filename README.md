@@ -372,6 +372,21 @@ there is no soundboard (Phase 5).
 - Delay and Reverb keep ringing after being switched off (their input fades, the tail plays out),
   then they are skipped.
 - Pitch Shift below 100 % mix delays the dry signal by the pitch latency so dry and wet line up.
+- **Pitch Shift worst-case CPU.** Signalsmith Stretch would normally do a whole analysis and
+  synthesis frame in the one callback where that frame is due. At small buffers that single
+  block could take longer than the audio it produces: before this change, Best quality at
+  96 kHz / 64 had a p99 of 168–185 % of the block period (measured in the sandbox release
+  build). The Stretch modes now use `splitComputation`, which spreads each frame over the
+  following callbacks. The STFT block and interval are 20 % shorter, so **latency is
+  unchanged** (20 / 50 / 120 ms). The p99 dropped to 3–16 % across 48/96 kHz × 64/128/256
+  (`vc_bench`: mean / p50 / p99 / p99.9 / max per mode, in the CI job summary and the
+  `bench-*` JSON artifacts).
+- **Minimum recommended buffer.** The Pitch Shift settings show the minimum buffer for every
+  mode, **measured on your PC** at the current sample rate. The app times each mode at
+  32–1024 samples on a background thread. The minimum is the smallest size whose p99 block
+  time is at most 50 % of the period (headroom for the rest of the chain) and whose p99.9
+  block time is under 100 %. Only sizes that were actually measured are recommended. A
+  warning appears if your current buffer is below the active mode's minimum.
 - Safety: any non-finite sample (NaN/inf) is replaced and the effect restarts clean; denormals
   are flushed in feedback loops; feedback is capped and soft-clipped.
 - CI per effect: no allocation on the audio thread (allocation guard), NaN/inf + extreme

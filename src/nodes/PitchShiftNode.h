@@ -33,10 +33,12 @@ private:
 /**
     Pitch shift. Modes (each reports its own latency; CI measures it with a
     cross-correlation test and checks it equals the reported value):
-      0 Lowest latency  - Signalsmith Stretch, short blocks
-      1 Balanced        - Stretch, medium blocks
-      2 Best quality    - Stretch default preset (long blocks)
+      0 Lowest latency  - Signalsmith Stretch, 16 ms blocks (20 ms latency)
+      1 Balanced        - Stretch, 40 ms blocks (50 ms latency)
+      2 Best quality    - Stretch, 96 ms blocks (120 ms latency)
       3 Fast (granular) - GranularShifter (lowest latency, no formants)
+    The Stretch modes spread each frame's work over several callbacks
+    (splitComputation) to keep the worst block short; see configureModes().
     Semitones + cents, formant shift and "preserve formants" (Stretch modes).
     Dry/wet below 100 %: the dry path is DELAYED by the pitch latency so both
     stay aligned (no comb filtering); so the whole path then has that latency.

@@ -28,10 +28,15 @@ public:
     void setNode (std::shared_ptr<IAudioNode> node);
     /** Rate the graph runs at (for ms readouts). */
     void setSampleRate (double sr);
+    /** Current device buffer (compared with Pitch Shift's measured minimum). 0 = unknown. */
+    void setBufferSize (int samples);
     const std::shared_ptr<IAudioNode>& getNode() const noexcept { return node; }
 
     /** Refresh values changed elsewhere + the latency line (~10 Hz is plenty). */
     void tick();
+
+    /** Blocks until the pitch minimum-buffer measurement for `sr` is done (screenshots only). */
+    static bool waitForPitchAdvice (double sr, int timeoutMs);
 
     /** Height needed for the current controls at `width`. */
     int getIdealHeight (int width) const;
@@ -42,11 +47,15 @@ private:
     struct Control;
     void syncFromNode();
     juce::String latencyText() const;
+    void updateAdvice();
 
     std::shared_ptr<IAudioNode> node;
     double sampleRate = 48000.0;
     std::vector<std::unique_ptr<Control>> controls;
     TextLabel latencyLabel { {}, TextLabel::Style::small };
+    TextLabel adviceLabel { {}, TextLabel::Style::small };   // Pitch Shift: measured minimum buffer per mode
+    int bufferSize = 0;
+    bool isPitch() const;
     PushButton resetButton { "Reset", PushButton::Kind::neutral };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (EffectInspector)

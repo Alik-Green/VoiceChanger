@@ -1,9 +1,14 @@
 #include "EffectInspector.h"
 
+#include "nodes/PitchBufferAdvice.h"
 #include "nodes/PitchShiftNode.h"
 #include "ui/theme/Theme.h"
 
+#include <atomic>
 #include <cmath>
+#include <map>
+#include <mutex>
+#include <thread>
 
 namespace vc::ui {
 
@@ -29,6 +34,58 @@ juce::String ms (int samples, double sr)
 {
     return juce::String (samples * 1000.0 / sr, samples * 1000.0 / sr < 10.0 ? 1 : 0) + " ms";
 }
+
+/**
+    Measures the pitch modes' minimum buffer once per sample rate on a
+    background thread (~0.5-1 s of CPU) and keeps the results for the session.
+*/
+class PitchAdviceCache
+{
+public:
+    static PitchAdviceCache& get()
+    {
+        static PitchAdviceCache instance;
+        return instance;
+    }
+
+    /** The results for `sr`, or nullptr while they are being measured (starts the measurement). */
+    const std::vector<PitchModeAdvice>* lookup (double sr)
+    {
+        const int key = (int) std::lround (sr);
+        std::lock_guard<std::mutex> l (lock);
+        if (auto it = done.find (key); it != done.end())
+            return &it->second;
+        if (running == 0)
+        {
+            if (worker.joinable())
+                worker.join();
+            running = key;
+            worker = std::thread ([this, key]
+            {
+                auto res = measurePitchAdvice ((double) key, 0.5, &cancel);
+                std::lock_guard<std::mutex> g (lock);
+                if (! cancel.load())
+                    done[key] = std::move (res);
+                running = 0;
+            });
+        }
+        return nullptr;
+    }
+
+    ~PitchAdviceCache()
+    {
+        cancel = true;
+        if (worker.joinable())
+            worker.join();
+    }
+
+private:
+    std::mutex lock;
+    std::map<int, std::vector<PitchModeAdvice>> done;
+    int running = 0;
+    std::thread worker;
+    std::atomic<bool> cancel { false };
+};
 
 // Sizes come from the theme tokens (docs/DESIGN.md).
 int knobWidth() { return metrics().knobWidth; }
@@ -59,6 +116,9 @@ EffectInspector::EffectInspector()
     latencyLabel.setJustification (juce::Justification::centredLeft);
     latencyLabel.setColourRole ((int) Role::textSecondary);
     addAndMakeVisible (latencyLabel);
+    adviceLabel.setJustification (juce::Justification::topLeft);
+    adviceLabel.setColourRole ((int) Role::textSecondary);
+    addChildComponent (adviceLabel);
     resetButton.setTooltip ("Reset every setting of this effect to its default");
     resetButton.onClick = [this]
     {
@@ -81,6 +141,65 @@ void EffectInspector::setSampleRate (double sr)
     sampleRate = sr;
     auto n = std::move (node);   // labels include ms values: rebuild
     setNode (std::move (n));
+}
+
+bool EffectInspector::waitForPitchAdvice (double sr, int timeoutMs)
+{
+    const auto end = juce::Time::getMillisecondCounter() + (juce::uint32) timeoutMs;
+    while (PitchAdviceCache::get().lookup (sr) == nullptr)
+    {
+        if (juce::Time::getMillisecondCounter() > end)
+            return false;
+        juce::Thread::sleep (50);
+    }
+    return true;
+}
+
+void EffectInspector::setBufferSize (int samples)
+{
+    if (samples == bufferSize)
+        return;
+    bufferSize = samples;
+    updateAdvice();
+}
+
+bool EffectInspector::isPitch() const
+{
+    return std::dynamic_pointer_cast<PitchShiftNode> (node) != nullptr;
+}
+
+void EffectInspector::updateAdvice()
+{
+    adviceLabel.setVisible (isPitch());
+    if (! isPitch())
+        return;
+    const auto rateText = juce::String (sampleRate / 1000.0, sampleRate == std::floor (sampleRate / 1000.0) * 1000.0 ? 0 : 1) + " kHz";
+    const auto* advice = PitchAdviceCache::get().lookup (sampleRate);
+    if (advice == nullptr)
+    {
+        adviceLabel.setText ("Measuring the minimum buffer size for each mode at " + rateText + " on this PC...");
+        adviceLabel.setColourRole ((int) Role::textSecondary);
+        return;
+    }
+    const int current = std::clamp ((int) std::lround (node->getParameter ("mode")), 0, PitchShiftNode::numModes - 1);
+    juce::StringArray parts;
+    int currentMin = 0;
+    for (const auto& a : *advice)
+    {
+        const juce::String size = a.minBlockSize > 0 ? juce::String (a.minBlockSize) : juce::String ("> 1024");
+        parts.add (juce::String (PitchShiftNode::modeName (a.mode)) + " " + size);
+        if (a.mode == current)
+            currentMin = a.minBlockSize;
+    }
+    juce::String text = "Minimum buffer at " + rateText + ", measured on this PC (p99 block time <= "
+                        + juce::String ((int) pitchAdviceP99BudgetPct) + " % of the period): " + parts.joinIntoString (", ")
+                        + " samples.";
+    const bool tooSmall = bufferSize > 0 && (currentMin == 0 || bufferSize < currentMin);
+    if (bufferSize > 0)
+        text << (tooSmall ? " Your buffer (" + juce::String (bufferSize) + ") is below this mode's minimum: dropouts are likely."
+                          : " Your buffer: " + juce::String (bufferSize) + ".");
+    adviceLabel.setText (text);
+    adviceLabel.setColourRole (tooSmall ? (int) Role::warning : (int) Role::textSecondary);
 }
 
 void EffectInspector::setNode (std::shared_ptr<IAudioNode> n)
@@ -166,6 +285,7 @@ void EffectInspector::syncFromNode()
             c->segments->setSelectedIndex ((int) std::lround (v), juce::dontSendNotification);
     }
     latencyLabel.setText (latencyText());
+    updateAdvice();
 }
 
 juce::String EffectInspector::latencyText() const
@@ -189,7 +309,9 @@ void EffectInspector::tick()
 
 int EffectInspector::getIdealHeight (int width) const
 {
-    int h = 24 + controlGap();   // latency line + reset
+    int h = metrics().space5 + controlGap();   // latency line + reset
+    if (isPitch())
+        h += metrics().inputHeight + metrics().space1 + controlGap();   // minimum-buffer advice (2 lines)
     int knobs = 0;
     for (const auto& c : controls)
     {
@@ -210,6 +332,11 @@ void EffectInspector::resized()
     top.removeFromRight (controlGap());
     latencyLabel.setBounds (top);
     r.removeFromTop (controlGap());
+    if (adviceLabel.isVisible())
+    {
+        adviceLabel.setBounds (r.removeFromTop (metrics().inputHeight + metrics().space1));
+        r.removeFromTop (controlGap());
+    }
 
     // Choices and toggles first (they change what the knobs do), then knobs.
     for (auto& c : controls)

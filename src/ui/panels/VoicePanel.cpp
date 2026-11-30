@@ -302,7 +302,10 @@ void VoicePanel::tick()
     if (eqPanel->isVisible())
         eqPanel->tick();
     if (inspector->isVisible())
+    {
+        inspector->setBufferSize (engine.getStatus().bufferSize);
         inspector->tick();
+    }
 }
 
 void VoicePanel::selectEffect (const juce::String& id)
