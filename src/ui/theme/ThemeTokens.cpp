@@ -125,6 +125,27 @@ Tokens makeTokens (Mode mode, const std::string& accentId, Argb customAccent)
     t.colours.meterMid = t.colours.warning;
     t.colours.meterHigh = t.colours.danger;
 
+    // Track identity hues: same hue in every mode, tuned for contrast.
+    if (mode == Mode::light)
+    {
+        t.colours.trackMic = rgb (0x6D5BD9);
+        t.colours.trackSoundboard = rgb (0xC9701F);
+        t.colours.trackOutput = rgb (0x16878F);
+    }
+    else
+    {
+        t.colours.trackMic = rgb (0x8B7CF6);
+        t.colours.trackSoundboard = rgb (0xF59E5B);
+        t.colours.trackOutput = rgb (0x4FC3C9);
+    }
+    t.colours.scrim = withAlpha (rgb (0x000000), mode == Mode::light ? 0.28f : 0.5f);
+    t.colours.shadow = withAlpha (rgb (0x000000), mode == Mode::light ? 0.12f : 0.25f);
+    t.colours.brandA = rgb (0xFF5D5D);
+    t.colours.brandB = rgb (0x3DD68C);
+    t.colours.brandC = rgb (0x5B8CFF);
+    t.colours.onColour = rgb (0xFFFFFF);
+    t.colours.onColourOutline = withAlpha (rgb (0x000000), 0.5f);
+
     if (mode == Mode::highContrast)
     {
         t.metrics.divider = 1.5f;

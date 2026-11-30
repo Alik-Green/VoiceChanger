@@ -31,6 +31,7 @@ public:
 
     std::function<void (const UiSettings&)> onUiChange;
     std::function<void()> onDiagnosticsCopied;
+    std::function<void()> onCopyFeedbackReport;
 
     void resized() override;
 

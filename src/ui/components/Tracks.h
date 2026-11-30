@@ -4,6 +4,7 @@
 
 #include "Controls.h"
 #include "Meter.h"
+#include "ui/theme/Theme.h"
 
 namespace vc::ui {
 
@@ -14,14 +15,14 @@ namespace vc::ui {
 class RowHeader final : public juce::Component
 {
 public:
-    RowHeader (juce::String name, Icon icon, juce::Colour trackColour);
+    /** `trackRole`: Role::trackMic / trackSoundboard / trackOutput (follows the theme). */
+    RowHeader (juce::String name, Icon icon, Role trackRole);
 
     Meter& meter() noexcept { return levelMeter; }
     Fader& fader() noexcept { return level; }
     IconButton& muteButton() noexcept { return mute; }
     void setShowMute (bool s) { mute.setVisible (s); resized(); }
     void setSubtitle (juce::String s) { subtitle = std::move (s); repaint(); }
-    void setTrackColour (juce::Colour c) { colour = c; repaint(); }
     void setSelected (bool s) { selected = s; repaint(); }
     /** Replaces the fader row with another control (e.g. a Bypass chip). */
     void setAccessory (juce::Component* c);
@@ -32,9 +33,10 @@ public:
     void resized() override;
 
 private:
+    juce::Rectangle<int> contentArea() const;
     juce::String name, subtitle;
     Icon icon;
-    juce::Colour colour;
+    Role colourRole;
     bool selected = false;
     juce::Component* accessory = nullptr;
     juce::String meterNote;
@@ -48,10 +50,10 @@ private:
 class ClipBlock final : public juce::Component
 {
 public:
-    ClipBlock (juce::String title, juce::Colour hue);
+    /** Hue = the theme colour `role`, optionally rotated (0..1) to tell blocks apart. */
+    ClipBlock (juce::String title, Role role, float hueShift = 0.0f);
     void setTitle (juce::String t) { title = std::move (t); repaint(); }
     void setBody (juce::String b) { body = std::move (b); repaint(); }
-    void setColour (juce::Colour c) { hue = c; repaint(); }
     /** Draws a decorative waveform (seeded) instead of body text. */
     void setWaveformSeed (int seed) { waveSeed = seed; repaint(); }
     void setDashed (bool d) { dashed = d; repaint(); }
@@ -59,7 +61,8 @@ public:
 
 private:
     juce::String title, body;
-    juce::Colour hue;
+    Role role;
+    float hueShift = 0.0f;
     int waveSeed = 0;
     bool dashed = false;
 };

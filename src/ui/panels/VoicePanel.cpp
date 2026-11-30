@@ -9,9 +9,9 @@
 namespace vc::ui {
 
 namespace {
-constexpr int rowHeight = 54;
-constexpr int endpointHeight = 30;
-constexpr int connectorGap = 10;
+int rowHeight() { return metrics().chainRowHeight; }
+int endpointHeight() { return metrics().chainEndpointHeight; }
+int connectorGap() { return metrics().chainConnectorGap; }
 } // namespace
 
 //==============================================================================
@@ -25,9 +25,9 @@ public:
         auto r = getLocalBounds().toFloat().reduced (0.5f);
         g.setColour (col (Role::divider));
         g.drawRoundedRectangle (r, r.getHeight() / 2.0f, 1.0f);
-        auto inner = getLocalBounds().reduced (12, 0);
-        drawIcon (g, icon, inner.removeFromLeft (16).toFloat().withSizeKeepingCentre (14.0f, 14.0f), col (Role::textSecondary));
-        inner.removeFromLeft (8);
+        auto inner = getLocalBounds().reduced (metrics().space3, 0);
+        drawIcon (g, icon, inner.removeFromLeft (metrics().space4).toFloat().withSizeKeepingCentre ((float) (metrics().space3 + metrics().space0), (float) (metrics().space3 + metrics().space0)), col (Role::textSecondary));
+        inner.removeFromLeft (metrics().space2);
         g.setColour (col (Role::textSecondary));
         g.setFont (Theme::get().small());
         g.drawFittedText (text, inner, juce::Justification::centredLeft, 1, 1.0f);
@@ -84,7 +84,7 @@ public:
         if (hasKeyboardFocus (false))
         {
             g.setColour (col (Role::focus));
-            g.drawRoundedRectangle (r.reduced (2.0f), rad - 1.0f, 1.5f);
+            g.drawRoundedRectangle (r.reduced ((float) metrics().space0), rad - 1.0f, 1.5f);
         }
 
         auto text = textArea;
@@ -99,14 +99,14 @@ public:
 
     void resized() override
     {
-        auto r = getLocalBounds().reduced (8, 0);
-        power.setBounds (r.removeFromLeft (30).withSizeKeepingCentre (30, 30));
-        r.removeFromLeft (6);
-        remove.setBounds (r.removeFromRight (28).withSizeKeepingCentre (28, 28));
-        down.setBounds (r.removeFromRight (28).withSizeKeepingCentre (28, 28));
-        up.setBounds (r.removeFromRight (28).withSizeKeepingCentre (28, 28));
-        r.removeFromRight (4);
-        textArea = r.reduced (0, 6);
+        auto r = getLocalBounds().reduced (metrics().space2, 0);
+        power.setBounds (r.removeFromLeft (metrics().inputHeight).withSizeKeepingCentre (metrics().inputHeight, metrics().inputHeight));
+        r.removeFromLeft ((metrics().space1 + metrics().space0));
+        remove.setBounds (r.removeFromRight (metrics().rowHeight).withSizeKeepingCentre (metrics().rowHeight, metrics().rowHeight));
+        down.setBounds (r.removeFromRight (metrics().rowHeight).withSizeKeepingCentre (metrics().rowHeight, metrics().rowHeight));
+        up.setBounds (r.removeFromRight (metrics().rowHeight).withSizeKeepingCentre (metrics().rowHeight, metrics().rowHeight));
+        r.removeFromRight (metrics().space1);
+        textArea = r.reduced (0, (metrics().space1 + metrics().space0));
     }
 
     void mouseUp (const juce::MouseEvent& e) override
@@ -419,25 +419,25 @@ void VoicePanel::resized()
 {
     const auto& m = metrics();
     auto r = getLocalBounds();
-    chainCard.setBounds (r.removeFromLeft (juce::jlimit (280, 360, r.getWidth() * 30 / 100)));
+    chainCard.setBounds (r.removeFromLeft (juce::jlimit (metrics().chainColumnMin, metrics().chainColumnMax, r.getWidth() * 30 / 100)));
     r.removeFromLeft (m.space3);
     inspectorCard.setBounds (r);
 
     auto c = chainCard.getContentBounds();
-    bypassAll.setBounds (c.removeFromTop (30).withWidth (juce::jmin (c.getWidth(), bypassAll.getIdealWidth())));
+    bypassAll.setBounds (c.removeFromTop (metrics().inputHeight).withWidth (juce::jmin (c.getWidth(), bypassAll.getIdealWidth())));
     c.removeFromTop (m.space3);
-    micEnd->setBounds (c.removeFromTop (endpointHeight));
-    c.removeFromTop (connectorGap);
+    micEnd->setBounds (c.removeFromTop (endpointHeight()));
+    c.removeFromTop (connectorGap());
     for (auto* row : rows)
     {
-        row->setBounds (c.removeFromTop (rowHeight));
-        c.removeFromTop (connectorGap);
+        row->setBounds (c.removeFromTop (rowHeight()));
+        c.removeFromTop (connectorGap());
     }
-    addBox.setBounds (c.removeFromTop (32));
-    c.removeFromTop (connectorGap);
-    outEnd->setBounds (c.removeFromTop (endpointHeight));
+    addBox.setBounds (c.removeFromTop (metrics().space6));
+    c.removeFromTop (connectorGap());
+    outEnd->setBounds (c.removeFromTop (endpointHeight()));
     c.removeFromTop (m.space3);
-    chainNote.setBounds (c.removeFromTop (48));
+    chainNote.setBounds (c.removeFromTop ((metrics().space6 + metrics().space4)));
 
     auto ic = inspectorCard.getContentBounds();
     eqPanel->setBounds (ic);

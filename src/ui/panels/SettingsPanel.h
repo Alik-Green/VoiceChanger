@@ -4,6 +4,7 @@
 
 #include "core/SettingsStore.h"
 #include "ui/components/Controls.h"
+#include "ui/theme/ThemeTokens.h"
 
 namespace vc::ui {
 
@@ -53,6 +54,10 @@ class SettingsPanel final : public juce::Component
 public:
     explicit SettingsPanel (UiSettings initial);
     std::function<void (const UiSettings&)> onChange;
+    std::function<void()> onCopyFeedbackReport;
+
+    /** UI size choices offered in the General tab. */
+    static const std::vector<double>& uiScaleChoices();
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -64,10 +69,16 @@ private:
 
     UiSettings settings;
     TextLabel themeLabel { "Theme", TextLabel::Style::caps }, accentLabel { "Accent", TextLabel::Style::caps },
-        toolbarLabel { "Toolbar", TextLabel::Style::caps };
+        toolbarLabel { "Toolbar", TextLabel::Style::caps }, sizeLabel { "UI size", TextLabel::Style::caps },
+        feedbackLabel { "Feedback", TextLabel::Style::caps };
+    SegmentedControl sizeControl { { "90%", "100%", "125%", "150%" } };
+    PushButton copyFeedback { "Copy feedback report", PushButton::Kind::neutral, Icon::copy };
+    TextLabel feedbackHint { "Version, Windows, audio diagnostics, settings and recent warnings in one block, "
+                             "with personal paths and names removed. Paste it into a GitHub issue or chat.",
+                             TextLabel::Style::small };
     SegmentedControl themeControl { { "Dark", "Light", "High contrast" } };
     juce::OwnedArray<Swatch> swatches;
-    Swatch customSwatch { juce::Colours::white, "Custom colour" };
+    Swatch customSwatch { juce::Colour (theme::defaultCustomAccent), "Custom colour" };
     ColourPicker picker;
     TextLabel customHint { "Pick any colour for a custom accent. Text on it stays readable automatically.", TextLabel::Style::small };
 

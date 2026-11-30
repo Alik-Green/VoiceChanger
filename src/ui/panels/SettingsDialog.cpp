@@ -6,11 +6,6 @@
 
 namespace vc::ui {
 
-namespace {
-constexpr int tabsHeight = 34;
-constexpr int tabsGap = 16;
-} // namespace
-
 SettingsDialog::SettingsDialog (AudioEngine& e, UiSettings initialUi, Tab initial)
     : engine (e), ui (std::move (initialUi))
 {
@@ -19,7 +14,8 @@ SettingsDialog::SettingsDialog (AudioEngine& e, UiSettings initialUi, Tab initia
     tabs.onChange = [this] (int i) { showTab (i == 1 ? Tab::general : Tab::audio); };
     addAndMakeVisible (tabs);
     // Big enough for the larger tab (Audio) so switching tabs doesn't resize the dialog.
-    setSize (640, tabsHeight + tabsGap + 600);
+    const auto& m = metrics();
+    setSize (m.settingsWidth, m.tabsHeight + m.space4 + m.settingsBodyHeight);
     showTab (initial);
 }
 
@@ -45,6 +41,7 @@ void SettingsDialog::showTab (Tab t)
         if (general == nullptr)
         {
             general = std::make_unique<SettingsPanel> (ui);
+            general->onCopyFeedbackReport = [this] { if (onCopyFeedbackReport) onCopyFeedbackReport(); };
             general->onChange = [this] (const UiSettings& s)
             {
                 ui = s;
@@ -59,9 +56,10 @@ void SettingsDialog::showTab (Tab t)
 
 void SettingsDialog::resized()
 {
+    const auto& m = metrics();
     auto r = getLocalBounds();
-    tabs.setBounds (r.removeFromTop (tabsHeight).withWidth (juce::jmin (r.getWidth(), tabs.getIdealWidth())));
-    r.removeFromTop (tabsGap);
+    tabs.setBounds (r.removeFromTop (m.tabsHeight).withWidth (juce::jmin (r.getWidth(), tabs.getIdealWidth())));
+    r.removeFromTop (m.space4);
     if (audio != nullptr)
         audio->setBounds (r);
     if (general != nullptr)

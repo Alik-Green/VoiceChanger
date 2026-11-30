@@ -373,4 +373,18 @@ TEST (theme_tokens_meet_contrast_rules)
     CHECK (modeFromId ("high_contrast") == Mode::highContrast);
     CHECK (modeFromId ("bogus") == Mode::dark);
     CHECK (makeTokens (Mode::dark, "nonexistent").accentId == "blue");
+
+    // Content colours exist in every mode; track hues stay visible on the panel;
+    // scrim/shadow are translucent; layout tokens are on the spacing grid.
+    for (auto mode : { Mode::dark, Mode::light, Mode::highContrast })
+    {
+        const auto t = makeTokens (mode, "blue");
+        for (auto c : { t.colours.trackMic, t.colours.trackSoundboard, t.colours.trackOutput })
+            CHECK (contrastRatio (c, t.colours.panel) >= 2.0);
+        CHECK ((t.colours.scrim >> 24) > 0 && (t.colours.scrim >> 24) < 255);
+        CHECK ((t.colours.shadow >> 24) > 0 && (t.colours.shadow >> 24) < 255);
+        CHECK (t.metrics.trackRowMin <= t.metrics.trackRowMax);
+        CHECK (t.metrics.space1 < t.metrics.space2 && t.metrics.space5 < t.metrics.space6);
+        CHECK (t.metrics.fontTiny < t.metrics.fontSmall && t.metrics.fontSmall < t.metrics.fontBody);
+    }
 }

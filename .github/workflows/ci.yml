@@ -69,7 +69,16 @@ jobs:
         continue-on-error: true
         run: |
           echo "Runner: $(nproc) vCPU, $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2)" | tee -a "$GITHUB_STEP_SUMMARY"
-          ./build/linux-release/tests/vc_bench --markdown | tee -a "$GITHUB_STEP_SUMMARY"
+          ./build/linux-release/tests/vc_bench --markdown --json-out bench-linux-release.json | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload benchmark JSON
+        if: matrix.preset == 'linux-release'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-linux-release
+          path: bench-linux-release.json
+          if-no-files-found: warn
 
   windows-build:
     name: windows-build (MSVC Release)
@@ -122,7 +131,15 @@ jobs:
         shell: pwsh
         run: |
           "Runner: $env:NUMBER_OF_PROCESSORS logical CPUs, $((Get-CimInstance Win32_Processor | Select-Object -First 1).Name)" | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
-          ./build/windows-release/tests/vc_bench.exe --markdown | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          ./build/windows-release/tests/vc_bench.exe --markdown --json-out bench-windows-msvc.json | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Upload benchmark JSON
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-windows-msvc
+          path: bench-windows-msvc.json
+          if-no-files-found: warn
 
       - name: Headless checks (self-tests, version, device modes, diagnostics JSON, static CRT)
         shell: pwsh
@@ -130,6 +147,25 @@ jobs:
           ./scripts/verify-windows-exe.ps1
           -Exe build/windows-release/VoiceChanger_artefacts/Release/VoiceChanger.exe
           -ExpectedVersion "0.0.1-ci.${{ github.run_number }}"
+
+      # Every workspace x theme + dialogs rendered offscreen (no audio device),
+      # for UI review without Windows hardware. Informational: never fails the job.
+      - name: UI screenshots
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath build/windows-release/VoiceChanger_artefacts/Release/VoiceChanger.exe `
+                -ArgumentList "--screenshot", "ui-screenshots" -Wait -PassThru -NoNewWindow
+          Write-Host "exit code $($p.ExitCode)"
+          Get-ChildItem ui-screenshots | Format-Table Name, Length
+
+      - name: Upload UI screenshots
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-screenshots
+          path: ui-screenshots/*.png
+          if-no-files-found: warn
 
       - name: Upload exe
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

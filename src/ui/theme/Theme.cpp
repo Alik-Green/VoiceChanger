@@ -37,6 +37,16 @@ juce::Colour Theme::c (Role r) const noexcept
         case Role::danger:          return toColour (p.danger);
         case Role::focus:           return toColour (p.focusRing);
         case Role::meterBackground: return toColour (p.meterBackground);
+        case Role::trackMic:        return toColour (p.trackMic);
+        case Role::trackSoundboard: return toColour (p.trackSoundboard);
+        case Role::trackOutput:     return toColour (p.trackOutput);
+        case Role::scrim:           return toColour (p.scrim);
+        case Role::shadow:          return toColour (p.shadow);
+        case Role::brandA:          return toColour (p.brandA);
+        case Role::brandB:          return toColour (p.brandB);
+        case Role::brandC:          return toColour (p.brandC);
+        case Role::onColour:        return toColour (p.onColour);
+        case Role::onColourOutline: return toColour (p.onColourOutline);
     }
     return toColour (p.text);
 }
@@ -52,7 +62,16 @@ juce::String Theme::uiTypefaceName()
 
 juce::Font Theme::font (float size, bool bold) const
 {
-    return juce::Font (juce::FontOptions (uiTypefaceName(), size, bold ? juce::Font::bold : juce::Font::plain));
+    const auto& family = current.metrics.fontFamily;
+    return juce::Font (juce::FontOptions (family.empty() ? uiTypefaceName() : juce::String (family), size,
+                                          bold ? juce::Font::bold : juce::Font::plain));
+}
+
+juce::Font Theme::mono (float size) const
+{
+    const auto& family = current.metrics.fontFamilyMono;
+    return juce::Font (juce::FontOptions (family.empty() ? juce::Font::getDefaultMonospacedFontName() : juce::String (family),
+                                          size, juce::Font::plain));
 }
 
 juce::Colour Theme::hoverOf (juce::Colour base) const noexcept

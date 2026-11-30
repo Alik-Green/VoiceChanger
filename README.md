@@ -3,11 +3,15 @@
 A low-latency desktop voice changer and soundboard for Windows, written in C++20 with
 [JUCE](https://juce.com) 8 and CMake.
 
-> **Status: Stage 1, Phase 2 (graph core).** The app opens your audio devices and runs the
-> microphone through a node graph (Mic → Input EQ → Mixer → Output EQ → Limiter → Out) inside the
-> audio callback with **zero added latency**. With the EQ off it is a bit-exact copy. It has level
-> meters, a latency breakdown and a dropout counter. The EQ UI, effect library and soundboard
-> arrive in later phases (see [Roadmap](#roadmap)).
+> **Status: Stage 2 (pre-release).** The microphone runs through a node graph inside the audio
+> callback with **zero added latency** when no latency-adding effect is on. There are 11 voice effects
+> (including a 4-mode pitch shifter), automatic device and rate selection with explained
+> fallbacks, a themeable UI (Dark, Light, High contrast; accent; UI size), and a one-click
+> feedback report. The soundboard, presets and graph editor arrive in later phases (see
+> [Roadmap](#roadmap)).
+>
+> Docs: [testing checklist](docs/TESTING.md) · [design system / restyling](docs/DESIGN.md) ·
+> [decisions](docs/DECISIONS.md) · [backlog](docs/TODO.md)
 
 **Latency comes first.** In Tier A (Bypass, or EQ only) the app adds **zero** algorithmic latency:
 total latency is just the audio device's own buffering. Voice effects (Tier B) add measured,
@@ -57,6 +61,14 @@ find a virtual cable, it **starts with the mic muted** to avoid speaker feedback
 
 `VoiceChanger.exe` is a GUI app. When piping its output in PowerShell, use
 `.\VoiceChanger.exe --selftest | Out-String` so the shell waits for it.
+
+### Reporting a problem
+
+Open **Settings → General → Copy feedback report** and paste the result into a GitHub issue. It
+contains the app and Windows versions, the audio diagnostics, a settings summary and the last
+warnings and errors. Your Windows user name, full name, PC name and home folder are removed
+automatically. Audio device names are kept, because they are needed to diagnose latency. The
+step-by-step hardware checklist is in [docs/TESTING.md](docs/TESTING.md).
 
 ### Troubleshooting: no microphone sound
 

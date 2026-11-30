@@ -269,3 +269,34 @@ TEST (latency_report_text_and_json_cover_preference_actual_and_probe)
     CHECK (parsed.getProperty ("probe", {}).getProperty ("devices", {}).size() == 2);
     CHECK ((double) parsed.getProperty ("rateDecision", {}).getProperty ("rate", 0.0) == 96000.0);
 }
+
+#include "core/EventLog.h"
+#include "core/Redact.h"
+
+TEST (feedback_report_redacts_personal_paths_and_names)
+{
+    const PersonalInfo p { "C:\\Users\\alikg", "alikg", "DESKTOP-AB12", "" };
+    const auto out = redactPersonal ("Settings file: C:\\Users\\AlikG\\AppData\\Roaming\\VoiceChanger\\settings.json\n"
+                                     "graph c:/users/alikg/x.json, user alikg on DESKTOP-AB12, mic Headset Microphone (HS80)",
+                                     p);
+    CHECK (out.find ("alikg") == std::string::npos);
+    CHECK (out.find ("AlikG") == std::string::npos);
+    CHECK (out.find ("DESKTOP-AB12") == std::string::npos);
+    CHECK (out.find ("%USERPROFILE%\\AppData") != std::string::npos);
+    CHECK (out.find ("%USERPROFILE%/x.json") != std::string::npos);
+    CHECK (out.find ("Headset Microphone (HS80)") != std::string::npos);   // device names are kept
+    CHECK (redactPersonal ("a b c", { "", "a", "b", "" }) == "a b c");      // too short to redact safely
+    CHECK (redactPersonal ("Output: Headphones (Alex's AirPods) by Alex Smith", { "", "", "", "Alex Smith" })
+           == "Output: Headphones (<name>'s AirPods) by <name>");
+    CHECK (redactPersonal ("It's fine, there's a fix", {}) == "It's fine, there's a fix");
+
+    EventLog log (3);
+    log.add (EventLog::Level::warning, "fallback", "t1");
+    log.add (EventLog::Level::warning, "fallback", "t2");
+    log.add (EventLog::Level::info, "opened", "t3");
+    log.add (EventLog::Level::error, "no device", "t4");
+    log.add (EventLog::Level::error, "x", "t5");
+    const auto warn = log.recent();
+    CHECK_EQ ((int) warn.size(), 2);   // capacity 3 dropped the oldest; info filtered out
+    CHECK (warn.back().text == "x");
+}

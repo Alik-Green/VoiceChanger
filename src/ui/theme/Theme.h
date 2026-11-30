@@ -12,7 +12,8 @@ enum class Role
     window, panel, raised, hover, divider,
     text, textSecondary, textDisabled,
     accent, accentText, success, warning, danger, focus,
-    meterBackground
+    meterBackground,
+    trackMic, trackSoundboard, trackOutput, scrim, shadow, brandA, brandB, brandC, onColour, onColourOutline
 };
 
 /**
@@ -45,6 +46,10 @@ public:
     juce::Font body (bool bold = false) const { return font (current.metrics.fontBody, bold); }
     juce::Font title (bool bold = true) const { return font (current.metrics.fontTitle, bold); }
     juce::Font display (bool bold = true) const { return font (current.metrics.fontDisplay, bold); }
+    juce::Font tiny (bool bold = false) const { return font (current.metrics.fontTiny, bold); }
+    /** Monospaced font (reports, logs). */
+    juce::Font mono (float size) const;
+    juce::Font mono() const { return mono (current.metrics.fontSmall); }
 
     /** Hover / pressed variants of a fill colour (lighter on dark, darker on light). */
     juce::Colour hoverOf (juce::Colour base) const noexcept;
@@ -53,7 +58,7 @@ public:
 private:
     Theme();
     theme::Tokens current;
-    theme::Argb custom = 0xFF5B8CFF;
+    theme::Argb custom = theme::defaultCustomAccent;
 };
 
 /** Shorthand used in paint() code. */

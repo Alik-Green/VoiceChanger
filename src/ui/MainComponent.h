@@ -3,6 +3,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "app/AudioEngine.h"
+#include "core/EventLog.h"
 #include "ui/components/Chrome.h"
 #include "ui/components/Controls.h"
 #include "ui/components/Meter.h"
@@ -77,6 +78,19 @@ private:
     void refreshMicList();
     void updateMicHealth (const AudioEngine::Status& s);
     void updateBanner (const AudioEngine::Status& s);
+    /** Records new warnings/errors (fallbacks, failed opens, dropouts, input problems). */
+    void logEvents (const AudioEngine::Status& s);
+public:
+    /** One pasteable block for bug reports: app + Windows version, diagnostics,
+        settings summary and recent warnings/errors, with personal paths and
+        names removed. */
+    juce::String buildFeedbackReport() const;
+    void copyFeedbackReport();
+private:
+    EventLog events;
+    juce::String loggedMessage, loggedFallback;
+    int loggedXruns = 0;
+    InputHealth::State loggedHealth = InputHealth::State::unknown;
 
     AudioEngine& engine;
     UiSettings ui;

@@ -56,7 +56,7 @@ Icon iconFor (const std::string& type)
     return Icon::graph;
 }
 
-constexpr float paletteWidth = 220.0f;
+float paletteWidth() { return metrics().graphPaletteWidth; }
 
 } // namespace
 
@@ -67,7 +67,7 @@ GraphView::GraphView (GraphRuntime& g) : graph (g)
 
 juce::Rectangle<float> GraphView::canvas() const
 {
-    return getLocalBounds().toFloat().withTrimmedLeft (paletteWidth + 12.0f);
+    return getLocalBounds().toFloat().withTrimmedLeft (paletteWidth() + (float) metrics().space3);
 }
 
 void GraphView::refresh()
@@ -111,9 +111,9 @@ void GraphView::layout()
         perColumn[d]++;
     }
 
-    const auto area = canvas().reduced (24.0f, 40.0f);
+    const auto area = canvas().reduced ((float) metrics().space5, (float) (metrics().space6 + metrics().space2));
     const float colW = area.getWidth() / (float) (maxDepth + 1);
-    const float boxW = juce::jmin (150.0f, colW - 24.0f), boxH = 64.0f;
+    const float boxW = juce::jmin (metrics().graphNodeWidth, colW - (float) metrics().space5), boxH = metrics().graphNodeHeight;
     std::map<int, int> placedInColumn;
     for (int idx : *order)
     {
@@ -141,28 +141,28 @@ void GraphView::paint (juce::Graphics& g)
     const auto& t = Theme::get();
 
     // Palette
-    auto pal = getLocalBounds().toFloat().withWidth (paletteWidth);
+    auto pal = getLocalBounds().toFloat().withWidth (paletteWidth());
     g.setColour (col (Role::panel));
     g.fillRoundedRectangle (pal, t.m().radiusCard);
-    auto rows = pal.reduced (12.0f);
+    auto rows = pal.reduced ((float) metrics().space3);
     g.setColour (col (Role::textSecondary));
     g.setFont (t.small (true));
-    g.drawText ("NODES", rows.removeFromTop (24.0f), juce::Justification::centredLeft);
+    g.drawText ("NODES", rows.removeFromTop ((float) metrics().space5), juce::Justification::centredLeft);
     for (const auto& e : palette())
     {
-        auto row = rows.removeFromTop (32.0f);
+        auto row = rows.removeFromTop ((float) metrics().space6);
         const auto ink = e.enabled ? col (Role::text) : col (Role::textDisabled);
-        drawIcon (g, e.icon, row.removeFromLeft (20.0f).withSizeKeepingCentre (16.0f, 16.0f), e.enabled ? col (Role::textSecondary) : ink);
-        row.removeFromLeft (10.0f);
+        drawIcon (g, e.icon, row.removeFromLeft ((float) (metrics().space4 + metrics().space1)).withSizeKeepingCentre ((float) metrics().space4, (float) metrics().space4), e.enabled ? col (Role::textSecondary) : ink);
+        row.removeFromLeft ((float) (metrics().space2 + metrics().space0));
         g.setColour (ink);
         g.setFont (t.body());
         g.drawFittedText (e.name, row.toNearestInt(), juce::Justification::centredLeft, 1, 1.0f);
     }
-    rows.removeFromTop (8.0f);
+    rows.removeFromTop ((float) metrics().space2);
     g.setColour (col (Role::textSecondary));
     g.setFont (t.small());
     g.drawFittedText ("Read-only view of the live graph. The drag-and-drop editor arrives in Stage 2.",
-                      rows.removeFromTop (60.0f).toNearestInt(), juce::Justification::topLeft, 4, 1.0f);
+                      rows.removeFromTop ((float) (metrics().space5 * 2 + metrics().space3)).toNearestInt(), juce::Justification::topLeft, 4, 1.0f);
 
     // Canvas with a subtle dot grid
     const auto c = canvas();
@@ -212,11 +212,11 @@ void GraphView::paint (juce::Graphics& g)
         g.setColour (p.bypassed ? col (Role::divider) : col (Role::accent).withAlpha (0.8f));
         g.drawRoundedRectangle (box.reduced (0.5f), t.m().radiusCard, p.bypassed ? 1.0f : 1.4f);
 
-        auto inner = box.reduced (10.0f, 8.0f);
-        auto top = inner.removeFromTop (22.0f);
-        drawIcon (g, iconFor (p.spec.type), top.removeFromLeft (18.0f).withSizeKeepingCentre (16.0f, 16.0f),
+        auto inner = box.reduced ((float) (metrics().space2 + metrics().space0), (float) metrics().space2);
+        auto top = inner.removeFromTop ((float) (metrics().captionHeight + metrics().space1));
+        drawIcon (g, iconFor (p.spec.type), top.removeFromLeft ((float) metrics().captionHeight).withSizeKeepingCentre ((float) metrics().space4, (float) metrics().space4),
                   p.bypassed ? col (Role::textDisabled) : col (Role::accent));
-        top.removeFromLeft (6.0f);
+        top.removeFromLeft ((float) (metrics().space1 + metrics().space0));
         g.setColour (p.bypassed ? col (Role::textSecondary) : col (Role::text));
         g.setFont (t.body (true));
         g.drawFittedText (displayName (snapshot, p.spec), top.toNearestInt(), juce::Justification::centredLeft, 1, 1.0f);
@@ -231,7 +231,7 @@ void GraphView::paint (juce::Graphics& g)
     g.setColour (col (Role::textSecondary));
     g.setFont (t.small());
     g.drawText ("Plan latency (critical path): " + juce::String (graph.getLatencySamples()) + " samples",
-                c.reduced (16.0f, 10.0f).removeFromBottom (18.0f), juce::Justification::centredRight);
+                c.reduced ((float) metrics().space4, (float) (metrics().space2 + metrics().space0)).removeFromBottom ((float) metrics().captionHeight), juce::Justification::centredRight);
 }
 
 } // namespace vc::ui

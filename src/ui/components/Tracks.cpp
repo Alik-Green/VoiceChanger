@@ -13,7 +13,7 @@ juce::String fmtDb (double db)
 }
 } // namespace
 
-RowHeader::RowHeader (juce::String n, Icon i, juce::Colour c) : name (std::move (n)), icon (i), colour (c)
+RowHeader::RowHeader (juce::String n, Icon i, Role c) : name (std::move (n)), icon (i), colourRole (c)
 {
     mute.setClickingTogglesState (true);
     mute.setOnColourRole ((int) Role::danger);
@@ -49,26 +49,29 @@ void RowHeader::setMeterUnavailable (const juce::String& why)
 void RowHeader::paint (juce::Graphics& g)
 {
     const auto& t = Theme::get();
-    auto r = getLocalBounds().toFloat().reduced (4.0f);
+    const auto& m = t.m();
+    auto r = getLocalBounds().toFloat().reduced ((float) m.space1);
     g.setColour (col (Role::panel));
-    g.fillRoundedRectangle (r, t.m().radiusCard);
+    g.fillRoundedRectangle (r, m.radiusCard);
     if (selected)
     {
         g.setColour (col (Role::accent));
-        g.drawRoundedRectangle (r.reduced (0.75f), t.m().radiusCard, 1.5f);
+        g.drawRoundedRectangle (r.reduced (m.focusRingWidth * 0.5f), m.radiusCard, m.focusRingWidth);
     }
     // Colour tab on the left edge.
-    g.setColour (colour);
-    g.fillRoundedRectangle (r.withWidth (4.0f).reduced (0.0f, 10.0f), 2.0f);
+    g.setColour (col (colourRole));
+    g.fillRoundedRectangle (r.withWidth ((float) m.space1).reduced (0.0f, (float) m.space3), (float) m.space1 * 0.5f);
 
-    auto top = getLocalBounds().reduced (16, 10).removeFromTop (28);
+    auto top = contentArea().removeFromTop (m.rowHeight);
     if (mute.isVisible())
-        top.removeFromRight (34);
-    drawIcon (g, icon, top.removeFromLeft (18).toFloat().withSizeKeepingCentre (17.0f, 17.0f), col (Role::textSecondary));
-    top.removeFromLeft (8);
+        top.removeFromRight (m.iconButton + m.space1);
+    drawIcon (g, icon, top.removeFromLeft ((int) m.iconMedium).toFloat().withSizeKeepingCentre (m.iconMedium, m.iconMedium),
+              col (Role::textSecondary));
+    top.removeFromLeft (m.space2);
     g.setColour (col (Role::text));
     g.setFont (t.body (true));
-    g.drawFittedText (name, top.removeFromTop (subtitle.isEmpty() ? 28 : 16), juce::Justification::centredLeft, 1, 1.0f);
+    g.drawFittedText (name, top.removeFromTop (subtitle.isEmpty() ? m.rowHeight : m.rowHeight / 2 + 2),
+                      juce::Justification::centredLeft, 1, 1.0f);
     if (subtitle.isNotEmpty())
     {
         g.setColour (col (Role::textSecondary));
@@ -77,27 +80,37 @@ void RowHeader::paint (juce::Graphics& g)
     }
 }
 
+juce::Rectangle<int> RowHeader::contentArea() const
+{
+    // Name row + meter + fader, vertically centred in tall rows.
+    const auto& m = metrics();
+    const int h = m.rowHeight * 2 + m.space1 * 2 + m.space3;
+    auto r = getLocalBounds().reduced (m.space4, m.space3);
+    return r.withSizeKeepingCentre (r.getWidth(), juce::jmin (r.getHeight(), h));
+}
+
 void RowHeader::resized()
 {
-    auto r = getLocalBounds().reduced (16, 10);
-    auto top = r.removeFromTop (28);
+    const auto& m = metrics();
+    auto r = contentArea();
+    auto top = r.removeFromTop (m.rowHeight);
     if (mute.isVisible())
-        mute.setBounds (top.removeFromRight (28));
-    r.removeFromTop (6);
-    levelMeter.setBounds (r.removeFromTop (10));
-    r.removeFromTop (6);
-    auto f = r.removeFromTop (26);
+        mute.setBounds (top.removeFromRight (m.iconButton));
+    r.removeFromTop (m.space1);
+    levelMeter.setBounds (r.removeFromTop (m.space3));
+    r.removeFromTop (m.space1);
+    auto f = r.removeFromTop (m.rowHeight);
     if (accessory != nullptr)
     {
         accessory->setBounds (f);
         return;
     }
-    levelText.setBounds (f.removeFromRight (58));
+    levelText.setBounds (f.removeFromRight (m.labelColumn / 2));
     level.setBounds (f);
 }
 
 //==============================================================================
-ClipBlock::ClipBlock (juce::String t, juce::Colour c) : title (std::move (t)), hue (c)
+ClipBlock::ClipBlock (juce::String t, Role r, float shift) : title (std::move (t)), role (r), hueShift (shift)
 {
     setInterceptsMouseClicks (false, false);
 }
@@ -105,10 +118,13 @@ ClipBlock::ClipBlock (juce::String t, juce::Colour c) : title (std::move (t)), h
 void ClipBlock::paint (juce::Graphics& g)
 {
     const auto& th = Theme::get();
+    const auto& m = th.m();
     const bool light = th.mode() == theme::Mode::light;
-    auto r = getLocalBounds().toFloat().reduced (1.0f);
-    const auto fill = light ? hue.withSaturation (hue.getSaturation() * 0.45f).withBrightness (0.97f)
-                            : hue.withSaturation (hue.getSaturation() * 0.55f).withBrightness (0.36f);
+    const auto hue = col (role).withRotatedHue (hueShift);
+    const float header = (float) (m.captionHeight + m.space1);
+    auto r = getLocalBounds().toFloat().reduced (m.divider);
+    const auto fill = light ? hue.withSaturation (hue.getSaturation() * m.clipSatLight).withBrightness (m.clipFillLight)
+                            : hue.withSaturation (hue.getSaturation() * m.clipSatDark).withBrightness (m.clipFillDark);
     const auto ink = light ? hue.withBrightness (0.45f) : hue.withSaturation (hue.getSaturation() * 0.6f).withBrightness (0.92f);
 
     if (dashed)
@@ -127,15 +143,15 @@ void ClipBlock::paint (juce::Graphics& g)
         g.fillRoundedRectangle (r, th.m().radiusControl);
         // Title strip, like a clip header.
         g.setColour (ink.withAlpha (0.18f));
-        g.fillRoundedRectangle (r.withHeight (22.0f), th.m().radiusControl);
+        g.fillRoundedRectangle (r.withHeight (header), th.m().radiusControl);
     }
 
-    auto content = r.reduced (10.0f, 0.0f);
+    auto content = r.reduced ((float) m.space3, 0.0f);
     g.setColour (dashed ? col (Role::textSecondary) : ink);
     g.setFont (th.small (true));
-    g.drawFittedText (title, content.removeFromTop (22.0f).toNearestInt(), juce::Justification::centredLeft, 1, 1.0f);
+    g.drawFittedText (title, content.removeFromTop (header).toNearestInt(), juce::Justification::centredLeft, 1, 1.0f);
 
-    if (waveSeed != 0 && content.getHeight() > 12.0f)
+    if (waveSeed != 0 && content.getHeight() > (float) m.space3)
     {
         juce::Random rnd (waveSeed);
         juce::Path wave;
@@ -156,7 +172,7 @@ void ClipBlock::paint (juce::Graphics& g)
     {
         g.setColour (dashed ? col (Role::textSecondary) : ink.withAlpha (0.9f));
         g.setFont (th.body());
-        g.drawFittedText (body, content.reduced (0.0f, 6.0f).toNearestInt(), juce::Justification::topLeft, 4, 1.0f);
+        g.drawFittedText (body, content.reduced (0.0f, (float) m.space2).toNearestInt(), juce::Justification::topLeft, 4, 1.0f);
     }
 }
 
@@ -177,7 +193,7 @@ void TrackRow::resized()
 {
     auto r = getLocalBounds().withTrimmedBottom (1);
     header.setBounds (r.removeFromLeft (metrics().trackHeaderWidth));
-    content.setBounds (r.reduced (metrics().space2, 4));
+    content.setBounds (r.reduced (metrics().space2, metrics().space1));
 }
 
 } // namespace vc::ui

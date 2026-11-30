@@ -53,7 +53,7 @@ public:
         auto r = getLocalBounds().toFloat();
         for (int i = 0; i < 6; ++i)
         {
-            g.setColour (juce::Colours::black.withAlpha (0.05f));
+            g.setColour (col (Role::shadow).withMultipliedAlpha (0.2f));
             g.fillRoundedRectangle (r.expanded ((float) i * 2.0f).translated (0.0f, 4.0f), t.m().radiusCard + (float) i * 2.0f);
         }
         g.setColour (col (Role::panel));
@@ -135,7 +135,7 @@ void DialogHost::confirm (juce::String title, juce::String msg, juce::String okT
 {
     auto label = std::make_unique<TextLabel> (msg, TextLabel::Style::secondary);
     label->setJustification (juce::Justification::topLeft);
-    label->setSize (420, 64);
+    label->setSize (metrics().dialogMinWidth + metrics().space6 * 2 - metrics().space1 * 3, metrics().dialogFooterHeight);
     show (std::move (title), std::move (label),
           { { "Cancel", PushButton::Kind::neutral, {} },
             { okText, destructive ? PushButton::Kind::danger : PushButton::Kind::primary, std::move (onOk) } });
@@ -146,13 +146,13 @@ void DialogHost::message (juce::String title, juce::String msg)
     auto label = std::make_unique<TextLabel> (msg, TextLabel::Style::secondary);
     label->setJustification (juce::Justification::topLeft);
     const int lines = juce::jmax (2, juce::StringArray::fromLines (msg).size() + msg.length() / 90);
-    label->setSize (460, juce::jmin (360, lines * 19));
+    label->setSize (metrics().settingsWidth * 3 / 4, juce::jmin (metrics().dialogMinWidth, lines * juce::roundToInt (metrics().fontBody * 1.4f)));
     show (std::move (title), std::move (label), { { "OK", PushButton::Kind::primary, {} } });
 }
 
 void DialogHost::paint (juce::Graphics& g)
 {
-    g.fillAll (juce::Colours::black.withAlpha (Theme::get().mode() == theme::Mode::light ? 0.28f : 0.5f));
+    g.fillAll (col (Role::scrim));
 }
 
 void DialogHost::resized()
@@ -229,7 +229,7 @@ void ToastHost::paint (juce::Graphics& g)
                               : t.kind == Kind::error ? Role::danger : Role::accent;
         juce::Graphics::ScopedSaveState s (g);
         g.setOpacity (t.alpha);
-        g.setColour (juce::Colours::black.withAlpha (0.25f));
+        g.setColour (col (Role::shadow));
         g.fillRoundedRectangle (r.translated (0.0f, 3.0f), th.m().radiusCard);
         g.setColour (col (Role::raised));
         g.fillRoundedRectangle (r, th.m().radiusCard);
@@ -308,7 +308,7 @@ public:
     {
         const auto& t = Theme::get();
         auto r = panelBounds().toFloat();
-        g.setColour (juce::Colours::black.withAlpha (0.25f));
+        g.setColour (col (Role::shadow));
         g.fillRoundedRectangle (r.translated (0.0f, 3.0f).expanded (1.0f), t.m().radiusCard);
         g.setColour (col (Role::raised));
         g.fillRoundedRectangle (r, t.m().radiusCard);

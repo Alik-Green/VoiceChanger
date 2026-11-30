@@ -185,7 +185,7 @@ void PushButton::paintButton (juce::Graphics& g, bool highlighted, bool down)
     {
         case Kind::primary: fill = col (Role::accent); fg = col (Role::accentText); break;
         case Kind::danger:  fill = col (Role::danger); fg = juce::Colour (theme::readableOn (col (Role::danger).getARGB())); break;
-        case Kind::ghost:   fill = juce::Colours::transparentBlack; fg = col (Role::text); break;
+        case Kind::ghost:   fill = juce::Colour(); fg = col (Role::text); break;
         case Kind::neutral: fill = col (Role::raised); fg = col (Role::text); break;
     }
     if (kind == Kind::ghost && (highlighted || down))
@@ -452,12 +452,11 @@ void Swatch::paintButton (juce::Graphics& g, bool highlighted, bool)
     }
     if (plus)
     {
-        juce::ColourGradient grad (juce::Colour (0xffff5d5d), circle.getTopLeft(), juce::Colour (0xff5b8cff),
-                                   circle.getBottomRight(), false);
-        grad.addColour (0.5, juce::Colour (0xff3dd68c));
+        juce::ColourGradient grad (col (Role::brandA), circle.getTopLeft(), col (Role::brandC), circle.getBottomRight(), false);
+        grad.addColour (0.5, col (Role::brandB));
         g.setGradientFill (grad);
         g.fillEllipse (circle);
-        drawIcon (g, Icon::plus, circle.reduced (d * 0.22f), juce::Colours::white);
+        drawIcon (g, Icon::plus, circle.reduced (d * 0.22f), col (Role::onColour));
         return;
     }
     g.setColour (colour);

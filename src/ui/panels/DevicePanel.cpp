@@ -10,7 +10,6 @@ namespace vc::ui {
 namespace {
 juce::String fmtMs (double ms) { return juce::String (ms, ms < 10.0 ? 2 : 1) + " ms"; }
 juce::String fmtRate (double hz) { return juce::String (formatRate (hz)); }
-constexpr int panelHeight = 600;
 } // namespace
 
 DevicePanel::DevicePanel (AudioEngine& e) : engine (e)
@@ -27,7 +26,7 @@ DevicePanel::DevicePanel (AudioEngine& e) : engine (e)
     reportView.setReadOnly (true);
     reportView.setScrollbarsShown (true);
     reportView.setCaretVisible (false);
-    reportView.setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 12.0f, juce::Font::plain));
+    reportView.setFont (Theme::get().mono());
     reportView.setColour (juce::TextEditor::backgroundColourId, col (Role::window));
     reportView.setColour (juce::TextEditor::textColourId, col (Role::text));
     reportView.setColour (juce::TextEditor::outlineColourId, col (Role::divider));
@@ -102,7 +101,7 @@ DevicePanel::DevicePanel (AudioEngine& e) : engine (e)
 
     engine.getDeviceManager().addChangeListener (this);
     refresh();
-    setSize (620, panelHeight);
+    setSize (metrics().settingsWidth - metrics().space4, metrics().settingsBodyHeight);
     timerCallback();   // fill the status/health lines immediately
     startTimerHz (4);
 }
@@ -279,8 +278,8 @@ void DevicePanel::resized()
     auto r = getLocalBounds();
     auto row = [&] (TextLabel& l, juce::Component& c)
     {
-        auto x = r.removeFromTop (m.rowHeight + 4);
-        l.setBounds (x.removeFromLeft (120));
+        auto x = r.removeFromTop (m.rowHeight + metrics().space1);
+        l.setBounds (x.removeFromLeft (metrics().labelColumn));
         c.setBounds (x);
         r.removeFromTop (m.space2);
     };
@@ -289,25 +288,25 @@ void DevicePanel::resized()
     row (outputLabel, outputBox);
     {
         // Sample rate + max auto rate share a row.
-        auto x = r.removeFromTop (m.rowHeight + 4);
-        rateLabel.setBounds (x.removeFromLeft (120));
-        auto right = x.removeFromRight (juce::jmin (230, x.getWidth() / 2));
+        auto x = r.removeFromTop (m.rowHeight + metrics().space1);
+        rateLabel.setBounds (x.removeFromLeft (metrics().labelColumn));
+        auto right = x.removeFromRight (juce::jmin ((metrics().labelColumn * 2 - metrics().space1), x.getWidth() / 2));
         rateBox.setBounds (x.withTrimmedRight (m.space2));
-        maxRateLabel.setBounds (right.removeFromLeft (100));
+        maxRateLabel.setBounds (right.removeFromLeft (metrics().labelColumn));
         maxRateBox.setBounds (right);
         r.removeFromTop (m.space2);
     }
     row (bufferLabel, bufferBox);
-    autoBuffer.setBounds (r.removeFromTop (m.rowHeight).withTrimmedLeft (120));
+    autoBuffer.setBounds (r.removeFromTop (m.rowHeight).withTrimmedLeft (metrics().labelColumn));
     r.removeFromTop (m.space2);
-    auto st = r.removeFromTop (22);
-    copyDiagnostics.setBounds (st.removeFromRight (copyDiagnostics.getIdealWidth()).withSizeKeepingCentre (copyDiagnostics.getIdealWidth(), 28));
+    auto st = r.removeFromTop ((metrics().captionHeight + metrics().space1));
+    copyDiagnostics.setBounds (st.removeFromRight (copyDiagnostics.getIdealWidth()).withSizeKeepingCentre (copyDiagnostics.getIdealWidth(), metrics().rowHeight));
     statusText.setBounds (st);
     r.removeFromTop (m.space1);
-    healthText.setBounds (r.removeFromTop (40));
+    healthText.setBounds (r.removeFromTop ((metrics().space6 + metrics().space2)));
     r.removeFromTop (m.space2);
     {
-        auto buttons = r.removeFromTop (28);
+        auto buttons = r.removeFromTop (metrics().rowHeight);
         whyButton.setBounds (buttons.removeFromLeft (whyButton.getIdealWidth()));
         buttons.removeFromLeft (m.space2);
         copyReport.setBounds (buttons.removeFromLeft (copyReport.getIdealWidth()));
@@ -315,7 +314,7 @@ void DevicePanel::resized()
         retryButton.setBounds (buttons.removeFromLeft (retryButton.getIdealWidth()));
     }
     r.removeFromTop (m.space2);
-    latencySummary.setBounds (r.removeFromTop (76));
+    latencySummary.setBounds (r.removeFromTop ((metrics().space6 * 2 + metrics().space3)));
     r.removeFromTop (m.space3);
     notesText.setBounds (r);
     reportView.setBounds (r);

@@ -1,6 +1,7 @@
 #include "MainComponent.h"
 
 #include "core/DeviceModePolicy.h"
+#include "core/Redact.h"
 #include "nodes/ParametricEqNode.h"
 #include "ui/panels/DevicePanel.h"
 #include "graph/VoiceChain.h"
@@ -15,14 +16,7 @@ namespace vc::ui {
 
 namespace {
 
-constexpr int topBarHeight = 52;
-constexpr int statusBarHeight = 30;
-constexpr int masterStripWidth = 120;
-
 juce::String fmtMs (double ms) { return juce::String (ms, 2) + " ms"; }
-
-// Track colours are content colours (like clip colours), not UI chrome: fixed hues.
-const juce::Colour micHue (0xFF8B7CF6), sbHue (0xFFF59E5B), outHue (0xFF4FC3C9);
 
 /** "Equalizer > Robot" or "No effects" for the Mixer's voice block. */
 juce::String voiceSummary (AudioEngine& engine)
@@ -68,15 +62,16 @@ public:
     }
     void resized() override
     {
+        const auto& m = metrics();
         auto r = getLocalBounds();
-        deviceArea = r.removeFromLeft (juce::jlimit (220, 320, r.getWidth() * 36 / 100));
-        auto d = deviceArea.reduced (10, 6);
-        deviceTitle.setBounds (d.removeFromTop (18));
-        d.removeFromTop (2);
-        device.setBounds (d.removeFromTop (30));
-        d.removeFromTop (4);
+        deviceArea = r.removeFromLeft (juce::jlimit (m.mixerSidePanelMin, m.mixerSidePanelMax, r.getWidth() * 36 / 100));
+        auto d = deviceArea.reduced (m.space3, m.space2);
+        deviceTitle.setBounds (d.removeFromTop (m.captionHeight));
+        d.removeFromTop (m.space1 / 2);
+        device.setBounds (d.removeFromTop (m.inputHeight));
+        d.removeFromTop (m.space1);
         health.setBounds (d);
-        r.removeFromLeft (metrics().space2);
+        r.removeFromLeft (m.space2);
         voice.setBounds (r);
     }
     void mouseUp (const juce::MouseEvent& e) override
@@ -84,7 +79,7 @@ public:
         if (onOpen && e.mouseWasClicked() && ! deviceArea.contains (e.getPosition()))
             onOpen();
     }
-    ClipBlock voice { "Voice", micHue };
+    ClipBlock voice { "Voice", Role::trackMic };
     TextLabel deviceTitle { "INPUT DEVICE", TextLabel::Style::caps }, health { {}, TextLabel::Style::small };
     Dropdown device;
     juce::Rectangle<int> deviceArea;
@@ -96,12 +91,12 @@ class MainComponent::SoundboardContent final : public juce::Component
 public:
     SoundboardContent()
     {
-        placeholder.setBody ("Pads, hotkeys and drag-and-drop arrive in Phase 5. The soundboard mixes in with zero added mic latency.");
+        placeholder.setBody ("Pads, hotkeys and drag-and-drop arrive in Phase 2. The soundboard mixes in with zero added mic latency.");
         placeholder.setDashed (true);
         addAndMakeVisible (placeholder);
         for (int i = 0; i < 3; ++i)
         {
-            auto* c = clips.add (new ClipBlock ({}, sbHue.withRotatedHue ((float) i * 0.07f)));
+            auto* c = clips.add (new ClipBlock ({}, Role::trackSoundboard, (float) i * 0.07f));
             c->setWaveformSeed (11 + i * 7);
             c->setAlpha (0.35f);
             addAndMakeVisible (c);
@@ -118,7 +113,7 @@ public:
                                             / (clips.size() - clips.indexOf (c))));
         }
     }
-    ClipBlock placeholder { "Soundboard", sbHue };
+    ClipBlock placeholder { "Soundboard", Role::trackSoundboard };
     juce::OwnedArray<ClipBlock> clips;
 };
 
@@ -144,18 +139,19 @@ public:
     }
     void resized() override
     {
+        const auto& m = metrics();
         auto r = getLocalBounds();
-        latencyArea = r.removeFromRight (juce::jmin (380, r.getWidth() / 2));
-        auto la = latencyArea.reduced (12, 6);
-        auto top = la.removeFromTop (22);
+        latencyArea = r.removeFromRight (juce::jmin (m.latencyCardMax, r.getWidth() / 2));
+        auto la = latencyArea.reduced (m.space3, m.space2);
+        auto top = la.removeFromTop (m.captionHeight + m.space1);
         latencyTitle.setBounds (top.removeFromLeft (top.getWidth() / 2));
         tier.setBounds (top);
-        latencyValue.setBounds (la.removeFromTop (30));
+        latencyValue.setBounds (la.removeFromTop (m.inputHeight));
         latencyDetail.setBounds (la);
-        r.removeFromRight (metrics().space2);
+        r.removeFromRight (m.space2);
         limiter.setBounds (r);
     }
-    ClipBlock limiter { "Limiter", outHue.withRotatedHue (0.06f) };
+    ClipBlock limiter { "Limiter", Role::trackOutput };
     TextLabel latencyTitle { "LATENCY", TextLabel::Style::caps }, latencyValue { {}, TextLabel::Style::display },
         latencyDetail { {}, TextLabel::Style::small }, tier { {}, TextLabel::Style::small };
     juce::Rectangle<int> latencyArea;
@@ -164,9 +160,9 @@ public:
 //==============================================================================
 MainComponent::MainComponent (AudioEngine& e)
     : engine (e),
-      micHeader ("Microphone", Icon::mic, micHue),
-      sbHeader ("Soundboard", Icon::grid, sbHue),
-      outHeader ("Output", Icon::speaker, outHue)
+      micHeader ("Microphone", Icon::mic, Role::trackMic),
+      sbHeader ("Soundboard", Icon::grid, Role::trackSoundboard),
+      outHeader ("Output", Icon::speaker, Role::trackOutput)
 {
     setOpaque (true);
     ui = engine.getUiSettings();
@@ -197,7 +193,7 @@ MainComponent::MainComponent (AudioEngine& e)
         voicePanel->refresh();
         updateTrackContent();
     };
-    stopAllButton.setTooltip ("Stops all soundboard clips (soundboard arrives in Phase 5)");
+    stopAllButton.setTooltip ("Stops all soundboard clips (soundboard arrives in Phase 2)");
     stopAllButton.setEnabled (false);
     latencyChip.setJustification (juce::Justification::centred);
     latencyChip.setTip ("Total latency: input + app + output. Device values are reported by the driver.");
@@ -251,7 +247,7 @@ MainComponent::MainComponent (AudioEngine& e)
     outHeader.meter().setSource (&engine.getOutputMeter());
     micHeader.setSubtitle ("Input level");
     micHeader.muteButton().setTooltip ("Mute the microphone (the soundboard still plays)");
-    sbHeader.setSubtitle ("Phase 5");
+    sbHeader.setSubtitle ("Coming in Phase 2");
     outHeader.setSubtitle ("Master level");
     sbHeader.setShowMute (false);
     outHeader.setShowMute (false);
@@ -275,13 +271,13 @@ MainComponent::MainComponent (AudioEngine& e)
     voicePage.addAndMakeVisible (*voicePanel);
 
     // --- Soundboard workspace ---------------------------------------------
-    padsCard.setSubtitle ("Arrives in Phase 5");
+    padsCard.setSubtitle ("Arrives in Phase 2");
     for (int i = 0; i < 8; ++i)
     {
-        auto* p = padPlaceholders.add (new ClipBlock ("Pad " + juce::String (i + 1), sbHue));
+        auto* p = padPlaceholders.add (new ClipBlock ("Pad " + juce::String (i + 1), Role::trackSoundboard));
         p->setDashed (true);
         if (i == 0)
-            p->setBody ("Drop MP3, WAV, FLAC, OGG or AIFF files here (Phase 5).");
+            p->setBody ("Drop MP3, WAV, FLAC, OGG or AIFF files here (Phase 2).");
         padsCard.addAndMakeVisible (p);
     }
     soundboardPage.addAndMakeVisible (padsCard);
@@ -307,7 +303,7 @@ MainComponent::MainComponent (AudioEngine& e)
     bypassChip.setToggleState (engine.isBypassed(), juce::dontSendNotification);
     voicePanel->setBypassState (engine.isBypassed());
 
-    setSize (1180, 760);
+    setSize (metrics().windowWidth, metrics().windowHeight);
     startTimerHz (30);
 }
 
@@ -376,9 +372,13 @@ void MainComponent::applyUiSettings (const UiSettings& s, bool persist)
 {
     ui = s;
     ui.toolbar = sanitiseToolbar (ui.toolbar);
-    theme::Argb custom = 0xFF5B8CFF;
+    theme::Argb custom = theme::defaultCustomAccent;
     theme::parseHex (ui.customAccent.toStdString(), custom);
     Theme::get().set (theme::modeFromId (ui.themeMode.toStdString()), ui.accent, custom);
+    // UI size multiplies every token (on top of the Windows display scale).
+    const auto scale = preview ? 1.0f : (float) juce::jlimit (0.75, 2.0, ui.uiScale);
+    if (std::abs (juce::Desktop::getInstance().getGlobalScaleFactor() - scale) > 0.001f)
+        juce::Desktop::getInstance().setGlobalScaleFactor (scale);
     rebuildToolbar();
     if (persist && ! preview)
         engine.setUiSettings (ui);
@@ -430,6 +430,7 @@ void MainComponent::showSettings (SettingsTab tab)
                                                                                           : SettingsDialog::Tab::audio);
     panel->onUiChange = [this] (const UiSettings& s) { applyUiSettings (s, true); };
     panel->onDiagnosticsCopied = [this] { toasts.show ("Diagnostics copied to the clipboard.", ToastHost::Kind::success); };
+    panel->onCopyFeedbackReport = [this] { copyFeedbackReport(); };
     dialogs.show ("Settings", std::move (panel), { { "Done", PushButton::Kind::primary, {} } });
 }
 
@@ -453,7 +454,7 @@ void MainComponent::showAbout()
 {
     juce::String msg;
     msg << "VoiceChanger " << VC_VERSION_STRING << "\n"
-        << "Low-latency voice changer and soundboard (Stage 1)\n\n"
+        << "Low-latency voice changer and soundboard\n\n"
         << "Built with " << juce::SystemStats::getJUCEVersion() << ", used under the GNU AGPLv3\n"
         << "Source code: https://github.com/Alik-Green/VoiceChanger\n\n"
         << "Third-party licences are listed in THIRD_PARTY_LICENSES.txt.";
@@ -466,6 +467,7 @@ void MainComponent::setPreviewMode (bool p)
     if (preview)
     {
         stopTimer();
+        juce::Desktop::getInstance().setGlobalScaleFactor (1.0f);   // screenshots are always at 100 %
         inMeter.setDemoLevels (-14.0f, -15.5f);
         outMeter.setDemoLevels (-9.0f, -10.0f);
         micHeader.meter().setDemoLevels (-14.0f, -15.5f);
@@ -525,6 +527,7 @@ void MainComponent::timerCallback()
     engine.tick();
     const auto s = engine.getStatus();
     updateStatus (s);
+    logEvents (s);
 
     for (auto* m : { &inMeter, &outMeter, &micHeader.meter(), &sbHeader.meter(), &outHeader.meter() })
         m->tick();
@@ -556,14 +559,12 @@ void MainComponent::updateStatus (const AudioEngine::Status& s)
     statusDeviceOpen = s.deviceOpen;
     if (s.deviceOpen)
     {
-        statusLeft = s.deviceType + "  |  Mic: "
+        statusLeft = (s.fallback ? juce::String ("FALLBACK (hover for why)  |  ") : juce::String()) + s.deviceType + "  |  Mic: "
                    + (s.inputDevice.isNotEmpty() ? s.inputDevice + " (" + juce::String (s.inputChannels) + " ch)" : juce::String ("none"))
                    + "  |  " + juce::String ((int) s.sampleRate) + " Hz  |  buffer " + juce::String (s.bufferSize)
-                   + "  |  CPU " + juce::String (s.cpuLoad * 100.0, 1) + "%"
-                   + (s.fallback ? juce::String ("  |  FALLBACK (hover for why)") : juce::String());
+                   + "  |  CPU " + juce::String (s.cpuLoad * 100.0, 1) + "%";
         statusLatency = "Latency " + fmtMs (l.totalMs()) + " (" + juce::String (l.totalSamples()) + " smp): in "
-                      + fmtMs (l.inputMs()) + " + app " + fmtMs (l.appMs()) + " + out " + fmtMs (l.outputMs())
-                      + ", device values reported by the driver";
+                      + fmtMs (l.inputMs()) + " + app " + fmtMs (l.appMs()) + " + out " + fmtMs (l.outputMs());
         latencyChip.setText (fmtMs (l.totalMs()));
     }
     else
@@ -574,7 +575,8 @@ void MainComponent::updateStatus (const AudioEngine::Status& s)
     }
     {
         const auto pref = s.preferredMode == DeviceSettings::autoMode ? juce::String ("Auto (lowest latency)") : s.preferredMode;
-        statusTooltip = "Preferred: " + pref + ", "
+        statusTooltip = statusLeft + "\n" + (statusLatency.isNotEmpty() ? statusLatency + " (in/out reported by the driver)\n\n" : juce::String ("\n"))
+                        + "Preferred: " + pref + ", "
                         + (s.preferredRate <= 0.0 ? juce::String ("Auto rate") : juce::String ((int) s.preferredRate) + " Hz") + "\n"
                         + (s.deviceOpen ? "Actual: " + s.deviceType + ", " + juce::String ((int) s.sampleRate) + " Hz, buffer "
                                               + juce::String (s.bufferSize)
@@ -603,7 +605,7 @@ void MainComponent::updateStatus (const AudioEngine::Status& s)
     outContent->tier.setText (statusTier);
     outContent->tier.setColourRole (statusTierZero ? (int) Role::success : (int) Role::warning);
 
-    repaint (0, getHeight() - statusBarHeight, getWidth(), statusBarHeight);
+    repaint (0, getHeight() - metrics().statusBarHeight, getWidth(), metrics().statusBarHeight);
 }
 
 void MainComponent::updateTrackContent()
@@ -711,6 +713,89 @@ void MainComponent::setWindowState (const juce::String& state)
     engine.setUiSettings (ui);
 }
 
+void MainComponent::logEvents (const AudioEngine::Status& s)
+{
+    const auto now = juce::Time::getCurrentTime().toString (false, true, true, true).toStdString();
+    if (s.message.isNotEmpty() && s.message != loggedMessage)
+    {
+        const bool bad = ! s.deviceOpen || s.message.containsIgnoreCase ("fail") || s.message.containsIgnoreCase ("error")
+                         || s.message.containsIgnoreCase ("dropout") || s.message.containsIgnoreCase ("no audio");
+        events.add (bad ? (s.deviceOpen ? EventLog::Level::warning : EventLog::Level::error) : EventLog::Level::info,
+                    s.message.toStdString(), now);
+    }
+    loggedMessage = s.message;
+    if (s.fallback && s.fallbackReason != loggedFallback)
+        events.add (EventLog::Level::warning, ("Fallback: " + s.fallbackReason).toStdString(), now);
+    loggedFallback = s.fallback ? s.fallbackReason : juce::String();
+    if (s.xruns > loggedXruns)
+        events.add (EventLog::Level::warning, "Dropouts at buffer " + std::to_string (s.bufferSize) + " samples", now);
+    loggedXruns = s.xruns;
+    if (s.inputHealth != loggedHealth)
+    {
+        const auto advice = InputHealth::advise (s.inputHealth, DeviceModePolicy::looksLikeLoopbackInput (s.inputDevice.toStdString()));
+        if (advice.isProblem)
+            events.add (EventLog::Level::error, std::string ("Input: ") + advice.title, now);
+        loggedHealth = s.inputHealth;
+    }
+}
+
+juce::String MainComponent::buildFeedbackReport() const
+{
+    juce::String r;
+    r << "=== VoiceChanger feedback report ===\n"
+      << "App: VoiceChanger " << VC_VERSION_STRING << "\n"
+      << "Windows: " << juce::SystemStats::getOperatingSystemName() << (juce::SystemStats::isOperatingSystem64Bit() ? " (64-bit)" : "")
+      << "\nCPU: " << juce::SystemStats::getCpuModel() << ", " << juce::SystemStats::getNumCpus() << " threads\n"
+      << "Display scale: " << juce::String (juce::Desktop::getInstance().getDisplays().getPrimaryDisplay() != nullptr
+                                                 ? juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->scale * 100.0
+                                                 : 100.0, 0)
+      << "% (Windows), UI size " << juce::String (ui.uiScale * 100.0, 0) << "%\n\n";
+
+    r << "--- Settings summary ---\n";
+    const auto& d = engine.getChosenDevices();
+    r << "Audio preference: mode " << d.mode << ", rate "
+      << (d.isAutoRate() ? "Auto (max " + juce::String ((int) d.maxAutoRate) + " Hz)" : juce::String ((int) d.sampleRate) + " Hz")
+      << ", buffer " << (d.autoBufferSize ? juce::String ("auto") : juce::String (d.bufferSize)) << "\n"
+      << "Bypass " << (engine.isBypassed() ? "on" : "off") << ", mic mute " << (engine.isMuted() ? "on" : "off") << "\n"
+      << "Voice effects: ";
+    const auto fx = engine.getVoiceEffects();
+    if (fx.empty())
+        r << "none";
+    for (size_t i = 0; i < fx.size(); ++i)
+    {
+        r << (i > 0 ? " > " : "") << fx[i].type << (fx[i].bypassed ? " (off)" : "");
+        if (fx[i].type == "pitch")
+            if (auto it = fx[i].params.find ("mode"); it != fx[i].params.end())
+                r << " [mode " << juce::String (it->second, 0) << "]";
+    }
+    r << "\nUI: theme " << ui.themeMode << ", accent " << ui.accent << ", workspace " << ui.workspace << ", toolbar "
+      << ui.toolbar.joinIntoString (",") << "\n\n";
+
+    r << "--- Recent warnings and errors (newest last) ---\n";
+    const auto recent = events.recent();
+    if (recent.empty())
+        r << "none this session\n";
+    for (const auto& e : recent)
+        r << e.time << "  " << EventLog::levelName (e.level) << "  " << e.text
+          << (e.repeats > 1 ? "  (x" + juce::String (e.repeats) + ")" : juce::String()) << "\n";
+
+    r << "\n--- Diagnostics ---\n" << engine.getDiagnostics() << "\n=== end of report ===\n";
+
+    PersonalInfo p;
+    p.homePath = juce::File::getSpecialLocation (juce::File::userHomeDirectory).getFullPathName().toStdString();
+    p.userName = juce::SystemStats::getLogonName().toStdString();
+    p.fullName = juce::SystemStats::getFullUserName().toStdString();
+    p.computerName = juce::SystemStats::getComputerName().toStdString();
+    return juce::String (redactPersonal (r.toStdString(), p));
+}
+
+void MainComponent::copyFeedbackReport()
+{
+    juce::SystemClipboard::copyTextToClipboard (buildFeedbackReport());
+    toasts.show ("Feedback report copied (no personal paths or names). Paste it into a GitHub issue or chat.",
+                 ToastHost::Kind::success);
+}
+
 void MainComponent::copyDiagnostics()
 {
     juce::SystemClipboard::copyTextToClipboard (engine.getDiagnostics());
@@ -720,6 +805,9 @@ void MainComponent::copyDiagnostics()
 void MainComponent::paint (juce::Graphics& g)
 {
     const auto& t = Theme::get();
+    const auto& m = t.m();
+    const int topBarHeight = m.topBarHeight, statusBarHeight = m.statusBarHeight;
+    const int divider = juce::roundToInt (m.divider);
     g.fillAll (col (Role::window));
 
     // Top bar
@@ -727,45 +815,46 @@ void MainComponent::paint (juce::Graphics& g)
     g.setColour (col (Role::panel));
     g.fillRect (top);
     g.setColour (col (Role::divider));
-    g.fillRect (top.removeFromBottom (1));
-    auto brand = top.reduced (16, 0).removeFromLeft (170);
-    auto mark = brand.removeFromLeft (28).toFloat().withSizeKeepingCentre (26.0f, 26.0f);
+    g.fillRect (top.removeFromBottom (divider));
+    auto brand = top.reduced (m.space4, 0).removeFromLeft (m.brandWidth);
+    auto mark = brand.removeFromLeft (m.iconButton).toFloat().withSizeKeepingCentre (m.iconLarge, m.iconLarge);
     g.setColour (col (Role::accent));
-    g.fillRoundedRectangle (mark, 7.0f);
-    drawIcon (g, Icon::waveform, mark.reduced (5.0f), col (Role::accentText));
-    brand.removeFromLeft (10);
+    g.fillRoundedRectangle (mark, m.radiusControl);
+    drawIcon (g, Icon::waveform, mark.reduced (m.iconLarge * 0.2f), col (Role::accentText));
+    brand.removeFromLeft (m.space3);
     g.setColour (col (Role::text));
     g.setFont (t.title());
     g.drawText ("VoiceChanger", brand, juce::Justification::centredLeft);
 
     // Master strip
-    auto strip = getLocalBounds().withTrimmedTop (topBarHeight).withTrimmedBottom (statusBarHeight).removeFromRight (masterStripWidth);
+    auto strip = getLocalBounds().withTrimmedTop (topBarHeight).withTrimmedBottom (statusBarHeight).removeFromRight (m.sideStripWidth);
     g.setColour (col (Role::panel));
     g.fillRect (strip);
     g.setColour (col (Role::divider));
-    g.fillRect (strip.getX(), strip.getY(), 1, strip.getHeight());
+    g.fillRect (strip.getX(), strip.getY(), divider, strip.getHeight());
     g.setColour (col (Role::textSecondary));
     g.setFont (t.small (true));
-    g.drawText ("MASTER", strip.withHeight (34), juce::Justification::centred);
+    g.drawText ("MASTER", strip.withHeight (m.rowHeight + m.space2), juce::Justification::centred);
     g.setFont (t.small());
     const int outBarCentre = outMeter.getX() + (outMeter.getWidth() - Meter::scaleWidth) / 2;
-    g.drawText ("IN", juce::Rectangle<int> (40, 16).withCentre ({ inMeter.getBounds().getCentreX(), inMeter.getBottom() + 12 }),
+    const auto labelBox = juce::Rectangle<int> (m.space6 + m.space2, m.captionHeight);
+    g.drawText ("IN", labelBox.withCentre ({ inMeter.getBounds().getCentreX(), inMeter.getBottom() + m.space3 }),
                 juce::Justification::centred);
-    g.drawText ("OUT", juce::Rectangle<int> (40, 16).withCentre ({ outBarCentre, outMeter.getBottom() + 12 }),
-                juce::Justification::centred);
+    g.drawText ("OUT", labelBox.withCentre ({ outBarCentre, outMeter.getBottom() + m.space3 }), juce::Justification::centred);
 
     // Status bar
     auto status = getLocalBounds().removeFromBottom (statusBarHeight);
     g.setColour (col (Role::panel));
     g.fillRect (status);
     g.setColour (col (Role::divider));
-    g.fillRect (status.removeFromTop (1));
-    status.reduce (14, 0);
+    g.fillRect (status.removeFromTop (divider));
+    status.reduce (m.space4, 0);
     g.setFont (t.small());
 
+    const float dot = (float) m.space2;
     g.setColour (! statusDeviceOpen ? col (Role::danger) : statusFallback ? col (Role::warning) : col (Role::success));
-    g.fillEllipse (status.removeFromLeft (8).toFloat().withSizeKeepingCentre (8.0f, 8.0f));
-    status.removeFromLeft (8);
+    g.fillEllipse (status.removeFromLeft (m.space2).toFloat().withSizeKeepingCentre (dot, dot));
+    status.removeFromLeft (m.space2);
 
     juce::GlyphArrangement ga;
     auto textWidth = [&] (const juce::String& s)
@@ -775,46 +864,51 @@ void MainComponent::paint (juce::Graphics& g)
         return (int) std::ceil (ga.getBoundingBox (0, -1, true).getWidth()) + 4;
     };
 
+    // Priority layout: dropouts, the tier pill and the latency text are always
+    // shown in full; the device summary on the left gets what is left and is
+    // elided (the full text is in the status bar's tooltip).
     auto dropRect = status.removeFromRight (textWidth (statusDropouts));
     g.setColour (statusDropoutsBad ? col (Role::danger) : col (Role::textSecondary));
     g.drawText (statusDropouts, dropRect, juce::Justification::centredRight);
-    status.removeFromRight (16);
+    status.removeFromRight (m.space4);
 
-    const int tierW = textWidth (statusTier) + 18;
-    auto tierRect = status.removeFromRight (tierW).toFloat().withSizeKeepingCentre ((float) tierW, 20.0f);
+    const int tierW = textWidth (statusTier) + m.space4;
+    const float pillH = (float) (m.statusBarHeight - m.space3);
+    auto tierRect = status.removeFromRight (tierW).toFloat().withSizeKeepingCentre ((float) tierW, pillH);
     const auto tierCol = statusTierZero ? col (Role::success) : col (Role::warning);
     g.setColour (tierCol.withAlpha (0.16f));
-    g.fillRoundedRectangle (tierRect, 10.0f);
+    g.fillRoundedRectangle (tierRect, pillH * 0.5f);
     g.setColour (tierCol);
     g.drawText (statusTier, tierRect, juce::Justification::centred);
-    status.removeFromRight (16);
+    status.removeFromRight (m.space4);
 
-    g.setColour (col (Role::textSecondary));
-    const int leftW = juce::jmin (textWidth (statusLeft), status.getWidth() / 2);
-    g.drawFittedText (statusLeft, status.removeFromLeft (leftW), juce::Justification::centredLeft, 1, 1.0f);
-    status.removeFromLeft (16);
+    const int latencyW = juce::jmin (textWidth (statusLatency), status.getWidth());
     g.setColour (col (Role::text));
-    g.drawFittedText (statusLatency, status, juce::Justification::centredLeft, 1, 1.0f);
+    g.drawText (statusLatency, status.removeFromRight (latencyW), juce::Justification::centredRight, true);
+    status.removeFromRight (m.space4);
+    g.setColour (col (Role::textSecondary));
+    if (status.getWidth() > m.space6)
+        g.drawText (statusLeft, status, juce::Justification::centredLeft, true);
 }
 
 juce::String MainComponent::getTooltip()
 {
-    return getMouseXYRelative().y >= getHeight() - statusBarHeight ? statusTooltip : juce::String();
+    return getMouseXYRelative().y >= getHeight() - metrics().statusBarHeight ? statusTooltip : juce::String();
 }
 
 void MainComponent::resized()
 {
     const auto& m = metrics();
     auto r = getLocalBounds();
-    toasts.setBounds (r.withTrimmedBottom (statusBarHeight));
+    toasts.setBounds (r.withTrimmedBottom (m.statusBarHeight));
     dialogs.setBounds (r);
 
     // Top bar
-    auto top = r.removeFromTop (topBarHeight).reduced (m.space3, 10);
-    top.removeFromLeft (186);
-    aboutButton.setBounds (top.removeFromRight (32));
-    top.removeFromRight (4);
-    settingsButton.setBounds (top.removeFromRight (32));
+    auto top = r.removeFromTop (m.topBarHeight).reduced (m.space3, (m.topBarHeight - m.inputHeight - 2) / 2);
+    top.removeFromLeft (m.brandWidth + m.space4);
+    aboutButton.setBounds (top.removeFromRight (top.getHeight()));
+    top.removeFromRight (m.space1);
+    settingsButton.setBounds (top.removeFromRight (top.getHeight()));
     top.removeFromRight (m.space3);
     // Workspace switcher keeps at least its icons-only width; toolbar items that
     // still don't fit are hidden until the window is wider.
@@ -822,10 +916,9 @@ void MainComponent::resized()
     for (int i = toolbarItems.size(); --i >= 0;)
     {
         auto* c = toolbarItems[i];
-        int w = 90;
+        int w = m.chipWidth;
         if (auto* chip = dynamic_cast<ToggleChip*> (c)) w = chip->getIdealWidth();
         else if (auto* pb = dynamic_cast<PushButton*> (c)) w = pb->getIdealWidth();
-        else if (c == &latencyChip) w = 84;
         const bool fits = top.getWidth() - w - m.space2 >= wsMin;
         c->setVisible (fits);
         if (! fits)
@@ -835,18 +928,24 @@ void MainComponent::resized()
     }
     workspaces.setBounds (top.removeFromLeft (juce::jmin (top.getWidth(), workspaces.getIdealWidth())));
 
-    r.removeFromBottom (statusBarHeight);
+    r.removeFromBottom (m.statusBarHeight);
 
-    // Master strip
-    auto strip = r.removeFromRight (masterStripWidth).reduced (16, 0).withTrimmedTop (36).withTrimmedBottom (28);
-    inMeter.setBounds (strip.removeFromLeft (26).withTrimmedBottom (6));   // match the OUT meter's label inset
-    strip.removeFromLeft (12);
-    outMeter.setBounds (strip.removeFromLeft (26 + Meter::scaleWidth));
+    // Master strip: IN and OUT meters (+ scale) centred in the strip.
+    {
+        auto strip = r.removeFromRight (m.sideStripWidth)
+                         .withTrimmedTop (m.rowHeight + m.space2)
+                         .withTrimmedBottom (m.space5 + m.space1);
+        const int metersW = m.meterWidth * 2 + m.space3 + Meter::scaleWidth;
+        strip = strip.withSizeKeepingCentre (metersW, strip.getHeight());
+        inMeter.setBounds (strip.removeFromLeft (m.meterWidth).withTrimmedBottom (m.space2));   // match the OUT meter's label inset
+        strip.removeFromLeft (m.space3);
+        outMeter.setBounds (strip.removeFromLeft (m.meterWidth + Meter::scaleWidth));
+    }
 
     auto content = r.reduced (m.space3);
     if (banner.isVisible())
     {
-        banner.setBounds (content.removeFromTop (56));
+        banner.setBounds (content.removeFromTop (m.bannerHeight));
         content.removeFromTop (m.space2);
     }
     for (auto* page : { &mixerPage, &voicePage, &soundboardPage, &graphPage })
@@ -854,8 +953,9 @@ void MainComponent::resized()
 
     // Simple
     {
+        // Rows share the height (between the min and max row tokens).
         auto p = mixerPage.getLocalBounds();
-        const int rowH = juce::jlimit (104, 150, p.getHeight() / 4);
+        const int rowH = juce::jlimit (m.trackRowMin, m.trackRowMax, p.getHeight() / 3);
         micRow->setBounds (p.removeFromTop (rowH));
         sbRow->setBounds (p.removeFromTop (rowH));
         outRow->setBounds (p.removeFromTop (rowH));
@@ -868,7 +968,7 @@ void MainComponent::resized()
         auto pc = padsCard.getContentBounds();
         const int cols = 4, rows = 2;
         const int w = (pc.getWidth() - (cols - 1) * m.space3) / cols;
-        const int h = juce::jmin (140, (pc.getHeight() - (rows - 1) * m.space3) / rows);
+        const int h = juce::jmin (m.trackRowMax, (pc.getHeight() - (rows - 1) * m.space3) / rows);
         for (int i = 0; i < padPlaceholders.size(); ++i)
             padPlaceholders[i]->setBounds (pc.getX() + (i % cols) * (w + m.space3), pc.getY() + (i / cols) * (h + m.space3), w, h);
     }

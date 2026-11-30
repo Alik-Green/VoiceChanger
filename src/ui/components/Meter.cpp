@@ -128,7 +128,7 @@ void Meter::paint (juce::Graphics& g)
 
     if (! scaleArea.isEmpty())
     {
-        g.setFont (Theme::get().font (10.0f));
+        g.setFont (Theme::get().tiny());
         for (float db : { 0.0f, -6.0f, -12.0f, -18.0f, -24.0f, -36.0f, -48.0f, -60.0f })
         {
             const float y = r.getBottom() - r.getHeight() * proportion (db);

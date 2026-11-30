@@ -2,6 +2,8 @@
 
 #include "ui/theme/Theme.h"
 
+#include <cmath>
+
 namespace vc::ui {
 
 const std::vector<ToolbarItemInfo>& allToolbarItems()
@@ -44,7 +46,7 @@ ColourPicker::ColourPicker()
 
 juce::Rectangle<float> ColourPicker::svArea() const
 {
-    return getLocalBounds().toFloat().withTrimmedRight (120.0f).withTrimmedBottom (26.0f);
+    return getLocalBounds().toFloat().withTrimmedRight ((float) (metrics().labelColumn + metrics().space1)).withTrimmedBottom ((float) (metrics().space5 + metrics().space0));
 }
 
 juce::Rectangle<float> ColourPicker::hueArea() const
@@ -66,8 +68,8 @@ void ColourPicker::setColour (juce::Colour c, juce::NotificationType n)
 
 void ColourPicker::resized()
 {
-    auto r = getLocalBounds().removeFromRight (108);
-    hex.setBounds (r.removeFromTop (30));
+    auto r = getLocalBounds().removeFromRight (metrics().labelColumn - metrics().space3);
+    hex.setBounds (r.removeFromTop (metrics().inputHeight));
 }
 
 void ColourPicker::paint (juce::Graphics& g)
@@ -90,9 +92,9 @@ void ColourPicker::paint (juce::Graphics& g)
         g.drawImage (svImage, sv);
     }
     const juce::Point<float> p (sv.getX() + sat * sv.getWidth(), sv.getY() + (1.0f - val) * sv.getHeight());
-    g.setColour (juce::Colours::white);
+    g.setColour (col (Role::onColour));
     g.drawEllipse (juce::Rectangle<float> (12.0f, 12.0f).withCentre (p), 2.0f);
-    g.setColour (juce::Colours::black.withAlpha (0.5f));
+    g.setColour (col (Role::onColourOutline));
     g.drawEllipse (juce::Rectangle<float> (15.0f, 15.0f).withCentre (p), 1.0f);
 
     const auto hr = hueArea();
@@ -103,10 +105,10 @@ void ColourPicker::paint (juce::Graphics& g)
     g.setGradientFill (grad);
     g.fillRoundedRectangle (hr, hr.getHeight() * 0.5f);
     const float hx = hr.getX() + hue * hr.getWidth();
-    g.setColour (juce::Colours::white);
+    g.setColour (col (Role::onColour));
     g.drawEllipse (juce::Rectangle<float> (hr.getHeight() + 2.0f, hr.getHeight() + 2.0f).withCentre ({ hx, hr.getCentreY() }), 2.0f);
 
-    auto preview = getLocalBounds().toFloat().removeFromRight (108.0f).withTrimmedTop (40.0f).withHeight (40.0f);
+    auto preview = getLocalBounds().toFloat().removeFromRight ((float) (metrics().labelColumn - metrics().space3)).withTrimmedTop ((float) (metrics().space6 + metrics().space2)).withHeight ((float) (metrics().space6 + metrics().space2));
     g.setColour (getColour());
     g.fillRoundedRectangle (preview, metrics().radiusControl);
 }
@@ -154,9 +156,15 @@ void ColourPicker::textEditorFocusLost (juce::TextEditor& e) { textEditorReturnK
 void SettingsPanel::ToolbarRow::resized()
 {
     auto r = getLocalBounds();
-    down.setBounds (r.removeFromRight (28));
-    up.setBounds (r.removeFromRight (28));
+    down.setBounds (r.removeFromRight (metrics().iconButton));
+    up.setBounds (r.removeFromRight (metrics().iconButton));
     show.setBounds (r);
+}
+
+const std::vector<double>& SettingsPanel::uiScaleChoices()
+{
+    static const std::vector<double> choices { 0.9, 1.0, 1.25, 1.5 };
+    return choices;
 }
 
 SettingsPanel::SettingsPanel (UiSettings initial) : settings (std::move (initial))
@@ -164,8 +172,32 @@ SettingsPanel::SettingsPanel (UiSettings initial) : settings (std::move (initial
     settings.toolbar = sanitiseToolbar (settings.toolbar);
 
     for (auto* c : std::initializer_list<juce::Component*> { &themeLabel, &accentLabel, &toolbarLabel, &themeControl,
-                                                             &customSwatch, &picker, &customHint, &resetToolbar })
+                                                             &customSwatch, &picker, &customHint, &resetToolbar,
+                                                             &sizeLabel, &sizeControl, &feedbackLabel, &copyFeedback,
+                                                             &feedbackHint })
         addAndMakeVisible (c);
+
+    {
+        int best = 1;
+        for (size_t i = 0; i < uiScaleChoices().size(); ++i)
+            if (std::abs (uiScaleChoices()[i] - settings.uiScale) < std::abs (uiScaleChoices()[(size_t) best] - settings.uiScale))
+                best = (int) i;
+        sizeControl.setSelectedIndex (best, juce::dontSendNotification);
+    }
+    sizeControl.setTitle ("UI size");
+    sizeControl.onChange = [this] (int i)
+    {
+        settings.uiScale = uiScaleChoices()[(size_t) juce::jlimit (0, (int) uiScaleChoices().size() - 1, i)];
+        emit();
+    };
+    copyFeedback.setTooltip ("Copies one block for bug reports to the clipboard");
+    copyFeedback.onClick = [this]
+    {
+        if (onCopyFeedbackReport)
+            onCopyFeedbackReport();
+        copyFeedback.setButtonText ("Copied");
+    };
+    feedbackHint.setJustification (juce::Justification::topLeft);
 
     const auto mode = theme::modeFromId (settings.themeMode.toStdString());
     themeControl.setSelectedIndex (mode == theme::Mode::light ? 1 : mode == theme::Mode::highContrast ? 2 : 0,
@@ -188,7 +220,7 @@ SettingsPanel::SettingsPanel (UiSettings initial) : settings (std::move (initial
         addAndMakeVisible (s);
     }
 
-    theme::Argb custom = 0xFF5B8CFF;
+    theme::Argb custom = theme::defaultCustomAccent;
     theme::parseHex (settings.customAccent.toStdString(), custom);
     customSwatch.setColour (juce::Colour (custom));
     customSwatch.onClick = [this]
@@ -214,7 +246,7 @@ SettingsPanel::SettingsPanel (UiSettings initial) : settings (std::move (initial
     rebuildToolbarRows();
     syncAccentButtons();
     customHint.setJustification (juce::Justification::topLeft);
-    setSize (580, 400);
+    setSize (metrics().settingsWidth, metrics().settingsBodyHeight);
 }
 
 void SettingsPanel::rebuildToolbarRows()
@@ -300,37 +332,51 @@ void SettingsPanel::paint (juce::Graphics&) {}
 void SettingsPanel::resized()
 {
     const auto& m = metrics();
+    const int swatch = m.rowHeight + m.space2 - 2;
     auto r = getLocalBounds();
-    auto left = r.removeFromLeft (r.getWidth() / 2 + 20);
+    auto left = r.removeFromLeft (r.getWidth() / 2 + m.space4);
     r.removeFromLeft (m.space5);
 
-    themeLabel.setBounds (left.removeFromTop (20));
-    left.removeFromTop (m.space2);
-    themeControl.setBounds (left.removeFromTop (36));
+    auto caption = [&m] (TextLabel& l, juce::Rectangle<int>& area)
+    {
+        l.setBounds (area.removeFromTop (m.captionHeight));
+        area.removeFromTop (m.space2);
+    };
+
+    caption (themeLabel, left);
+    themeControl.setBounds (left.removeFromTop (m.inputHeight + m.space1));
     left.removeFromTop (m.space5);
 
-    accentLabel.setBounds (left.removeFromTop (20));
-    left.removeFromTop (m.space2);
-    auto sw = left.removeFromTop (34);
+    caption (accentLabel, left);
+    auto sw = left.removeFromTop (swatch);
     for (auto* s : swatches)
     {
-        s->setBounds (sw.removeFromLeft (34));
-        sw.removeFromLeft (4);
+        s->setBounds (sw.removeFromLeft (swatch));
+        sw.removeFromLeft (m.space1);
     }
-    customSwatch.setBounds (sw.removeFromLeft (34));
+    customSwatch.setBounds (sw.removeFromLeft (swatch));
     left.removeFromTop (m.space3);
-    picker.setBounds (left.removeFromTop (180).withWidth (juce::jmin (left.getWidth(), 300)));
-    customHint.setBounds (left.removeFromTop (40));
+    picker.setBounds (left.removeFromTop (m.labelColumn + m.space6 * 2 - m.space1).withWidth (juce::jmin (left.getWidth(), m.labelColumn * 5 / 2)));
+    customHint.setBounds (left.removeFromTop (m.inputHeight + m.space3));
+    left.removeFromTop (m.space4);
 
-    toolbarLabel.setBounds (r.removeFromTop (20));
-    r.removeFromTop (m.space2);
+    caption (sizeLabel, left);
+    sizeControl.setBounds (left.removeFromTop (m.inputHeight + m.space1).withWidth (juce::jmin (left.getWidth(), sizeControl.getIdealWidth())));
+
+    caption (toolbarLabel, r);
     for (auto* row : toolbarRows)
     {
-        row->setBounds (r.removeFromTop (30));
-        r.removeFromTop (2);
+        row->setBounds (r.removeFromTop (m.inputHeight));
+        r.removeFromTop (m.space1 / 2);
     }
     r.removeFromTop (m.space2);
-    resetToolbar.setBounds (r.removeFromTop (30).withWidth (resetToolbar.getIdealWidth()));
+    resetToolbar.setBounds (r.removeFromTop (m.inputHeight).withWidth (resetToolbar.getIdealWidth()));
+    r.removeFromTop (m.space5);
+
+    caption (feedbackLabel, r);
+    copyFeedback.setBounds (r.removeFromTop (m.inputHeight).withWidth (juce::jmin (r.getWidth(), copyFeedback.getIdealWidth())));
+    r.removeFromTop (m.space2);
+    feedbackHint.setBounds (r.removeFromTop (m.inputHeight * 3));
 }
 
 } // namespace vc::ui

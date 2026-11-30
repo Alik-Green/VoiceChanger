@@ -30,7 +30,11 @@ juce::String ms (int samples, double sr)
     return juce::String (samples * 1000.0 / sr, samples * 1000.0 / sr < 10.0 ? 1 : 0) + " ms";
 }
 
-constexpr int knobW = 92, knobH = 104, rowH = 30, gap = 10;
+// Sizes come from the theme tokens (docs/DESIGN.md).
+int knobWidth() { return metrics().knobWidth; }
+int knobHeight() { return metrics().knobHeight; }
+int controlRowHeight() { return metrics().inputHeight; }
+int controlGap() { return metrics().space3; }
 
 } // namespace
 
@@ -185,35 +189,35 @@ void EffectInspector::tick()
 
 int EffectInspector::getIdealHeight (int width) const
 {
-    int h = 24 + gap;   // latency line + reset
+    int h = 24 + controlGap();   // latency line + reset
     int knobs = 0;
     for (const auto& c : controls)
     {
-        if (c->segments) h += 18 + rowH + gap;
-        else if (c->toggle) h += rowH + gap;
+        if (c->segments) h += 18 + controlRowHeight() + controlGap();
+        else if (c->toggle) h += controlRowHeight() + controlGap();
         else ++knobs;
     }
-    const int perRow = juce::jmax (1, width / knobW);
-    h += ((knobs + perRow - 1) / perRow) * (knobH + gap);
+    const int perRow = juce::jmax (1, width / knobWidth());
+    h += ((knobs + perRow - 1) / perRow) * (knobHeight() + controlGap());
     return h;
 }
 
 void EffectInspector::resized()
 {
     auto r = getLocalBounds();
-    auto top = r.removeFromTop (24);
+    auto top = r.removeFromTop (metrics().space5);
     resetButton.setBounds (top.removeFromRight (resetButton.getIdealWidth()));
-    top.removeFromRight (gap);
+    top.removeFromRight (controlGap());
     latencyLabel.setBounds (top);
-    r.removeFromTop (gap);
+    r.removeFromTop (controlGap());
 
     // Choices and toggles first (they change what the knobs do), then knobs.
     for (auto& c : controls)
         if (c->segments)
         {
-            c->caption->setBounds (r.removeFromTop (18));
-            c->segments->setBounds (r.removeFromTop (rowH).withWidth (juce::jmin (r.getWidth(), juce::jmax (c->segments->getMinimumWidth(), c->segments->getIdealWidth()))));
-            r.removeFromTop (gap);
+            c->caption->setBounds (r.removeFromTop (metrics().captionHeight));
+            c->segments->setBounds (r.removeFromTop (controlRowHeight()).withWidth (juce::jmin (r.getWidth(), juce::jmax (c->segments->getMinimumWidth(), c->segments->getIdealWidth()))));
+            r.removeFromTop (controlGap());
         }
     auto toggles = r.removeFromTop (0);
     bool anyToggle = false;
@@ -222,20 +226,20 @@ void EffectInspector::resized()
         {
             if (! anyToggle)
             {
-                toggles = r.removeFromTop (rowH);
-                r.removeFromTop (gap);
+                toggles = r.removeFromTop (controlRowHeight());
+                r.removeFromTop (controlGap());
                 anyToggle = true;
             }
             c->toggle->setBounds (toggles.removeFromLeft (c->toggle->getIdealWidth()));
-            toggles.removeFromLeft (gap);
+            toggles.removeFromLeft (controlGap());
         }
-    const int perRow = juce::jmax (1, r.getWidth() / knobW);
+    const int perRow = juce::jmax (1, r.getWidth() / knobWidth());
     int i = 0;
     for (auto& c : controls)
         if (c->knob)
         {
             const int col = i % perRow, row = i / perRow;
-            c->knob->setBounds (r.getX() + col * knobW, r.getY() + row * (knobH + gap), knobW, knobH);
+            c->knob->setBounds (r.getX() + col * knobWidth(), r.getY() + row * (knobHeight() + controlGap()), knobWidth(), knobHeight());
             ++i;
         }
 }

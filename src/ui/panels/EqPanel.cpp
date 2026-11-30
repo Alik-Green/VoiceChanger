@@ -38,7 +38,7 @@ const char* shortName (int b)
 //==============================================================================
 juce::Rectangle<float> EqCurve::plotArea() const
 {
-    return getLocalBounds().toFloat().reduced (1.0f).withTrimmedLeft (34.0f).withTrimmedBottom (20.0f).withTrimmedTop (8.0f).withTrimmedRight (10.0f);
+    return getLocalBounds().toFloat().reduced (1.0f).withTrimmedLeft ((float) (metrics().inputHeight + metrics().space1)).withTrimmedBottom ((float) (metrics().space4 + metrics().space1)).withTrimmedTop ((float) metrics().space2).withTrimmedRight ((float) (metrics().space2 + metrics().space0));
 }
 
 float EqCurve::xForFreq (float f) const
@@ -98,7 +98,7 @@ void EqCurve::paint (juce::Graphics& g)
     g.fillRoundedRectangle (bounds, t.m().radiusControl);
 
     const auto r = plotArea();
-    g.setFont (t.font (10.5f));
+    g.setFont (t.tiny());
 
     for (float f : { 20.0f, 50.0f, 100.0f, 200.0f, 500.0f, 1000.0f, 2000.0f, 5000.0f, 10000.0f, 20000.0f })
     {
@@ -169,7 +169,7 @@ void EqCurve::paint (juce::Graphics& g)
             g.setColour (col (Role::textSecondary));
             g.drawEllipse (circle.reduced (0.75f), 1.5f);
         }
-        g.setFont (t.font (9.5f, true));
+        g.setFont (t.tiny (true));
         g.drawText (shortName (b), circle, juce::Justification::centred);
         if (sel)
         {
@@ -325,7 +325,7 @@ void EqBandStrip::paint (juce::Graphics& g)
 void EqBandStrip::resized()
 {
     auto r = getLocalBounds().reduced (metrics().space2);
-    enable.setBounds (r.removeFromTop (28));
+    enable.setBounds (r.removeFromTop (metrics().rowHeight));
     r.removeFromTop (metrics().space2);
     std::vector<Knob*> knobs;
     for (auto* k : { freq.get(), gain.get(), q.get() })
@@ -334,7 +334,7 @@ void EqBandStrip::resized()
     // Stack vertically when narrow, otherwise share the row.
     const int each = r.getHeight() / 3;
     for (auto* k : knobs)
-        k->setBounds (r.removeFromTop (each).reduced (0, 2));
+        k->setBounds (r.removeFromTop (each).reduced (0, metrics().space0));
 }
 
 //==============================================================================
@@ -432,14 +432,14 @@ void EqPanel::resized()
 {
     const auto& m = metrics();
     auto r = getLocalBounds();
-    auto header = r.removeFromTop (34);
-    latencyNote.setBounds (header.removeFromLeft (110));
+    auto header = r.removeFromTop ((metrics().inputHeight + metrics().space1));
+    latencyNote.setBounds (header.removeFromLeft (metrics().labelColumn));
     reset.setBounds (header.removeFromRight (reset.getIdealWidth()));
     header.removeFromRight (m.space2);
     bypass.setBounds (header.removeFromRight (bypass.getIdealWidth()));
 
     r.removeFromTop (m.space3);
-    const int stripH = juce::jlimit (200, 300, r.getHeight() / 2);
+    const int stripH = juce::jlimit (m.eqBandStripMin, m.eqBandStripMax, r.getHeight() / 2);
     auto bands = r.removeFromBottom (stripH);
     r.removeFromBottom (m.space3);
     curve.setBounds (r);

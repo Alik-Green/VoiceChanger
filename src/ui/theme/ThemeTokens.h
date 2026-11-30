@@ -24,19 +24,81 @@ struct Palette
     Argb success, warning, danger;
     Argb focusRing;
     Argb meterLow, meterMid, meterHigh, meterBackground;
+    // Track identity colours (Mixer rows, clip blocks, chain cards)
+    Argb trackMic, trackSoundboard, trackOutput;
+    Argb scrim;                   // modal backdrop (with alpha)
+    Argb shadow;                  // drop shadows (with alpha)
+    Argb brandA, brandB, brandC;  // the "add effect" gradient + brand mark
+    Argb onColour;                // icons/handles drawn on top of saturated colour (gradients, the colour picker)
+    Argb onColourOutline;         // outline that keeps a handle visible on light colours
 };
 
-/** Shape and spacing tokens (px at 100% scale). */
+/**
+    Shape, spacing, typography and layout tokens (px at 100 % UI scale; the UI
+    scale setting multiplies everything). Views take every size from here, so a
+    restyle is a token change (see docs/DESIGN.md).
+*/
 struct Metrics
 {
+    // Shape
     float radiusControl = 6.0f;
     float radiusCard = 10.0f;
+    float radiusPill = 999.0f;     // fully rounded (chips, badges)
     float divider = 1.0f;
-    int space1 = 4, space2 = 8, space3 = 12, space4 = 16, space5 = 24;
+    float focusRingWidth = 1.5f;
+
+    // Spacing scale
+    int space0 = 2, space1 = 4, space2 = 8, space3 = 12, space4 = 16, space5 = 24, space6 = 32;
+
+    // Typography (family: "" = system UI font, Segoe UI on Windows)
+    std::string fontFamily;
+    std::string fontFamilyMono;    // "" = platform monospace
+    float fontTiny = 10.5f, fontSmall = 12.0f, fontBody = 13.5f, fontTitle = 16.0f, fontDisplay = 22.0f;
+
+    // Icons
+    float iconSmall = 14.0f, iconMedium = 18.0f, iconLarge = 26.0f;
+
+    // Controls
     int rowHeight = 28;            // standard control height
+    int inputHeight = 30;          // text fields, dropdowns
+    int iconButton = 28;           // square icon buttons
+    int captionHeight = 18;        // small caps captions above a control
+    int labelColumn = 120;         // form label column width
+
+    // Window shell
+    int windowWidth = 1180, windowHeight = 760, windowMinWidth = 900, windowMinHeight = 600;
+    int topBarHeight = 52;
+    int statusBarHeight = 30;
+    int sideStripWidth = 150;      // master strip (meters + master fader)
+    int brandWidth = 170;
+    int bannerHeight = 56;
+    int chipWidth = 92;            // top-bar toggle chips
+    int meterWidth = 26;
+
+    // Dialogs
+    int dialogMinWidth = 360, dialogTitleHeight = 56, dialogFooterHeight = 64, dialogButtonMinWidth = 96;
+    int settingsWidth = 640, settingsBodyHeight = 600, tabsHeight = 34;
+
+    // Mixer
     int trackHeaderWidth = 260;
-    float fontSmall = 12.0f, fontBody = 13.5f, fontTitle = 16.0f, fontDisplay = 22.0f;
+    int trackRowMin = 104, trackRowMax = 210;
+    // Clip blocks: tinted fill = track hue with saturation x clipSat* and HSV value clipFill*
+    float clipFillDark = 0.27f, clipFillLight = 0.97f;
+    float clipSatDark = 0.6f, clipSatLight = 0.2f;
+    int mixerSidePanelMin = 220, mixerSidePanelMax = 320, latencyCardMax = 380;
+
+    // Voice
+    int chainColumnMin = 280, chainColumnMax = 360;
+    int chainRowHeight = 54, chainEndpointHeight = 30, chainConnectorGap = 10;
+    int knobWidth = 92, knobHeight = 104;
+    int eqBandStripMin = 200, eqBandStripMax = 300;
+
+    // Graph
+    float graphPaletteWidth = 220.0f, graphNodeWidth = 150.0f, graphNodeHeight = 64.0f, graphGrid = 24.0f;
 };
+
+/** Initial value of the custom accent picker. */
+constexpr Argb defaultCustomAccent = 0xFF5B8CFFu;
 
 struct AccentPreset
 {
