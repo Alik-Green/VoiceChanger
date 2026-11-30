@@ -8,6 +8,8 @@ add_executable(vc_tests
   test_persistence.cpp
   test_effects.cpp
   test_devices.cpp
+  test_soundboard.cpp
+  test_library.cpp
 )
 target_link_libraries(vc_tests PRIVATE VoiceChanger::vc_core)
 target_include_directories(vc_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -55,6 +57,19 @@ set(VC_TEST_CASES
   time_based_parameters_mean_the_same_thing_at_every_rate
   pitch_shift_sweep_lands_on_the_target_pitch
   block_time_stats_and_min_buffer_recommendation
+  offline_resampler_keeps_tones_and_rejects_aliases
+  soundboard_decodes_wav_flac_ogg_aiff_and_reports_bad_files
+  soundboard_rejects_clips_longer_than_the_limit
+  soundboard_plays_the_exact_samples_with_trim_fades_and_gain
+  soundboard_modes_stop_and_voice_stealing_never_click
+  soundboard_converts_clips_to_the_device_rate_off_the_audio_thread
+  soundboard_render_does_not_allocate_and_replaced_clips_outlive_their_voices
+  soundboard_json_round_trip_and_hostile_input
+  soundboard_mixes_into_the_voice_graph_and_stays_bit_exact_when_silent
+  starter_presets_exist_build_valid_graphs_and_report_their_latency
+  library_user_voices_add_rename_duplicate_remove_and_protect_starters
+  library_same_effects_ignores_ids_and_default_values
+  library_json_round_trip_graph_voices_and_hostile_input
   auto_rate_equal_native_rates_open_low_latency_at_that_rate
   auto_rate_differing_rates_name_the_odd_device_and_skip_low_latency
   auto_rate_above_the_cap_is_treated_like_a_mismatch

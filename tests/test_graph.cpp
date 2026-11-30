@@ -142,10 +142,11 @@ TEST (graph_linear_chain_runs_in_place_in_one_buffer)
     rt.prepare (48000.0, 128);
     CHECK (rt.setGraph (twoEqVoice()).empty());
     const auto* plan = rt.getPlan();
-    // mic buffer + one scratch buffer for the unconnected mixer input.
+    // mic buffer + the soundboard's own buffer (mixer input 1).
     CHECK (plan->getNumBuffers() <= 2);
     for (int i = 1; i < plan->getNumSteps(); ++i)
-        if (plan->getExecutionOrder()[(size_t) i] != chain::out)
+        if (plan->getExecutionOrder()[(size_t) i] != chain::out
+            && plan->getExecutionOrder()[(size_t) i] != chain::soundboard)   // a source: no input to reuse
             CHECK (plan->isStepInPlace (i));
 }
 
