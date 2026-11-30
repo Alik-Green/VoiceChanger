@@ -7,8 +7,9 @@ A low-latency desktop voice changer and soundboard for Windows, written in C++20
 > callback with **zero added latency** when no latency-adding effect is on. There are 11 voice effects
 > (including a 4-mode pitch shifter), automatic device and rate selection with explained
 > fallbacks, a themeable UI (Dark, Light, High contrast; accent; UI size), and a one-click
-> feedback report. The soundboard, presets and graph editor arrive in later phases (see
-> [Roadmap](#roadmap)).
+> feedback report, a soundboard (pads, trim, fades, loop, resampled to the device rate off the
+> audio thread) and **My Library** with starter voices. Monitoring, the graph editor and global
+> hotkeys arrive in later phases (see [Roadmap](#roadmap)).
 >
 > Docs: [testing checklist](docs/TESTING.md) · [design system / restyling](docs/DESIGN.md) ·
 > [decisions](docs/DECISIONS.md) · [backlog](docs/TODO.md)
@@ -287,7 +288,7 @@ The CMake option `VC_ENABLE_ASIO` is **OFF**, and released builds contain no ASI
 
 ## MP3 support
 
-The soundboard (Phase 5) decodes MP3 with **JUCE's own MP3 decoder** (`JUCE_USE_MP3AUDIOFORMAT=1`),
+The soundboard decodes MP3 with **JUCE's own MP3 decoder** (`JUCE_USE_MP3AUDIOFORMAT=1`),
 which is covered by the JUCE licence. JUCE ships it with a disclaimer that it is not guaranteed to
 be free of third-party IP claims, and that enabling it is at your own risk. The key MP3 patents are
 widely reported to have expired by 2017. This is not legal advice: if you distribute the app
@@ -325,7 +326,7 @@ The live path is a small node graph, compiled into a flat plan for the audio thr
   Stage 2). The plan reports each mismatch (`computeCompensationReport`).
 
 Built-in node types: `input`, `output`, `eq`, `mixer`, `add`, `limiter`, the voice effects below,
-and `soundboard_source` (Phase 5). A disabled "Neural Voice (coming soon)" entry is
+and `soundboard_source` (at most one per graph). A disabled "Neural Voice (coming soon)" entry is
 registered for the Stage 2 graph editor.
 
 **Voices and effects.** A voice is `Mic → effect 1 → … → effect N → Mixer (+ soundboard) →
@@ -345,8 +346,8 @@ Graph JSON (`schemaVersion` 2):
 
 Schema 1 had fixed `in_eq` / `out_eq` nodes. The v1 → v2 migration keeps each one that had a
 band switched on as an Equalizer effect (`eq_1`, `eq_2`, in that order) and drops flat ones (they
-were skipped anyway). The old Output EQ now sits before the mixer, which sounds the same while
-there is no soundboard (Phase 5).
+were skipped anyway). The old Output EQ now sits before the mixer, which sounds the same with an
+empty soundboard.
 
 ### Voice effects
 
@@ -412,8 +413,15 @@ radii and spacing come from design tokens (`src/ui/theme/ThemeTokens.*`); nothin
   with a header holding mute, meter and level, and the latency card), **Voice** (the effect
   chain: add from the catalogue, switch off, reorder, remove; the selected effect's settings on
   the right, e.g. the full EQ editor),
-  **Soundboard** (Phase 5) and **Graph** (read-only view of the live audio graph; the editor
-  is planned for Stage 2).
+  **Soundboard** (pads with waveforms; drop files or **Add sounds**; per pad: name, trim, fades,
+  volume, restart / overlap / toggle, loop, colour; keys 1-9 and 0 play the first ten, Esc stops
+  all) and **Graph** (read-only view of the live audio graph; the editor is Stage 2 Phase 6).
+- **My Library** (top of the Voice view): starter voices (Clean, Deep Voice, Chipmunk, Subtle
+  Shift, Off-pitch; read-only, values untuned estimates) and your own voices. "Modified" shows
+  when the live chain differs; Save, Save as, Rename, Duplicate, Delete, Revert. Saved in
+  `library.json`.
+- **Add effect** opens the catalogue: search by name, category or description, filter by
+  category chips. **F1** lists the in-app shortcuts.
 - **Master meter strip** on the right: input and output peak meters with a dB scale, peak hold
   and a clip indicator (click to reset).
 - **Status bar**: device, sample rate, buffer, CPU, latency breakdown, tier and dropouts.
@@ -434,11 +442,9 @@ files from older versions are migrated on load (a one-time `.v<N>.bak` copy is k
 |---|---|
 | 1 (done, `v0.0.1-alpha.1`) | Repo, CI, release pipeline, device layer, Tier A passthrough, meters, latency readout, `--selftest` |
 | 2 (done, `v0.1.0-alpha.1`) | Graph core: `IAudioNode`, `NodeGraph`, compiled plan, registry, JSON, branching test |
-| 3 (in progress) | Input/Output parametric EQ UI (curve + bands), graph values persisted; new flat UI (Stage 2 Part A) |
-| 4 | Pitch Shift (Signalsmith Stretch) with latency/quality modes, effect library |
-| 5 | Soundboard: MP3/WAV/FLAC/OGG/AIFF, pads, voice pool, limiter, faders |
-| 6 | Latency audit, polish, `v0.1.0` |
-| Stage 2 | UI design system, more effects, monitoring, graph engine + editor, global hotkeys (plan in [docs/TODO.md](docs/TODO.md)) |
+| 3 (done) | Parametric EQ UI (curve + bands), graph values persisted |
+| 4 (done) | Pitch Shift (Signalsmith Stretch) with latency/quality modes |
+| Stage 2 (in progress) | Effects (`v0.2.0-alpha.1`), devices (`alpha.2`), design system (`alpha.3`), pitch worst case (`alpha.4`), soundboard + My Library + catalogue (`alpha.5`); next: monitoring, graph engine + editor, global hotkeys, audit (plan in [docs/TODO.md](docs/TODO.md)) |
 
 Ideas for later, such as multi-channel routing and per-app input channels, are in
 [docs/TODO.md](docs/TODO.md).

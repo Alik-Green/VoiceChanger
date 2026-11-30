@@ -8,6 +8,10 @@
 
 namespace vc::ui {
 
+/** Single-line text field look: body font, text vertically centred, side
+    indent from the spacing tokens. Colours come from the look-and-feel. */
+void styleTextField (juce::TextEditor& editor);
+
 /** Rotary knob with a caption and value text. Double-click resets to default. */
 class Knob final : public juce::Component
 {

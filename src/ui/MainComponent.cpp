@@ -6,6 +6,8 @@
 #include "ui/panels/DevicePanel.h"
 #include "graph/VoiceChain.h"
 #include "ui/panels/GraphView.h"
+#include "ui/panels/SoundboardPanel.h"
+#include "ui/Shortcuts.h"
 #include "ui/panels/SettingsDialog.h"
 #include "ui/panels/SettingsPanel.h"
 #include "ui/panels/VoicePanel.h"
@@ -89,32 +91,61 @@ public:
 class MainComponent::SoundboardContent final : public juce::Component
 {
 public:
-    SoundboardContent()
+    explicit SoundboardContent (SoundboardEngine& e) : engine (e)
     {
-        placeholder.setBody ("Pads, hotkeys and drag-and-drop arrive in Phase 2. The soundboard mixes in with zero added mic latency.");
-        placeholder.setDashed (true);
-        addAndMakeVisible (placeholder);
-        for (int i = 0; i < 3; ++i)
+        empty.setBody ("No sounds yet. Open the soundboard to add MP3, WAV, FLAC, OGG or AIFF files. "
+                       "Sounds mix in with zero added mic latency.");
+        empty.setDashed (true);
+        addAndMakeVisible (empty);
+        open.onClick = [this] { if (onOpen) onOpen(); };
+        addAndMakeVisible (open);
+    }
+    void update()
+    {
+        const auto pads = engine.getPads();
+        const int shown = std::min ((int) pads.size(), maxTiles());
+        if (shown != tiles.size())
         {
-            auto* c = clips.add (new ClipBlock ({}, Role::trackSoundboard, (float) i * 0.07f));
-            c->setWaveformSeed (11 + i * 7);
-            c->setAlpha (0.35f);
-            addAndMakeVisible (c);
+            tiles.clear();
+            for (int i = 0; i < shown; ++i)
+            {
+                auto* t = tiles.add (new PadTile (i + 1));
+                t->setCompact (true);
+                t->onPlay = [this, i] { const auto p = engine.getPads(); if (i < (int) p.size()) engine.play (p[(size_t) i].settings.id); };
+                addAndMakeVisible (t);
+            }
+            resized();
         }
+        for (int i = 0; i < shown; ++i)
+            tiles[i]->setInfo (pads[(size_t) i]);
+        empty.setVisible (pads.empty());
+    }
+    int maxTiles() const
+    {
+        const auto& m = metrics();
+        return std::max (1, (getWidth() - open.getIdealWidth() - m.space2) / (m.padMinWidth * 3 / 4 + m.space2));
     }
     void resized() override
     {
+        const auto& m = metrics();
         auto r = getLocalBounds();
-        placeholder.setBounds (r.removeFromLeft (r.getWidth() * 55 / 100));
-        for (auto* c : clips)
+        open.setBounds (r.removeFromRight (open.getIdealWidth()).withSizeKeepingCentre (open.getIdealWidth(), m.rowHeight));
+        r.removeFromRight (m.space2);
+        empty.setBounds (r);
+        const int n = std::max (1, tiles.size());
+        const int w = std::min (m.padMinWidth, (r.getWidth() - (n - 1) * m.space2) / n);
+        const int h = std::min (r.getHeight(), m.padHeight);
+        for (auto* t : tiles)
         {
-            r.removeFromLeft (metrics().space2);
-            c->setBounds (r.removeFromLeft ((r.getWidth() - metrics().space2 * (clips.size() - 1 - clips.indexOf (c)))
-                                            / (clips.size() - clips.indexOf (c))));
+            t->setBounds (r.removeFromLeft (w).withSizeKeepingCentre (w, h));
+            r.removeFromLeft (m.space2);
         }
     }
-    ClipBlock placeholder { "Soundboard", Role::trackSoundboard };
-    juce::OwnedArray<ClipBlock> clips;
+    SoundboardEngine& engine;
+    ClipBlock empty { "Soundboard", Role::trackSoundboard };
+    PushButton open { "Open soundboard", PushButton::Kind::ghost, Icon::grid };
+    juce::OwnedArray<PadTile> tiles;
+    std::function<void()> onOpen;
 };
 
 class MainComponent::OutputContent final : public juce::Component
@@ -193,7 +224,8 @@ MainComponent::MainComponent (AudioEngine& e)
         voicePanel->refresh();
         updateTrackContent();
     };
-    stopAllButton.setTooltip ("Stops all soundboard clips (soundboard arrives in Phase 2)");
+    stopAllButton.setTooltip ("Stop every soundboard sound (Esc)");
+    stopAllButton.onClick = [this] { engine.getSoundboard().stopAll(); };
     stopAllButton.setEnabled (false);
     latencyChip.setJustification (juce::Justification::centred);
     latencyChip.setTip ("Total latency: input + app + output. Device values are reported by the driver.");
@@ -239,7 +271,8 @@ MainComponent::MainComponent (AudioEngine& e)
             safe->refreshMicList();
         });
     };
-    sbContent = std::make_unique<SoundboardContent>();
+    sbContent = std::make_unique<SoundboardContent> (engine.getSoundboard());
+    sbContent->onOpen = [this] { setWorkspace (Workspace::soundboard); };
     outContent = std::make_unique<OutputContent>();
 
     micHeader.meter().setSource (&engine.getInputMeter());
@@ -247,7 +280,7 @@ MainComponent::MainComponent (AudioEngine& e)
     outHeader.meter().setSource (&engine.getOutputMeter());
     micHeader.setSubtitle ("Input level");
     micHeader.muteButton().setTooltip ("Mute the microphone (the soundboard still plays)");
-    sbHeader.setSubtitle ("Coming in Phase 2");
+    sbHeader.setSubtitle ("Sound level");
     outHeader.setSubtitle ("Master level");
     sbHeader.setShowMute (false);
     outHeader.setShowMute (false);
@@ -271,16 +304,8 @@ MainComponent::MainComponent (AudioEngine& e)
     voicePage.addAndMakeVisible (*voicePanel);
 
     // --- Soundboard workspace ---------------------------------------------
-    padsCard.setSubtitle ("Arrives in Phase 2");
-    for (int i = 0; i < 8; ++i)
-    {
-        auto* p = padPlaceholders.add (new ClipBlock ("Pad " + juce::String (i + 1), Role::trackSoundboard));
-        p->setDashed (true);
-        if (i == 0)
-            p->setBody ("Drop MP3, WAV, FLAC, OGG or AIFF files here (Phase 2).");
-        padsCard.addAndMakeVisible (p);
-    }
-    soundboardPage.addAndMakeVisible (padsCard);
+    soundboardPanel = std::make_unique<SoundboardPanel> (engine.getSoundboard(), dialogs);
+    soundboardPage.addAndMakeVisible (*soundboardPanel);
 
     // --- Graph workspace ---------------------------------------------------
     graphView = std::make_unique<GraphView> (engine.getGraph());
@@ -344,6 +369,10 @@ void MainComponent::setWorkspace (Workspace w, bool persist)
     graphPage.setVisible (w == Workspace::graph);
     if (w == Workspace::graph)
         graphView->refresh();
+    if (w == Workspace::soundboard)
+        soundboardPanel->tick();
+    if (w == Workspace::mixer)
+        sbContent->update();
     if (persist && ui.workspace != workspaceId (w))
     {
         ui.workspace = workspaceId (w);
@@ -531,6 +560,15 @@ void MainComponent::timerCallback()
 
     for (auto* m : { &inMeter, &outMeter, &micHeader.meter(), &sbHeader.meter(), &outHeader.meter() })
         m->tick();
+
+    if (tickCount % 2 == 0)
+    {
+        stopAllButton.setEnabled (engine.getSoundboard().isAnyPlaying());
+        if (workspace == Workspace::soundboard)
+            soundboardPanel->tick();
+        if (workspace == Workspace::mixer)
+            sbContent->update();
+    }
 
     if (++tickCount % 6 == 0)
     {
@@ -963,16 +1001,114 @@ void MainComponent::resized()
     // Voice
     voicePanel->setBounds (voicePage.getLocalBounds());
     // Soundboard
-    {
-        padsCard.setBounds (soundboardPage.getLocalBounds());
-        auto pc = padsCard.getContentBounds();
-        const int cols = 4, rows = 2;
-        const int w = (pc.getWidth() - (cols - 1) * m.space3) / cols;
-        const int h = juce::jmin (m.trackRowMax, (pc.getHeight() - (rows - 1) * m.space3) / rows);
-        for (int i = 0; i < padPlaceholders.size(); ++i)
-            padPlaceholders[i]->setBounds (pc.getX() + (i % cols) * (w + m.space3), pc.getY() + (i / cols) * (h + m.space3), w, h);
-    }
+    soundboardPanel->setBounds (soundboardPage.getLocalBounds());
     graphView->setBounds (graphPage.getLocalBounds());
+}
+
+//==============================================================================
+void MainComponent::parentHierarchyChanged()
+{
+    // Keys bubble up from the focused child; with nothing focused, take focus
+    // here so the in-app shortcuts work right after launch.
+    setWantsKeyboardFocus (true);
+    if (isShowing() && ! preview)
+        juce::MessageManager::callAsync (
+            [safe = juce::Component::SafePointer<MainComponent> (this)]
+            {
+                if (safe != nullptr && safe->isShowing() && juce::Component::getCurrentlyFocusedComponent() == nullptr)
+                    safe->grabKeyboardFocus();
+            });
+}
+
+bool MainComponent::keyPressed (const juce::KeyPress& k)
+{
+    if (dialogs.isOpen())
+        return false;
+    const auto mods = k.getModifiers();
+    const int code = k.getKeyCode();
+
+    if (mods.isCommandDown() && ! mods.isShiftDown() && ! mods.isAltDown())
+    {
+        if (code >= '1' && code <= '4')
+        {
+            setWorkspace ((Workspace) (code - '1'));
+            return true;
+        }
+        if (code == 'B' || code == 'b')
+        {
+            setGlobalBypass (! engine.isBypassed());
+            return true;
+        }
+        if (code == 'M' || code == 'm')
+        {
+            engine.setMuted (! engine.isMuted());
+            return true;
+        }
+        if (code == 'S' || code == 's')
+        {
+            setWorkspace (Workspace::voice);
+            voicePanel->saveToLibrary();
+            return true;
+        }
+        if (code == ',')
+        {
+            showSettings();
+            return true;
+        }
+        return false;
+    }
+    if (code == juce::KeyPress::F1Key)
+    {
+        showShortcuts();
+        return true;
+    }
+    if (code == juce::KeyPress::escapeKey)
+    {
+        engine.getSoundboard().stopAll();
+        return true;
+    }
+    if (! mods.isAnyModifierKeyDown() && code >= '0' && code <= '9')
+    {
+        soundboardPanel->triggerPad (code == '0' ? 9 : code - '1');
+        return true;
+    }
+    return false;
+}
+
+void MainComponent::showShortcuts()
+{
+    class List final : public juce::Component
+    {
+    public:
+        List()
+        {
+            const auto& m = metrics();
+            setSize (m.dialogMinWidth + m.space6 * 3, (int) inAppShortcuts().size() * (m.rowHeight + m.space1) + m.captionHeight * 3);
+        }
+        void paint (juce::Graphics& g) override
+        {
+            const auto& m = metrics();
+            int y = 0;
+            for (const auto& s : inAppShortcuts())
+            {
+                auto row = juce::Rectangle<int> (0, y, getWidth(), m.rowHeight);
+                auto keys = row.removeFromLeft (m.labelColumn + m.space5);
+                g.setColour (col (Role::raised));
+                g.fillRoundedRectangle (keys.reduced (0, m.space0).toFloat(), m.radiusControl);
+                g.setColour (col (Role::text));
+                g.setFont (Theme::get().mono());
+                g.drawText (s.keys, keys.reduced (m.space2, 0), juce::Justification::centredLeft);
+                g.setFont (Theme::get().body());
+                g.drawText (s.action, row.withTrimmedLeft (m.space3), juce::Justification::centredLeft);
+                y += m.rowHeight + m.space1;
+            }
+            g.setColour (col (Role::textSecondary));
+            g.setFont (Theme::get().small());
+            g.drawFittedText ("These work while the VoiceChanger window has focus.",
+                              juce::Rectangle<int> (0, y + m.space2, getWidth(), m.captionHeight * 2), juce::Justification::topLeft, 2, 1.0f);
+        }
+    };
+    dialogs.show ("Keyboard shortcuts", std::make_unique<List>(), { { "Close", PushButton::Kind::primary, {} } });
 }
 
 } // namespace vc::ui

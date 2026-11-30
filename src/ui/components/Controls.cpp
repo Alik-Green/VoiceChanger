@@ -77,6 +77,13 @@ ToggleChip::ToggleChip (juce::String text, Icon i) : juce::Button (text), icon (
     setClickingTogglesState (true);
 }
 
+void styleTextField (juce::TextEditor& e)
+{
+    e.setFont (Theme::get().body());
+    e.setJustification (juce::Justification::centredLeft);
+    e.setIndents (metrics().space2, 0);
+}
+
 int ToggleChip::getIdealWidth() const
 {
     if (compact)

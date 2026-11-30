@@ -123,11 +123,10 @@ endif()
 # --- vc_juce: JUCE modules compiled once -------------------------------------
 add_library(vc_juce STATIC)
 
-set(VC_JUCE_MODULES juce::juce_core juce::juce_audio_basics)
+set(VC_JUCE_MODULES juce::juce_core juce::juce_audio_basics juce::juce_audio_formats)
 if(VC_BUILD_APP)
   list(APPEND VC_JUCE_MODULES
     juce::juce_events
-    juce::juce_audio_formats
     juce::juce_audio_devices
     juce::juce_graphics
     juce::juce_gui_basics)
@@ -190,13 +189,16 @@ add_library(vc_core STATIC
   src/graph/NodeRegistry.cpp
   src/graph/GraphPersistence.cpp
   src/graph/VoiceChain.cpp
+  src/graph/VoiceLibrary.cpp
   src/graph/NodeBenchmark.cpp
   src/nodes/BasicNodes.cpp
   src/nodes/ParametricEqNode.cpp
   src/nodes/EffectNode.cpp
   src/nodes/Effects.cpp
+  src/nodes/PitchShifters.cpp
   src/nodes/PitchShiftNode.cpp
   src/nodes/PitchBufferAdvice.cpp
+  src/sound/SoundboardEngine.cpp
   src/ui/theme/ThemeTokens.cpp   # GUI-free design tokens (unit-tested)
 )
 add_library(VoiceChanger::vc_core ALIAS vc_core)
@@ -239,6 +241,7 @@ if(VC_BUILD_APP)
     src/ui/components/Meter.cpp
     src/ui/components/Controls.cpp
     src/ui/components/Overlays.cpp
+    src/ui/components/Catalogue.cpp
     src/ui/components/Tracks.cpp
     src/ui/components/Chrome.cpp
     src/ui/panels/DevicePanel.cpp
@@ -247,6 +250,8 @@ if(VC_BUILD_APP)
     src/ui/panels/SettingsPanel.cpp
     src/ui/panels/SettingsDialog.cpp
     src/ui/panels/VoicePanel.cpp
+    src/ui/panels/LibraryStrip.cpp
+    src/ui/panels/SoundboardPanel.cpp
     src/ui/panels/EffectInspector.cpp
   )
   target_link_libraries(VoiceChanger PRIVATE VoiceChanger::vc_core)

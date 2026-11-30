@@ -146,6 +146,12 @@ std::string NodeGraph::validate (const NodeRegistry& registry) const
             return "bad input port " + formatPort (c.to, false);
     }
 
+    int soundboards = 0;
+    for (const auto& node : nodes)
+        soundboards += node.type == "soundboard_source" ? 1 : 0;
+    if (soundboards > 1)
+        return "a graph can contain only one Soundboard node";
+
     if (hasCycle())
         return "graph contains a cycle";
     return {};

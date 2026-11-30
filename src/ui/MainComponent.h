@@ -15,6 +15,7 @@
 namespace vc::ui {
 
 class GraphView;
+class SoundboardPanel;
 class VoicePanel;
 
 /**
@@ -46,6 +47,7 @@ public:
     /** The Settings dialog (Audio / General tabs). */
     void showSettings (SettingsTab tab = SettingsTab::audio);
     void showAbout();
+    void closeDialogs() { dialogs.close(); }
     /** Shows the Voice workspace with this effect selected in the inspector. */
     void selectVoiceEffect (const juce::String& effectId);
     /** Copies AudioEngine::getDiagnostics() to the clipboard and confirms with a toast. */
@@ -63,6 +65,13 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    /** In-app shortcuts (see Shortcuts.h); keys bubble up here from focused children. */
+    bool keyPressed (const juce::KeyPress&) override;
+    void parentHierarchyChanged() override;
+    /** The keyboard shortcut list (F1). */
+    void showShortcuts();
+    SoundboardPanel* getSoundboardPanel() noexcept { return soundboardPanel.get(); }
+    VoicePanel* getVoicePanel() noexcept { return voicePanel.get(); }
 
     static juce::String workspaceId (Workspace w);
     static Workspace workspaceFromId (const juce::String& id);
@@ -135,8 +144,7 @@ private:
     void setGlobalBypass (bool b);
 
     // Soundboard
-    Card padsCard { "Soundboard" };
-    juce::OwnedArray<ClipBlock> padPlaceholders;
+    std::unique_ptr<SoundboardPanel> soundboardPanel;
 
     // Graph
     std::unique_ptr<GraphView> graphView;

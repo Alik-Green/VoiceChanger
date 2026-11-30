@@ -25,6 +25,9 @@ AudioEngine::AudioEngine (juce::File graphFileToUse, juce::File settingsFileToUs
                           ProbeFactory probes)
     : store (settingsFileToUse == juce::File() ? SettingsStore().getFile() : settingsFileToUse),
       probeFactory (probes ? std::move (probes) : ProbeFactory ([] { return createPlatformDeviceProbe(); })),
+      library (graphFileToUse == juce::File() ? VoiceLibrary::defaultFile()
+                                              : graphFileToUse.getSiblingFile ("library.json")),
+      graph (builtinNodeRegistry(), NodeContext { &soundboard }),
       graphFile (graphFileToUse == juce::File() ? GraphPersistence::defaultFile() : graphFileToUse)
 {
     deviceManager.factory = std::move (deviceTypes);
@@ -34,6 +37,8 @@ AudioEngine::AudioEngine (juce::File graphFileToUse, juce::File settingsFileToUs
         error = graph.setGraph (buildStageOneGraph());   // corrupt values: fall back to defaults
     jassert (error.empty());
     lastSavedGraph = graph.snapshotGraph().toJson();
+    soundboardFile = graphFileToUse == juce::File() ? SoundboardEngine::defaultFile()
+                                                   : graphFile.getSiblingFile ("soundboard.json");
 }
 
 AudioEngine::~AudioEngine()
@@ -45,6 +50,7 @@ AudioEngine::~AudioEngine()
     {
         lastGraphCheck = -1.0e9;
         saveGraphIfChanged (nowSeconds());
+        saveSoundboardIfChanged (true);
     }
 }
 
@@ -74,6 +80,7 @@ void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
     // Called before callbacks start (device stopped), so preparing here is safe.
     // Head-room for drivers that deliver bigger callbacks than advertised; the
     // engine also splits oversized callbacks, so this only affects efficiency.
+    soundboard.prepareAudio (device->getCurrentSampleRate());
     graph.prepare (device->getCurrentSampleRate(), juce::jmax (1024, device->getCurrentBufferSizeSamples()));
 }
 
@@ -363,6 +370,10 @@ void AudioEngine::start()
     deviceManager.addAudioCallback (this);
     deviceManager.addChangeListener (this);
 
+    soundboard.loadFromFile (soundboardFile);
+    savedSoundboardChange = soundboard.getChangeCounter();
+    library.load();
+    savedLibraryChange = library.getChangeCounter();
     lastOpenedSaved = store.load().lastOpened;
     openPreference ("start");   // the preference, every launch (never last session's fallback)
 
@@ -463,6 +474,17 @@ void AudioEngine::saveGraphIfChanged (double now)
         lastSavedGraph = json;
 }
 
+void AudioEngine::saveSoundboardIfChanged (bool force)
+{
+    if (! started || (! force && soundboard.getChangeCounter() == savedSoundboardChange
+                      && library.getChangeCounter() == savedLibraryChange))
+        return;
+    if (soundboard.getChangeCounter() != savedSoundboardChange && soundboard.saveToFile (soundboardFile))
+        savedSoundboardChange = soundboard.getChangeCounter();
+    if (library.getChangeCounter() != savedLibraryChange && library.save())
+        savedLibraryChange = library.getChangeCounter();
+}
+
 void AudioEngine::noteUiFrame (double ms) noexcept
 {
     slowestUiFrameMs = juce::jmax (slowestUiFrameMs, ms);
@@ -561,8 +583,11 @@ void AudioEngine::tick()
 {
     const double t0 = nowSeconds();
     graph.collectGarbage();
+    soundboard.tick();
     const double now = nowSeconds();
     saveGraphIfChanged (now);
+    if (now - lastGraphCheck < 0.05)   // same once-a-second cadence as the graph
+        saveSoundboardIfChanged (false);
     updateInputHealth (now);
     watchdog (now);
     const int xruns = deviceManager.getXRunCount();

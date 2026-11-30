@@ -11,6 +11,8 @@
 #include "core/DeviceOpenPlanner.h"
 #include "core/DeviceProbe.h"
 #include "core/LatencyReport.h"
+#include "sound/SoundboardEngine.h"
+#include "graph/VoiceLibrary.h"
 
 #include <atomic>
 #include <functional>
@@ -125,8 +127,12 @@ public:
 
     StereoLevelMeter& getInputMeter() noexcept { return inputMeter; }
     StereoLevelMeter& getOutputMeter() noexcept { return outputMeter; }
-    /** Soundboard bus meter (fed from Phase 5). */
-    StereoLevelMeter& getSoundboardMeter() noexcept { return soundboardMeter; }
+    /** Pads, decoding and playback (message thread, except its render()). */
+    SoundboardEngine& getSoundboard() noexcept { return soundboard; }
+    /** My Library: starter presets + the user's saved voices (message thread). */
+    VoiceLibrary& getLibrary() noexcept { return library; }
+    /** Soundboard bus meter. */
+    StereoLevelMeter& getSoundboardMeter() noexcept { return soundboard.getMeter(); }
 
     /** UI preferences live in the same settings.json (schema v2). */
     UiSettings getUiSettings() const { return store.loadUiSettings(); }
@@ -222,9 +228,15 @@ private:
     void saveGraphIfChanged (double now);
     void applyBypassToEffects();
 
+    SoundboardEngine soundboard;   // before `graph`: its soundboard node points here
+    VoiceLibrary library;
+    std::uint64_t savedLibraryChange = 0;
+    juce::File soundboardFile;
+    std::uint64_t savedSoundboardChange = 0;
+    void saveSoundboardIfChanged (bool force);
     GraphRuntime graph;
     bool muted = false;
-    StereoLevelMeter inputMeter, outputMeter, soundboardMeter;
+    StereoLevelMeter inputMeter, outputMeter;
     std::atomic<std::uint32_t> callbackCount { 0 };
     std::atomic<int> callbackInputChannels { 0 };
     InputHealth inputHealth;

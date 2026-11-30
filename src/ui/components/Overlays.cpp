@@ -31,9 +31,11 @@ public:
             {
                 auto action = buttonSpecs[i].action;
                 juce::Component::SafePointer<DialogHost> safeHost (&host);
+                const auto* self = this;
                 if (action)
                     action();
-                if (safeHost != nullptr)
+                // Close only this dialog: the action may have opened another one.
+                if (safeHost != nullptr && safeHost->frame.get() == self)
                     safeHost->close();
             };
             addAndMakeVisible (btn);
@@ -103,11 +105,29 @@ DialogHost::DialogHost()
     setWantsKeyboardFocus (true);
 }
 
-DialogHost::~DialogHost() = default;
+DialogHost::~DialogHost()
+{
+    frame = nullptr;
+    retired.clear();
+}
+
+void DialogHost::retireFrame()
+{
+    if (frame == nullptr)
+        return;
+    frame->setVisible (false);
+    retired.push_back (std::move (frame));
+    juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<DialogHost> (this)]
+    {
+        if (safe != nullptr)
+            safe->retired.clear();
+    });
+}
 
 void DialogHost::show (juce::String title, std::unique_ptr<juce::Component> content, std::vector<Button> buttons,
                        bool dismissable)
 {
+    retireFrame();
     frame = std::make_unique<Frame> (*this, std::move (title), std::move (content), std::move (buttons));
     canDismiss = dismissable;
     addAndMakeVisible (*frame);
@@ -121,12 +141,7 @@ void DialogHost::show (juce::String title, std::unique_ptr<juce::Component> cont
 void DialogHost::close()
 {
     // Defer deletion: close() is often called from inside the frame's own callbacks.
-    if (frame != nullptr)
-    {
-        auto* f = frame.release();
-        f->setVisible (false);
-        juce::MessageManager::callAsync ([f] { delete f; });
-    }
+    retireFrame();
     setVisible (false);
 }
 
@@ -139,6 +154,66 @@ void DialogHost::confirm (juce::String title, juce::String msg, juce::String okT
     show (std::move (title), std::move (label),
           { { "Cancel", PushButton::Kind::neutral, {} },
             { okText, destructive ? PushButton::Kind::danger : PushButton::Kind::primary, std::move (onOk) } });
+}
+
+void DialogHost::prompt (juce::String title, juce::String labelText, juce::String initial, juce::String okText,
+                         std::function<void (const juce::String&)> onOk, int maxLength)
+{
+    class Prompt final : public juce::Component
+    {
+    public:
+        Prompt (juce::String l, const juce::String& initialText, int maxLen) : label (std::move (l), TextLabel::Style::secondary)
+        {
+            const auto& m = metrics();
+            styleTextField (editor);
+            editor.setInputRestrictions (maxLen);
+            editor.setText (initialText, false);
+            editor.setTitle (label.getText());
+            editor.setSelectAllWhenFocused (true);
+            addAndMakeVisible (label);
+            addAndMakeVisible (editor);
+            setSize (m.dialogMinWidth, m.captionHeight + m.space1 + m.inputHeight);
+        }
+        void resized() override
+        {
+            auto r = getLocalBounds();
+            label.setBounds (r.removeFromTop (metrics().captionHeight));
+            editor.setBounds (r.removeFromBottom (metrics().inputHeight));
+        }
+        void visibilityChanged() override { focusSoon(); }
+        void parentHierarchyChanged() override { focusSoon(); }
+        void focusSoon()
+        {
+            juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<Prompt> (this)]
+            {
+                if (safe != nullptr && safe->editor.isShowing())
+                    safe->editor.grabKeyboardFocus();
+            });
+        }
+        TextLabel label;
+        juce::TextEditor editor;
+    };
+    auto content = std::make_unique<Prompt> (std::move (labelText), initial, maxLength);
+    auto* p = content.get();
+    auto ok = std::make_shared<std::function<void (const juce::String&)>> (std::move (onOk));
+    p->editor.onReturnKey = [this, p, ok]
+    {
+        const auto t = p->editor.getText().trim();
+        if (t.isEmpty())
+            return;
+        auto cb = *ok;
+        close();   // destroys p
+        if (cb)
+            cb (t);
+    };
+    show (std::move (title), std::move (content),
+          { { "Cancel", PushButton::Kind::neutral, {} },
+            { okText, PushButton::Kind::primary, [p, ok]
+              {
+                  const auto t = p->editor.getText().trim();
+                  if (t.isNotEmpty() && *ok)
+                      (*ok) (t);
+              } } });
 }
 
 void DialogHost::message (juce::String title, juce::String msg)

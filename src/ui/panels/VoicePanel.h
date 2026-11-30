@@ -12,6 +12,7 @@ namespace vc::ui {
 
 class EqPanel;
 class EffectInspector;
+class LibraryStrip;
 
 /**
     The Voice view: the voice's effect chain (left) and the selected effect's
@@ -39,6 +40,10 @@ public:
     const juce::String& getSelectedEffect() const noexcept { return selectedId; }
     /** Mirrors the global Bypass switch (top bar) without notifying. */
     void setBypassState (bool bypassed);
+    /** Ctrl+S: save the live chain to My Library. */
+    void saveToLibrary();
+    /** Opens the effect catalogue (search + categories). */
+    void showCatalogue();
 
     /** After effects were added / removed / reordered / switched. */
     std::function<void()> onChainChanged;
@@ -68,7 +73,8 @@ private:
 
     Card chainCard { "Voice chain" }, inspectorCard { "Effect" };
     ToggleChip bypassAll { "Bypass effects", Icon::power };
-    Dropdown addBox;
+    PushButton addButton { "Add effect", PushButton::Kind::neutral, Icon::plus };
+    std::unique_ptr<LibraryStrip> library;
     std::unique_ptr<Endpoint> micEnd, outEnd;
     juce::OwnedArray<EffectRow> rows;
     TextLabel chainNote { {}, TextLabel::Style::small };

@@ -2,6 +2,8 @@
 
 #include "EqPanel.h"
 #include "EffectInspector.h"
+#include "LibraryStrip.h"
+#include "ui/components/Catalogue.h"
 #include "graph/VoiceChain.h"
 #include "nodes/ParametricEqNode.h"
 #include "ui/theme/Theme.h"
@@ -156,31 +158,21 @@ VoicePanel::VoicePanel (AudioEngine& e, DialogHost& d)
             onBypassClicked (bypassAll.getToggleState());
     };
 
-    addBox.setPlaceholder ("Add effect...");
-    addBox.setTitle ("Add effect");
-    addBox.setTooltip ("Add an effect from the catalogue to the end of the chain");
-    std::vector<DropdownItem> items;
-    for (const auto* info : builtinNodeRegistry().list())
-        if (voice::isCatalogueType (*info))
-            items.push_back ({ info->typeId, info->displayName, info->category, info->available,
-                               info->available ? juce::String (info->description).upToFirstOccurrenceOf (".", false, false)
-                                               : juce::String ("coming soon") });
-    addBox.setItems (items);
-    addBox.onChange = [this] (const juce::String& typeId)
+    addButton.setTooltip ("Add an effect from the catalogue to the end of the chain");
+    addButton.onClick = [this] { showCatalogue(); };
+
+    library = std::make_unique<LibraryStrip> (engine, dialogs);
+    library->onApplied = [this]
     {
-        // After the popup has closed: applying the graph is quick but the
-        // dropdown shouldn't be rebuilt from inside its own callback.
-        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<VoicePanel> (this), typeId]
-        {
-            if (safe == nullptr)
-                return;
-            safe->addBox.setSelectedId ({});
-            safe->addEffect (typeId);
-        });
+        selectedId = {};
+        refresh();
+        if (onChainChanged)
+            onChainChanged();
     };
+    addAndMakeVisible (*library);
 
     chainNote.setJustification (juce::Justification::topLeft);
-    for (auto* c : std::initializer_list<juce::Component*> { &bypassAll, &addBox, micEnd.get(), outEnd.get(), &chainNote })
+    for (auto* c : std::initializer_list<juce::Component*> { &bypassAll, &addButton, micEnd.get(), outEnd.get(), &chainNote })
         chainCard.addAndMakeVisible (c);
     addAndMakeVisible (chainCard);
 
@@ -297,6 +289,7 @@ void VoicePanel::refresh()
 
 void VoicePanel::tick()
 {
+    library->tick();
     for (int i = 0; i < rows.size() && i < (int) effects.size(); ++i)
         rows[i]->setSummary (summaryFor (effects[(size_t) i]));
     if (eqPanel->isVisible())
@@ -306,6 +299,26 @@ void VoicePanel::tick()
         inspector->setBufferSize (engine.getStatus().bufferSize);
         inspector->tick();
     }
+}
+
+void VoicePanel::saveToLibrary()
+{
+    library->save();
+}
+
+void VoicePanel::showCatalogue()
+{
+    const auto& m = metrics();
+    auto browser = std::make_unique<CatalogueBrowser> (catalogueEntries (builtinNodeRegistry(), true));
+    browser->setSize (m.catalogueWidth, m.catalogueHeight);
+    auto* b = browser.get();
+    b->onChoose = [this] (const juce::String& typeId)
+    {
+        dialogs.close();   // destroys the browser
+        addEffect (typeId);
+    };
+    dialogs.show ("Add effect", std::move (browser), { { "Cancel", PushButton::Kind::neutral, {} } });
+    b->focusSearch();
 }
 
 void VoicePanel::selectEffect (const juce::String& id)
@@ -355,7 +368,7 @@ void VoicePanel::updateInspector()
     inspector->setVisible (generic != nullptr);
     emptyText.setVisible (eq == nullptr && generic == nullptr);
     emptyText.setText (spec == nullptr
-                           ? "Add an effect with \"Add effect...\". With no effects the mic goes straight through "
+                           ? "Add an effect with \"Add effect\" or pick a voice from My Library. With no effects the mic goes straight through "
                              "with zero app latency."
                            : "This effect isn't available.");
     inspectorCard.repaint();
@@ -422,6 +435,8 @@ void VoicePanel::resized()
 {
     const auto& m = metrics();
     auto r = getLocalBounds();
+    library->setBounds (r.removeFromTop (m.libraryStripHeight));
+    r.removeFromTop (m.space3);
     chainCard.setBounds (r.removeFromLeft (juce::jlimit (metrics().chainColumnMin, metrics().chainColumnMax, r.getWidth() * 30 / 100)));
     r.removeFromLeft (m.space3);
     inspectorCard.setBounds (r);
@@ -436,7 +451,7 @@ void VoicePanel::resized()
         row->setBounds (c.removeFromTop (rowHeight()));
         c.removeFromTop (connectorGap());
     }
-    addBox.setBounds (c.removeFromTop (metrics().space6));
+    addButton.setBounds (c.removeFromTop (metrics().space6));
     c.removeFromTop (connectorGap());
     outEnd->setBounds (c.removeFromTop (endpointHeight()));
     c.removeFromTop (m.space3);

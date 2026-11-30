@@ -48,6 +48,10 @@ public:
     void confirm (juce::String title, juce::String message, juce::String okText, std::function<void()> onOk,
                   bool destructive = false);
     void message (juce::String title, juce::String message);
+    /** Single-line text prompt (e.g. a name). `onOk` gets the trimmed text;
+        OK is ignored while the text is empty. Enter = OK. */
+    void prompt (juce::String title, juce::String label, juce::String initial, juce::String okText,
+                 std::function<void (const juce::String&)> onOk, int maxLength = 60);
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -56,7 +60,11 @@ public:
 
 private:
     class Frame;
+    /** Hides the current frame; it's deleted on the next message loop turn
+        (close/show are often called from inside the frame's own callbacks). */
+    void retireFrame();
     std::unique_ptr<Frame> frame;
+    std::vector<std::unique_ptr<Frame>> retired;
     bool canDismiss = true;
 };
 
@@ -122,6 +130,7 @@ public:
     bool keyPressed (const juce::KeyPress&) override;
 
     void showPopup();
+    bool isPopupOpen() const noexcept { return popup != nullptr; }
 
 private:
     class Popup;
