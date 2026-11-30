@@ -1,5 +1,7 @@
 #include "AudioEngine.h"
 
+#include <cmath>
+
 #include "core/DeviceModePolicy.h"
 #include "core/DevicePreferenceIO.h"
 #include "graph/GraphPersistence.h"
@@ -30,6 +32,7 @@ AudioEngine::AudioEngine (juce::File graphFileToUse, juce::File settingsFileToUs
       graph (builtinNodeRegistry(), NodeContext { &soundboard }),
       graphFile (graphFileToUse == juce::File() ? GraphPersistence::defaultFile() : graphFileToUse)
 {
+    monitor = std::make_unique<MonitorOutput> (monitorBridge, deviceTypes);
     deviceManager.factory = std::move (deviceTypes);
     auto initial = GraphPersistence::loadStageOne (graphFile);
     auto error = graph.setGraph (initial);
@@ -43,6 +46,9 @@ AudioEngine::AudioEngine (juce::File graphFileToUse, juce::File settingsFileToUs
 
 AudioEngine::~AudioEngine()
 {
+    monitor->close();
+    if (monitorDirty)
+        store.saveMonitorSettings (monitor->getPreference());
     deviceManager.removeChangeListener (this);
     deviceManager.removeAudioCallback (this);
     deviceManager.closeAudioDevice();
@@ -73,6 +79,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
     inputMeter.pushBlock (inputChannelData, numInputChannels, numSamples);
     graph.process (inputChannelData, numInputChannels, outputChannelData, numOutputChannels, numSamples);
     outputMeter.pushBlock (outputChannelData, numOutputChannels, numSamples);
+    monitorBridge.push (outputChannelData, numOutputChannels, numSamples);   // wait-free; no-op without a monitor
 }
 
 void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
@@ -81,6 +88,7 @@ void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
     // Head-room for drivers that deliver bigger callbacks than advertised; the
     // engine also splits oversized callbacks, so this only affects efficiency.
     soundboard.prepareAudio (device->getCurrentSampleRate());
+    monitorBridge.setProducerFormat (device->getCurrentSampleRate(), device->getCurrentBufferSizeSamples());
     graph.prepare (device->getCurrentSampleRate(), juce::jmax (1024, device->getCurrentBufferSizeSamples()));
 }
 
@@ -374,6 +382,7 @@ void AudioEngine::start()
     savedSoundboardChange = soundboard.getChangeCounter();
     library.load();
     savedLibraryChange = library.getChangeCounter();
+    monitor->setPreference (store.loadMonitorSettings());
     lastOpenedSaved = store.load().lastOpened;
     openPreference ("start");   // the preference, every launch (never last session's fallback)
 
@@ -579,6 +588,30 @@ void AudioEngine::watchdog (double now)
         restartTuner();
 }
 
+juce::String AudioEngine::monitorSummary() const
+{
+    const auto& p = monitor->getPreference();
+    if (! p.enabled)
+        return "off" + (p.device.isNotEmpty() ? " (device " + p.device + ")" : juce::String());
+    const auto st = monitor->getStatus();
+    if (st.state != MonitorOutput::State::running)
+        return "on, " + p.device + ": " + st.message;
+    const auto& b = st.bridge;
+    return "on, " + p.device + " [" + st.deviceType + "] " + juce::String (st.sampleRate, 0) + " Hz/" + juce::String (st.bufferSize)
+           + ", level " + juce::String (p.levelDb, 1) + " dB, ~" + juce::String (st.totalMs, 1) + " ms mic-to-ears, fill "
+           + juce::String (b.fillMs, 1) + "/" + juce::String (b.targetMs, 1) + " ms, drift " + juce::String (b.correctionPpm, 0)
+           + " ppm, underruns " + juce::String ((int) b.underruns) + ", overruns " + juce::String ((int) b.overruns)
+           + ", resyncs " + juce::String ((int) b.resyncs) + ", reconnects " + juce::String (st.reopens);
+}
+
+void AudioEngine::setMonitorSettings (const MonitorSettings& s)
+{
+    MonitorSettings clean = s;
+    clean.levelDb = juce::jlimit (-60.0f, 6.0f, std::isfinite (s.levelDb) ? s.levelDb : -6.0f);
+    monitor->setPreference (clean);
+    monitorDirty = true;   // saved by tick() at most once a second (level drags)
+}
+
 void AudioEngine::tick()
 {
     const double t0 = nowSeconds();
@@ -590,6 +623,20 @@ void AudioEngine::tick()
         saveSoundboardIfChanged (false);
     updateInputHealth (now);
     watchdog (now);
+    if (started)
+    {
+        auto* device = isDeviceRunning() ? deviceManager.getCurrentAudioDevice() : nullptr;
+        const double rate = device != nullptr ? device->getCurrentSampleRate() : 0.0;
+        const double inMs = device != nullptr && rate > 0.0 ? device->getInputLatencyInSamples() * 1000.0 / rate : 0.0;
+        const double appMs = rate > 0.0 ? graph.getLatencySamples() * 1000.0 / rate : 0.0;
+        monitor->tick (now, device != nullptr ? activeOutput : juce::String(), rate, inMs, appMs);
+        if (monitorDirty && now - lastMonitorSave > 1.0)
+        {
+            monitorDirty = false;
+            lastMonitorSave = now;
+            store.saveMonitorSettings (monitor->getPreference());
+        }
+    }
     const int xruns = deviceManager.getXRunCount();
 
     if (xruns > lastXruns)
@@ -837,6 +884,21 @@ LatencyReportData AudioEngine::getLatencyReport() const
         r.driverOutputLatency = s.latency.outputSamples;
         r.appLatency = s.latency.appSamples;
     }
+    const auto& mp = monitor->getPreference();
+    const auto ms = monitor->getStatus();
+    r.monitor.enabled = mp.enabled;
+    r.monitor.device = mp.device.toStdString();
+    r.monitor.running = mp.enabled && ms.state == MonitorOutput::State::running;
+    r.monitor.state = r.monitor.running ? std::string ("running") : ms.message.toStdString();
+    r.monitor.rate = ms.sampleRate;
+    r.monitor.buffer = ms.bufferSize;
+    r.monitor.outputLatencyMs = ms.outputLatencyMs;
+    r.monitor.bridgeMs = ms.bridgeMs;
+    r.monitor.totalMs = ms.totalMs;
+    r.monitor.correctionPpm = ms.bridge.correctionPpm;
+    r.monitor.resampling = ms.bridge.resampling();
+    r.monitor.underruns = (int) ms.bridge.underruns;
+    r.monitor.resyncs = (int) ms.bridge.resyncs;
     return r;
 }
 
@@ -899,6 +961,7 @@ juce::String AudioEngine::getDiagnostics() const
       << ", slowest engine tick " << juce::String (slowestTickMs, 1) << " ms, slowest device open "
       << juce::String (slowestOpenMs, 0) << " ms\n"
       << "Power throttling: " << powerStatus << "\n"
+      << "Monitor: " << monitorSummary() << "\n"
       << "Settings file: " << store.getFile().getFullPathName() << "\n\n";
 
     r << "Open plan / outcome: " << lastOutcome.summary << "\n"

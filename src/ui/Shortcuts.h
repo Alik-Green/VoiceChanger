@@ -21,6 +21,7 @@ inline const std::vector<ShortcutInfo>& inAppShortcuts()
         { "Esc", "Stop all sounds" },
         { "Ctrl+B", "Bypass effects on / off" },
         { "Ctrl+M", "Mute microphone on / off" },
+        { "Ctrl+H", "Monitor (hear yourself) on / off" },
         { "Ctrl+S", "Save the current voice to My Library" },
         { "Ctrl+,", "Settings" },
         { "F1", "This list" },

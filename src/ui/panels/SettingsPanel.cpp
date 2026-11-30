@@ -12,6 +12,7 @@ const std::vector<ToolbarItemInfo>& allToolbarItems()
         { "bypass", "Bypass effects" },
         { "mute", "Mute mic" },
         { "stop_all", "Stop all sounds" },
+        { "monitor", "Monitor (hear yourself) on/off" },
         { "latency", "Latency readout" },
         { "eq", "Equalizer on/off" },
     };
@@ -20,7 +21,7 @@ const std::vector<ToolbarItemInfo>& allToolbarItems()
 
 juce::StringArray defaultToolbar()
 {
-    return { "bypass", "mute", "stop_all", "latency" };
+    return { "bypass", "mute", "monitor", "stop_all", "latency" };
 }
 
 juce::StringArray sanitiseToolbar (const juce::StringArray& items)

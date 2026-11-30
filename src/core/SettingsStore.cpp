@@ -1,5 +1,7 @@
 #include "SettingsStore.h"
 
+#include <cmath>
+
 namespace vc {
 
 SettingsStore::SettingsStore()
@@ -52,6 +54,8 @@ VersionedJsonFile SettingsStore::makeFile() const
                   device->setProperty ("sampleRate", 0.0);
               }
           } },
+        // v5 -> v6: optional monitor output, off by default (fromVar fills the defaults).
+        { 5, [] (juce::DynamicObject&) {} },
     };
     return VersionedJsonFile (file, schemaVersion, std::move (migrations));
 }
@@ -93,8 +97,14 @@ juce::var SettingsStore::toVar (const AppSettings& a)
     last->setProperty ("reason", l.reason);
     last->setProperty ("time", l.time);
 
+    auto* monitor = new juce::DynamicObject();
+    monitor->setProperty ("enabled", a.monitor.enabled);
+    monitor->setProperty ("device", a.monitor.device);
+    monitor->setProperty ("levelDb", a.monitor.levelDb);
+
     auto* root = new juce::DynamicObject();
     root->setProperty ("schemaVersion", schemaVersion);
+    root->setProperty ("monitor", juce::var (monitor));
     root->setProperty ("device", juce::var (device));
     root->setProperty ("lastOpened", juce::var (last));
     root->setProperty ("ui", juce::var (ui));
@@ -125,6 +135,14 @@ AppSettings SettingsStore::fromVar (const juce::var& v)
             s.maxAutoRate = 96000.0;
         if (s.bufferSize < 0 || s.bufferSize > 8192)
             s.bufferSize = 0;
+    }
+
+    if (const auto m = v.getProperty ("monitor", {}); m.isObject())
+    {
+        a.monitor.enabled = (bool) m.getProperty ("enabled", false);
+        a.monitor.device = m.getProperty ("device", {}).toString().substring (0, 256);
+        const double db = (double) m.getProperty ("levelDb", -6.0);
+        a.monitor.levelDb = std::isfinite (db) ? (float) juce::jlimit (-60.0, 6.0, db) : -6.0f;
     }
 
     if (const auto last = v.getProperty ("lastOpened", {}); last.isObject())
@@ -182,6 +200,13 @@ bool SettingsStore::saveLastOpened (const LastOpened& lastOpened) const
 {
     auto all = load();
     all.lastOpened = lastOpened;
+    return save (all);
+}
+
+bool SettingsStore::saveMonitorSettings (const MonitorSettings& settings) const
+{
+    auto all = load();
+    all.monitor = settings;
     return save (all);
 }
 

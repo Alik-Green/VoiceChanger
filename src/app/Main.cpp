@@ -345,7 +345,7 @@ private:
             }
             UiSettings s;
             s.accent = "teal";
-            s.toolbar = { "bypass", "mute", "eq", "stop_all", "latency" };
+            s.toolbar = { "bypass", "mute", "monitor", "eq", "stop_all", "latency" };
             mc.applyUiSettings (s, false);
             mc.setWorkspace (ui::MainComponent::Workspace::mixer, false);
             mc.setPreviewInputHealth (InputHealth::State::digitalSilence);
@@ -361,6 +361,41 @@ private:
             mc.selectVoiceEffect ("eq_1");
             mc.showSettings (ui::MainComponent::SettingsTab::audio);
             save ("dark_settings_audio");
+            {
+                MonitorOutput::Status st;
+                st.state = MonitorOutput::State::running;
+                st.device = "Headphones (USB Audio)";
+                st.deviceType = "Windows Audio (Low Latency Mode)";
+                st.sampleRate = 48000.0;
+                st.bufferSize = 144;
+                st.outputLatencyMs = 6.0;
+                st.bridgeMs = 7.3;
+                st.totalMs = 36.3;   // in 3 + app 20 (pitch) + drift buffer 7.3 + monitor out 6
+                st.warnLatency = true;
+                st.bridge.consumerActive = st.bridge.running = true;
+                st.bridge.sourceRate = st.bridge.monitorRate = 48000.0;
+                st.bridge.fillMs = 7.2;
+                st.bridge.targetMs = 7.3;
+                st.bridge.correctionPpm = -38.0;
+                previewEngine.setPreviewMonitor ({ true, st.device, -6.0f }, st);
+                mc.showSettings (ui::MainComponent::SettingsTab::monitor);
+                save ("dark_settings_monitor");
+                previewEngine.setPreviewMonitor ({ true, "USB Headset", -6.0f }, std::nullopt);
+                MonitorOutput::Status missing;
+                missing.state = MonitorOutput::State::missing;
+                missing.device = "USB Headset";
+                missing.message = "\"USB Headset\" isn't connected. It reconnects automatically when plugged in.";
+                previewEngine.setPreviewMonitor ({ true, "USB Headset", -6.0f }, missing);
+                mc.showSettings (ui::MainComponent::SettingsTab::monitor);
+                save ("dark_settings_monitor_missing");
+                previewEngine.setPreviewMonitor ({ true, st.device, -6.0f }, st);
+                mc.closeDialogs();
+                mc.setWorkspace (ui::MainComponent::Workspace::mixer, false);
+                mc.setPreviewMode (true);   // refreshes the status with the monitor on
+                save ("dark_mixer_monitor");
+                mc.setWorkspace (ui::MainComponent::Workspace::voice, false);
+                mc.selectVoiceEffect ("eq_1");
+            }
             mc.showSettings (ui::MainComponent::SettingsTab::general);
             save ("dark_settings_general");
             mc.showAbout();

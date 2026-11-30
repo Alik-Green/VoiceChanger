@@ -199,6 +199,7 @@ add_library(vc_core STATIC
   src/nodes/PitchShiftNode.cpp
   src/nodes/PitchBufferAdvice.cpp
   src/sound/SoundboardEngine.cpp
+  src/monitor/MonitorBridge.cpp
   src/ui/theme/ThemeTokens.cpp   # GUI-free design tokens (unit-tested)
 )
 add_library(VoiceChanger::vc_core ALIAS vc_core)
@@ -230,6 +231,7 @@ if(VC_BUILD_APP)
   target_sources(VoiceChanger PRIVATE
     src/app/Main.cpp
     src/app/AudioEngine.cpp
+    src/app/MonitorOutput.cpp
     src/app/EngineSelfTest.cpp
     src/app/ConsoleOutput.cpp
     src/app/PlatformTuning.cpp
@@ -245,6 +247,7 @@ if(VC_BUILD_APP)
     src/ui/components/Tracks.cpp
     src/ui/components/Chrome.cpp
     src/ui/panels/DevicePanel.cpp
+    src/ui/panels/MonitorPanel.cpp
     src/ui/panels/EqPanel.cpp
     src/ui/panels/GraphView.cpp
     src/ui/panels/SettingsPanel.cpp

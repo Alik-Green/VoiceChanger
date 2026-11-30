@@ -10,18 +10,20 @@
 namespace vc::ui {
 
 class DevicePanel;
+class MonitorPanel;
 class SettingsPanel;
 
 /**
     The single Settings dialog: "Audio" tab (device mode, microphone, output,
-    rate, buffer, diagnostics) and "General" tab (theme, accent, toolbar).
+    rate, buffer, diagnostics), "Monitor" tab (optional second output) and
+    "General" tab (theme, accent, toolbar).
     Only the visible tab exists: the Audio tab's device queries and timer don't
     run while General is shown.
 */
 class SettingsDialog final : public juce::Component
 {
 public:
-    enum class Tab { audio, general };
+    enum class Tab { audio, monitor, general };
 
     SettingsDialog (AudioEngine& engine, UiSettings ui, Tab initial);
     ~SettingsDialog() override;
@@ -39,8 +41,9 @@ private:
     AudioEngine& engine;
     UiSettings ui;
     Tab tab = Tab::audio;
-    SegmentedControl tabs { { "Audio", "General" } };
+    SegmentedControl tabs { { "Audio", "Monitor", "General" } };
     std::unique_ptr<DevicePanel> audio;
+    std::unique_ptr<MonitorPanel> monitor;
     std::unique_ptr<SettingsPanel> general;
 };
 

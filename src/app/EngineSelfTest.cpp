@@ -489,6 +489,53 @@ EngineSelfTestResult runEngineSelfTest()
                  "back in Low Latency Mode after the background re-probe", rig.engine->getDiagnostics());
     }
 
+    // 8. Monitor output: a second device on its own clock, safe on unplug.
+    {
+        r.section ("8. Monitor on the headset while the main output is Sonar; unplug and replug the headset");
+        Rig rig (savedPreference (DeviceModePolicy::shared, sonarMic, sonarGaming));
+        rig.engine->start();
+        rig.engine->setMonitorSettings ({ true, headsetOut, -6.0f });
+        rig.run (1.5);
+        auto m = rig.engine->getMonitorStatus();
+        r.check (m.state == MonitorOutput::State::running && m.bridge.consumerActive, "monitor opened on the headset",
+                 rig.engine->monitorSummary());
+        r.check (m.deviceType == DeviceModePolicy::lowLatency, "monitor uses a shared mode (Low Latency first), never Exclusive",
+                 m.deviceType);
+        r.check (m.bridge.running && m.bridge.fillMs > 0.0, "voice reaches the monitor through the drift buffer",
+                 rig.engine->monitorSummary());
+        r.check (m.totalMs > 0.0 && m.totalMs < 200.0, "mic-to-ears estimate shown: " + juce::String (m.totalMs, 1).toStdString() + " ms");
+        r.check (rig.savedFile().monitor == (MonitorSettings { true, headsetOut, -6.0f }), "monitor preference saved");
+
+        rig.setHeadsetPresent (false);   // JUCE now reopens its DEFAULT output (= the main output) for the monitor
+        rig.run (1.0);
+        auto s = rig.engine->getStatus();
+        m = rig.engine->getMonitorStatus();
+        r.check (s.deviceOpen && s.outputDevice == sonarGaming, "main output keeps running", rig.engine->getDiagnostics());
+        r.check (m.state != MonitorOutput::State::running, "monitor reports the device as gone", rig.engine->monitorSummary());
+        r.check (! m.bridge.consumerActive, "nothing is sent to JUCE's default-device fallback (no doubled voice)",
+                 rig.engine->monitorSummary());
+        r.check (rig.engine->getMonitorSettings().device == headsetOut && rig.engine->getMonitorSettings().enabled,
+                 "the monitor choice is kept");
+
+        rig.setHeadsetPresent (true);
+        rig.run (12.0);
+        m = rig.engine->getMonitorStatus();
+        r.check (m.state == MonitorOutput::State::running && m.bridge.consumerActive, "monitor came back when the headset returned",
+                 rig.engine->monitorSummary());
+
+        r.section ("  [info] " + rig.engine->monitorSummary().toStdString());
+
+        r.section ("8b. Monitor set to the main output is refused; off closes it");
+        rig.engine->setMonitorSettings ({ true, sonarGaming, -6.0f });
+        rig.run (0.5);
+        m = rig.engine->getMonitorStatus();
+        r.check (m.state == MonitorOutput::State::sameAsMain && ! m.bridge.consumerActive, "same device as the main output is refused",
+                 rig.engine->monitorSummary());
+        rig.engine->setMonitorSettings ({ false, headsetOut, -6.0f });
+        rig.run (0.3);
+        r.check (rig.engine->getMonitorStatus().state == MonitorOutput::State::off, "monitor off");
+    }
+
     r.out << "ENGINE SELFTEST -> " << (r.failures == 0 ? "PASS" : "FAIL (" + std::to_string (r.failures) + ")") << "\n";
     return { r.failures == 0, r.out.str() };
 }

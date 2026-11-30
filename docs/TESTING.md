@@ -110,6 +110,19 @@ Labels used below:
 | E1.10 | **Add effect**: type "rev", use the category chips | The list filters; Enter adds the highlighted effect | |
 | E1.11 | Press **F1**; try Ctrl+1..4, Ctrl+B, Ctrl+M, Esc | The shortcut list opens; each shortcut works | Shortcuts that don't |
 
+## v0.2.0-alpha.6: monitor (hear yourself)
+
+| Step | Do | Expected | Report if different |
+|---|---|---|---|
+| E2.1 | Main output = VB-Cable. Settings > **Monitor**: choose your headphones, **Monitor on** | You hear your voice (with effects) and soundboard sounds in the headphones; Discord/OBS still get the voice as before | No sound; the status line text |
+| E2.2 | Read the status line and the line under it | About N ms mic-to-ears; orange above 30 ms. Clock difference usually within ±100 ppm | The ms value, ppm, whether it *feels* like that delay |
+| E2.3 | Talk for 5 minutes | No clicks; "Monitor dropouts" stays at 0 (or 1–2 right after starting) | Dropout count, clicks |
+| E2.4 | Unplug the headphones (USB) while talking, plug them back in | The voice in Discord never stops; the monitor says "isn't connected", then comes back within ~10 s | Whether the main voice glitched |
+| E2.5 | Choose the same device as the main output | It refuses with "already the main output" | |
+| E2.6 | Change the main sample rate or buffer in Settings > Audio | The monitor restarts by itself | |
+| E2.7 | Ctrl+H, or the **Monitor** toolbar button | Toggles monitoring; the button is orange when there's a problem or >30 ms | |
+| E2.8 | Set the monitor level to the far left | "Silent" | |
+
 ---
 
 **Still unverified until you run it:** real device latency on your hardware, how each effect

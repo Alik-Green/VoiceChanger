@@ -166,6 +166,26 @@ std::string latencyReportText (const LatencyReportData& r)
     for (const auto& f : r.failures)
         o << "  failed attempt: " << f << "\n";
 
+    o << "\nMONITOR (second output, hear yourself)\n";
+    if (! r.monitor.enabled)
+        o << "  off\n";
+    else
+    {
+        o << "  device: " << (r.monitor.device.empty() ? std::string ("(not chosen)") : r.monitor.device) << "\n"
+          << "  state: " << r.monitor.state << "\n";
+        if (r.monitor.running)
+        {
+            o << std::fixed << std::setprecision (1)
+              << "  rate " << formatRate (r.monitor.rate) << ", buffer " << r.monitor.buffer
+              << (r.monitor.resampling ? " (resampled, monitor only)" : "") << "\n"
+              << "  output latency (reported by the driver): " << r.monitor.outputLatencyMs << " ms\n"
+              << "  drift buffer (app): " << r.monitor.bridgeMs << " ms, clock difference "
+              << std::setprecision (0) << r.monitor.correctionPpm << " ppm\n" << std::setprecision (1)
+              << "  mic-to-ears estimate: " << r.monitor.totalMs << " ms\n"
+              << "  monitor dropouts " << r.monitor.underruns << ", skips " << r.monitor.resyncs << "\n";
+        }
+    }
+
     o << "\nDEVICES (read-only probe, no stream opened) - " << r.probe.platform;
     if (r.probe.durationMs >= 0.0)
         o << ", took " << std::fixed << std::setprecision (0) << r.probe.durationMs << " ms (measured)";
@@ -261,6 +281,21 @@ juce::var latencyReportJson (const LatencyReportData& r)
         devices.add (deviceJson (d));
     probe->setProperty ("devices", devices);
     root->setProperty ("probe", juce::var (probe));
+    auto* mon = new juce::DynamicObject();
+    mon->setProperty ("enabled", r.monitor.enabled);
+    mon->setProperty ("device", juce::String (r.monitor.device));
+    mon->setProperty ("state", juce::String (r.monitor.state));
+    mon->setProperty ("running", r.monitor.running);
+    mon->setProperty ("rate", r.monitor.rate);
+    mon->setProperty ("buffer", r.monitor.buffer);
+    mon->setProperty ("outputLatencyMs", r.monitor.outputLatencyMs);
+    mon->setProperty ("bridgeMs", r.monitor.bridgeMs);
+    mon->setProperty ("totalMs", r.monitor.totalMs);
+    mon->setProperty ("correctionPpm", r.monitor.correctionPpm);
+    mon->setProperty ("resampling", r.monitor.resampling);
+    mon->setProperty ("underruns", r.monitor.underruns);
+    mon->setProperty ("resyncs", r.monitor.resyncs);
+    root->setProperty ("monitor", juce::var (mon));
     root->setProperty ("virtualDeviceNote",
                        "Virtual devices (Sonar, VB-Cable) add latency the driver doesn't report.");
     return juce::var (root);
