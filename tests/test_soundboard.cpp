@@ -378,6 +378,11 @@ TEST (soundboard_render_does_not_allocate_and_replaced_clips_outlive_their_voice
             // Swap the file while voices of the old clip are playing.
             s.file = tmp.dir.getChildFile ("b.wav").getFullPathName();
             sb.updatePad (s);
+            // Let the new clip finish loading (on the worker) so it replaces the
+            // old one while its voices are still playing - deterministic even
+            // when 400 release-build blocks take only a few milliseconds.
+            CHECK (sb.waitUntilIdle (10000));
+            sb.tick();
         }
         if (block == 300)
             sb.stopAll();
