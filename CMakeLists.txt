@@ -241,6 +241,7 @@ if(VC_BUILD_APP)
     src/ui/components/Meter.cpp
     src/ui/components/Controls.cpp
     src/ui/components/Overlays.cpp
+    src/ui/components/Catalogue.cpp
     src/ui/components/Tracks.cpp
     src/ui/components/Chrome.cpp
     src/ui/panels/DevicePanel.cpp
@@ -249,6 +250,8 @@ if(VC_BUILD_APP)
     src/ui/panels/SettingsPanel.cpp
     src/ui/panels/SettingsDialog.cpp
     src/ui/panels/VoicePanel.cpp
+    src/ui/panels/LibraryStrip.cpp
+    src/ui/panels/SoundboardPanel.cpp
     src/ui/panels/EffectInspector.cpp
   )
   target_link_libraries(VoiceChanger PRIVATE VoiceChanger::vc_core)

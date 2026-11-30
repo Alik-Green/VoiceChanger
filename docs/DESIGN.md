@@ -83,6 +83,9 @@ These are also in `Metrics`. All values are in px at 100 % UI size.
 | Mixer | `trackHeaderWidth`, `trackRowMin/Max` (rows share the height between these), `mixerSidePanelMin/Max`, `latencyCardMax` |
 | Voice | `chainRowHeight`, `chainEndpointHeight`, `chainConnectorGap`, `knobWidth`, `knobHeight` |
 | Graph | `graphPaletteWidth`, `graphNodeWidth/Height`, `graphGrid` |
+| Soundboard | `padMinWidth`, `padHeight`, `padNumberBadge`, `padHueStep` (pad colours are hues of the accent palette), `padEditorWidth`, `padEditorWaveHeight`, `trimHandleWidth` |
+| My Library | `libraryStripHeight`, `libraryChipMaxWidth` |
+| Effect catalogue | `catalogueWidth`, `catalogueHeight`, `catalogueRowHeight` |
 
 ## UI size and DPI
 

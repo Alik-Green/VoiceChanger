@@ -77,7 +77,7 @@ Labels used below:
 
 | Step | Do | Expected | Report if different |
 |---|---|---|---|
-| D1.1 | Mixer view at the default window size | Three rows (Microphone, Soundboard, Output) fill the height; the soundboard says "Phase 2"; status bar text is never cut mid-word (the left part may end in "...") | Screenshot |
+| D1.1 | Mixer view at the default window size | Three rows (Microphone, Soundboard, Output) fill the height; status bar text is never cut mid-word (the left part may end in "...") | Screenshot |
 | D1.2 | Hover over the status bar | Tooltip shows the full device line, the latency breakdown, preferred vs. actual and any fallback reason | |
 | D1.3 | Settings > General > UI size: 90 / 125 / 150 % | The whole window rescales; text stays sharp; nothing overlaps at 150 % | Screenshot at the size that looks wrong + your Windows display scale |
 | D1.4 | Restart | UI size, theme and accent are remembered | |
@@ -93,6 +93,22 @@ Labels used below:
 | D2.2 | Settings > Audio: turn off Auto buffer and set the buffer **below** the active mode's minimum (if your device allows it) | The line turns orange and says dropouts are likely | Whether you actually hear crackles at that size |
 | D2.3 | Set the buffer to the minimum or above, try every mode with +5 semitones for ~1 minute each | No crackles; "Dropouts" in the status bar stays at 0 (or the same) | Mode, buffer, sample rate and dropout count |
 | D2.4 | Compare the sound of each mode with alpha.3 if you remember it | Same latency (20 / 50 / 120 / 12 ms); Lowest/Balanced/Best may sound very slightly different (shorter analysis blocks) | Any mode that sounds clearly worse |
+
+## v0.2.0-alpha.5: soundboard, My Library, catalogue, shortcuts
+
+| Step | Do | Expected | Report if different |
+|---|---|---|---|
+| E1.1 | Soundboard view: **Add sounds**, pick an MP3, a WAV and a FLAC (any rate, e.g. 44.1 kHz) | One pad per file with a waveform; "Converting to the device rate..." may flash briefly | Files that fail + the message |
+| E1.2 | Click a pad; press keys **1**, **2**, **3** | The sound plays at normal pitch and speed (not too fast/slow, no crackles) and mixes with your voice in Discord/OBS | Pitch/speed wrong, crackles, file type + sample rate |
+| E1.3 | Talk while sounds play | Your voice latency doesn't change (status bar latency stays the same) | Latency before / during |
+| E1.4 | Pad menu > **Edit**: drag the trim handles, add a fade out, set "Pressing again" to Adds a copy, turn Loop on, **Save** | Plays only the trimmed part with the fade; pressing again layers; loop repeats until Stop / **Esc** | |
+| E1.5 | Drag audio files from Explorer onto the soundboard | Pads are added | |
+| E1.6 | Rename/move a used file in Explorer, restart | The pad shows "File not found"; pad menu > **Relink file...** fixes it | |
+| E1.7 | Change the sample rate in Settings > Audio while sounds are on the board | Sounds still play at the right pitch after the change | |
+| E1.8 | Voice view: **My Library** > Deep Voice, Chipmunk, Subtle Shift, Off-pitch | The chain changes; each sounds like its name (the values are untuned estimates) | Which ones sound bad and how |
+| E1.9 | Change a knob on a starter voice | "Modified" appears; **Save as new** asks for a name; the new voice appears under "My voices" and survives a restart | |
+| E1.10 | **Add effect**: type "rev", use the category chips | The list filters; Enter adds the highlighted effect | |
+| E1.11 | Press **F1**; try Ctrl+1..4, Ctrl+B, Ctrl+M, Esc | The shortcut list opens; each shortcut works | Shortcuts that don't |
 
 ---
 

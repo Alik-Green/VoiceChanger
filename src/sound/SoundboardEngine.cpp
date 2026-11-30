@@ -728,6 +728,8 @@ bool SoundboardEngine::render (float* left, float* right, int n) noexcept
     for (int s = 0; s < kMaxPads; ++s)
         if (newest[(size_t) s] == 0 && slotVoices[(size_t) s].load (std::memory_order_relaxed) == 0)
             slotProgress[(size_t) s].store (-1.0f, std::memory_order_relaxed);
+    const float* chans[] = { left, right };
+    meter.pushBlock (chans, 2, n);
     return true;
 }
 

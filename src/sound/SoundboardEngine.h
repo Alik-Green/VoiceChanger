@@ -3,6 +3,7 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_core/juce_core.h>
 
+#include "core/LevelMeter.h"
 #include "graph/SpscQueue.h"
 
 #include <array>
@@ -152,6 +153,9 @@ public:
         when nothing is playing. */
     bool render (float* left, float* right, int n) noexcept;
 
+    /** Peak meter of the soundboard mix (fed by render()). */
+    StereoLevelMeter& getMeter() noexcept { return meter; }
+
     juce::var toVar() const;
     /** Replaces all pads with those in `v` (schema already migrated). */
     void loadFromVar (const juce::var& v);
@@ -256,6 +260,7 @@ private:
     std::array<std::atomic<int>, kMaxPads> slotVoices {};
     std::atomic<int> activeVoiceCount { 0 };
     std::atomic<double> renderRate { 48000.0 };
+    StereoLevelMeter meter;
 
     // Worker
     std::thread worker;

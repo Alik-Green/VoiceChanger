@@ -25,6 +25,8 @@ AudioEngine::AudioEngine (juce::File graphFileToUse, juce::File settingsFileToUs
                           ProbeFactory probes)
     : store (settingsFileToUse == juce::File() ? SettingsStore().getFile() : settingsFileToUse),
       probeFactory (probes ? std::move (probes) : ProbeFactory ([] { return createPlatformDeviceProbe(); })),
+      library (graphFileToUse == juce::File() ? VoiceLibrary::defaultFile()
+                                              : graphFileToUse.getSiblingFile ("library.json")),
       graph (builtinNodeRegistry(), NodeContext { &soundboard }),
       graphFile (graphFileToUse == juce::File() ? GraphPersistence::defaultFile() : graphFileToUse)
 {
@@ -370,6 +372,8 @@ void AudioEngine::start()
 
     soundboard.loadFromFile (soundboardFile);
     savedSoundboardChange = soundboard.getChangeCounter();
+    library.load();
+    savedLibraryChange = library.getChangeCounter();
     lastOpenedSaved = store.load().lastOpened;
     openPreference ("start");   // the preference, every launch (never last session's fallback)
 
@@ -472,10 +476,13 @@ void AudioEngine::saveGraphIfChanged (double now)
 
 void AudioEngine::saveSoundboardIfChanged (bool force)
 {
-    if (! started || (! force && soundboard.getChangeCounter() == savedSoundboardChange))
+    if (! started || (! force && soundboard.getChangeCounter() == savedSoundboardChange
+                      && library.getChangeCounter() == savedLibraryChange))
         return;
     if (soundboard.getChangeCounter() != savedSoundboardChange && soundboard.saveToFile (soundboardFile))
         savedSoundboardChange = soundboard.getChangeCounter();
+    if (library.getChangeCounter() != savedLibraryChange && library.save())
+        savedLibraryChange = library.getChangeCounter();
 }
 
 void AudioEngine::noteUiFrame (double ms) noexcept

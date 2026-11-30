@@ -93,6 +93,15 @@ struct Metrics
     int knobWidth = 92, knobHeight = 104;
     int eqBandStripMin = 200, eqBandStripMax = 300;
 
+    // Soundboard: pad tiles (colour = soundboard track hue rotated by colour index x padHueStep)
+    int padMinWidth = 172, padHeight = 112, padNumberBadge = 18;
+    float padHueStep = 0.11f;
+    int padEditorWidth = 580, padEditorWaveHeight = 150, trimHandleWidth = 10;
+
+    // Library strip (Voice view) and effect catalogue
+    int libraryStripHeight = 40, libraryChipMaxWidth = 180;
+    int catalogueWidth = 560, catalogueHeight = 480, catalogueRowHeight = 50;
+
     // Graph
     float graphPaletteWidth = 220.0f, graphNodeWidth = 150.0f, graphNodeHeight = 64.0f, graphGrid = 24.0f;
 };

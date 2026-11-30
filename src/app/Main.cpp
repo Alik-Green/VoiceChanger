@@ -22,6 +22,7 @@
 //                                 (UI review; opens no audio device, saves nothing)
 //   VoiceChanger.exe --help
 
+#include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "app/AudioEngine.h"
@@ -32,6 +33,8 @@
 #include "graph/GraphRuntime.h"
 #include "nodes/ParametricEqNode.h"
 #include "ui/MainComponent.h"
+#include "ui/panels/SoundboardPanel.h"
+#include "ui/panels/VoicePanel.h"
 #include "ui/panels/EffectInspector.h"
 #include "ui/theme/Theme.h"
 #include "ui/theme/VcLookAndFeel.h"
@@ -270,6 +273,46 @@ private:
                                              { "compressor_1", "compressor", {} },
                                              { "delay_1", "delay", {} },
                                              { "reverb_1", "reverb", {} } });
+            // Synthetic soundboard clips (no real recordings): a sweep, a noise
+            // burst, a click train and a chord, plus one pad whose file is missing.
+            const auto clipDir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("vc_shot_clips");
+            clipDir.createDirectory();
+            {
+                juce::Random rng (7);
+                const double sr = 44100.0;
+                const auto writeClip = [&] (const juce::String& name, double seconds, auto&& fn)
+                {
+                    const auto f = clipDir.getChildFile (name + ".wav");
+                    f.deleteFile();
+                    juce::AudioBuffer<float> b (1, (int) (seconds * sr));
+                    for (int i = 0; i < b.getNumSamples(); ++i)
+                        b.setSample (0, i, fn (i / sr, seconds));
+                    juce::WavAudioFormat wav;
+                    {
+                        std::unique_ptr<juce::OutputStream> stream (f.createOutputStream().release());
+                        if (stream != nullptr)
+                            if (auto w = wav.createWriterFor (stream, juce::AudioFormatWriterOptions {}.withSampleRate (sr).withNumChannels (1).withBitsPerSample (16)))
+                                w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+                    }
+                    previewEngine.getSoundboard().addPad (f);
+                };
+                const auto tau = juce::MathConstants<double>::twoPi;
+                writeClip ("Air horn", 1.6, [&] (double t, double len) { return (float) (0.5 * std::sin (tau * (300.0 + 200.0 * t) * t) * std::min (1.0, (len - t) * 4.0)); });
+                writeClip ("Applause", 2.4, [&] (double t, double) { return (float) ((rng.nextFloat() * 2.0f - 1.0f) * 0.45 * std::sin (juce::MathConstants<double>::pi * t / 2.4)); });
+                writeClip ("Rimshot", 0.7, [&] (double t, double) { return (float) (std::sin (tau * 900.0 * t) * std::exp (-t * 9.0) * 0.8); });
+                writeClip ("Ta-da", 2.0, [&] (double t, double) { return (float) (0.2 * (std::sin (tau * 261.6 * t) + std::sin (tau * 329.6 * t) + std::sin (tau * 392.0 * t)) * std::exp (-t * 1.2)); });
+                PadSettings missing;
+                missing.id = "pad_99";
+                missing.name = "Laugh track";
+                missing.file = clipDir.getChildFile ("moved away/laugh.wav").getFullPathName();
+                missing.colour = 4;
+                previewEngine.getSoundboard().addPad (missing);
+                previewEngine.getSoundboard().waitUntilIdle (10000);
+                previewEngine.getSoundboard().tick();
+            }
+            // The library shows a starter voice that's been changed ("Modified").
+            previewEngine.getLibrary().setActiveId ("starter:deep_voice");
+
             ui::MainComponent mc (previewEngine);
             mc.setPreviewMode (true);
             mc.setSize (1280, 800);
@@ -322,8 +365,22 @@ private:
             save ("dark_settings_general");
             mc.showAbout();
             save ("dark_about_dialog");
+            mc.closeDialogs();
+            mc.setWorkspace (ui::MainComponent::Workspace::voice, false);
+            mc.getVoicePanel()->showCatalogue();
+            save ("dark_effect_catalogue");
+            mc.closeDialogs();
+            mc.setWorkspace (ui::MainComponent::Workspace::soundboard, false);
+            mc.getSoundboardPanel()->tick();
+            mc.getSoundboardPanel()->editPad ("pad_1");
+            save ("dark_soundboard_pad_editor");
+            mc.closeDialogs();
+            mc.showShortcuts();
+            save ("dark_shortcuts");
+            mc.closeDialogs();
         }
         tempGraph.deleteFile();
+        juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("vc_shot_clips").deleteRecursively();
         juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
         return ok;
     }

@@ -81,3 +81,40 @@ Some things still need explicit approval and stay **off** until then:
 - **Alternatives:** a Linux UI build. This needs X11 headers that the optional sysroot script
   provides. Per the standing rule, CI must not depend on that script.
 - **Revert:** delete the "UI screenshots" steps in `.github/workflows/ci.yml`.
+
+## D7. Soundboard files stay where they are
+
+- **Decision:** a pad stores the absolute path of the user's file; nothing is copied. Trim, fades,
+  gain and loop are non-destructive settings in `soundboard.json` (app data folder). A moved
+  file shows "File not found" with **Relink...** in the pad menu.
+- **Alternatives:** copy every file into the app data folder (survives moves but silently
+  duplicates possibly large files).
+- **Revert:** copy in `SoundboardEngine::addPad (File)` and store the copy's path.
+
+## D8. Soundboard resampling: offline windowed-sinc on a worker thread
+
+- **Decision:** clips are decoded and resampled to the **device** rate on a worker thread
+  (`src/dsp/OfflineResampler.h`, Kaiser-windowed sinc, measured in a test: a 30 kHz tone after
+  96 → 48 kHz is at −101.9 dB). The audio thread only reads pre-rendered buffers, so the live
+  voice path is never resampled (standing rule) and soundboard playback costs a copy + gain.
+- **Alternatives:** real-time resampling per voice (adds CPU and allocation risk to the audio
+  thread); `juce::LagrangeInterpolator` (aliasing well above the sinc result).
+- **Revert:** replace `SoundboardEngine::convert`.
+
+## D9. My Library file and read-only starter voices
+
+- **Decision:** `library.json` (schema v1) in the app data folder holds the user's voices and the
+  active voice id. The starter presets live in code (`VoiceLibrary::starterPresets()`), are
+  read-only and are offered as "Save as new" / "Duplicate to edit". Loading the file is
+  untrusted input: unknown effects and parameters are dropped, values clamped, names capped.
+- **Alternatives:** write starters into the file on first run (lets users edit them, but
+  updates to the starters would never reach existing users).
+- **Revert:** make `builtin` false and seed them in `VoiceLibrary::load()`.
+
+## D10. Starter preset values are untuned estimates
+
+- **Decision:** Deep Voice (−5 st + low shelf + compressor), Chipmunk (+7 st), Subtle Shift
+  (−2 st, formants preserved) and Off-pitch (+45 cents + light chorus) use the Lowest-latency
+  pitch mode (20 ms, measured in CI). The values are **estimated** starting points; they will
+  be retuned once the owner has listened to them.
+- **Revert / tune:** edit `starterPresets()` in `src/graph/VoiceLibrary.cpp`.
