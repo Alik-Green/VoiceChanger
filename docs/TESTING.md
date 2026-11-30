@@ -85,6 +85,15 @@ Labels used below:
 | D1.6 | Keyboard: press Tab repeatedly in the main window and in Settings | A visible focus ring moves through every control | Controls that are skipped or have no ring |
 | D1.7 | Your monitor | Colours, contrast and spacing look right | Screenshot + what looks off |
 
+## v0.2.0-alpha.4: pitch worst case, minimum buffer
+
+| Step | Do | Expected | Report if different |
+|---|---|---|---|
+| D2.1 | Voice > Pitch Shift, wait ~2 s | Under the latency line: "Minimum buffer at 48 kHz, measured on this PC ...", with a size for each of the four modes, plus "Your buffer: N" | Paste the line |
+| D2.2 | Settings > Audio: turn off Auto buffer and set the buffer **below** the active mode's minimum (if your device allows it) | The line turns orange and says dropouts are likely | Whether you actually hear crackles at that size |
+| D2.3 | Set the buffer to the minimum or above, try every mode with +5 semitones for ~1 minute each | No crackles; "Dropouts" in the status bar stays at 0 (or the same) | Mode, buffer, sample rate and dropout count |
+| D2.4 | Compare the sound of each mode with alpha.3 if you remember it | Same latency (20 / 50 / 120 / 12 ms); Lowest/Balanced/Best may sound very slightly different (shorter analysis blocks) | Any mode that sounds clearly worse |
+
 ---
 
 **Still unverified until you run it:** real device latency on your hardware, how each effect

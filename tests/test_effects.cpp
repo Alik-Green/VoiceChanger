@@ -712,3 +712,28 @@ TEST (pitch_shift_sweep_lands_on_the_target_pitch)
                 CHECK (atTarget > 4.0 * atOriginal);
             }
 }
+
+#include "core/BlockTimeStats.h"
+
+TEST (block_time_stats_and_min_buffer_recommendation)
+{
+    // 100 blocks: 98 at 10 % of a 1 ms period, two spikes.
+    std::vector<double> t (100, 0.0001);
+    t[10] = 0.0004;
+    t[50] = 0.0009;
+    const auto s = computeBlockStats (t, 48, 0.001);
+    CHECK_NEAR (s.p50Pct, 10.0, 1e-9);
+    CHECK_NEAR (s.p99Pct, 40.0, 1e-9);   // nearest rank: the 99th of 100 sorted values
+    CHECK_NEAR (s.maxPct, 90.0, 1e-9);
+    CHECK_NEAR (s.meanPct, (98 * 10.0 + 40.0 + 90.0) / 100.0, 1e-9);
+
+    CHECK_NEAR (s.p999Pct, 90.0, 1e-9);
+    auto mk = [] (int bs, double p99, double p999) { BlockTimeStats b; b.blockSize = bs; b.p99Pct = p99; b.p999Pct = p999; b.maxPct = p999; b.blocks = 100; return b; };
+    // Smallest size within budget wins, regardless of input order.
+    CHECK_EQ (recommendMinBlockSize ({ mk (256, 10, 20), mk (64, 80, 120), mk (128, 40, 60) }, 50.0), 128);
+    // p99.9 over 100 % disqualifies a size even if p99 is fine.
+    CHECK_EQ (recommendMinBlockSize ({ mk (64, 20, 140), mk (128, 30, 90) }, 50.0), 128);
+    // Nothing qualifies: 0 (never extrapolate beyond the measured sizes).
+    CHECK_EQ (recommendMinBlockSize ({ mk (64, 90, 99), mk (128, 70, 99) }, 50.0), 0);
+    CHECK_EQ (recommendMinBlockSize ({}, 50.0), 0);
+}

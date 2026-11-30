@@ -190,11 +190,13 @@ add_library(vc_core STATIC
   src/graph/NodeRegistry.cpp
   src/graph/GraphPersistence.cpp
   src/graph/VoiceChain.cpp
+  src/graph/NodeBenchmark.cpp
   src/nodes/BasicNodes.cpp
   src/nodes/ParametricEqNode.cpp
   src/nodes/EffectNode.cpp
   src/nodes/Effects.cpp
   src/nodes/PitchShiftNode.cpp
+  src/nodes/PitchBufferAdvice.cpp
   src/ui/theme/ThemeTokens.cpp   # GUI-free design tokens (unit-tested)
 )
 add_library(VoiceChanger::vc_core ALIAS vc_core)

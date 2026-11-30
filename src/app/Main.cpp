@@ -32,6 +32,7 @@
 #include "graph/GraphRuntime.h"
 #include "nodes/ParametricEqNode.h"
 #include "ui/MainComponent.h"
+#include "ui/panels/EffectInspector.h"
 #include "ui/theme/Theme.h"
 #include "ui/theme/VcLookAndFeel.h"
 #include "version.h"
@@ -307,6 +308,8 @@ private:
             mc.setPreviewInputHealth (InputHealth::State::digitalSilence);
             save ("dark_mixer_mic_blocked");
             mc.setPreviewInputHealth (InputHealth::State::ok);
+            // Show the measured minimum buffer (not "Measuring...") in the pitch screenshot.
+            ui::EffectInspector::waitForPitchAdvice (previewEngine.getGraph().getSampleRate() > 0 ? previewEngine.getGraph().getSampleRate() : 48000.0, 120000);
             for (const auto* fx : { "pitch_shift_1", "compressor_1", "delay_1" })
             {
                 mc.selectVoiceEffect (fx);

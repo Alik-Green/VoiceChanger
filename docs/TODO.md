@@ -11,7 +11,7 @@ Stage 1: latency, then real-time safety, then build/release, then features, then
 |---|---|---|---|
 | 0 | Hardware fixes + groundwork | Mic fix (`v0.1.0-alpha.4`, confirmed on hardware). Schema versions and migrations for every JSON file. Fast shared mode as the default. Settings dialog with Audio / General tabs. **Equalizer as a normal voice effect** (catalogue, chain, graph node; graph schema v2) | [x] |
 | 1 | Design system + window shell | Tokens for every colour / font / size (views hard-code none, see [DESIGN.md](DESIGN.md)), three themes + accent, LookAndFeel, status bar with priority layout, side meter strip, Mixer rows that fill the height, dark title bar, per-monitor DPI + UI size (90–150 %), focus rings, `--screenshot`, CI `ui-screenshots` artifact (Windows), **Copy feedback report** (redacted), benchmark JSON artifact, [TESTING.md](TESTING.md), [DECISIONS.md](DECISIONS.md). Screenshot STOP replaced by self-review (owner, 2026-11-30) | [x] `v0.2.0-alpha.3` |
-| 1b | Pitch worst case | Reduce Signalsmith worst-block spikes; p50/p99/max per mode at 48/96 kHz x 64/128/256; per-mode "minimum recommended buffer" in the UI from measured p99 + headroom | [ ] |
+| 1b | Pitch worst case | Reduce Signalsmith worst-block spikes; p50/p99/max per mode at 48/96 kHz x 64/128/256; per-mode "minimum recommended buffer" in the UI from measured p99 + headroom. Done: `splitComputation` with 20 % shorter blocks (same latency), p99 down 5-10x; minimum buffer measured on the user's PC | [x] `v0.2.0-alpha.4` |
 | 2 | Views + soundboard + library | **Required:** My Library + starter presets (Deep Voice, Chipmunk, Subtle Shift, Off-pitch). Also: remaining views, full soundboard (pads, waveform thumbnails, non-destructive trim/fades, resampling to the device rate), EQ view, Devices, Settings, workspaces, catalogue with search + categories, in-app shortcuts, `IPitchShifter` extraction | [ ] |
 | 3 | Effects | Shipped early in `v0.2.0-alpha.1` (Stage 2 Part B): Gain, Gate, Compressor, Delay, Reverb, Chorus/Flanger, Distortion, Bitcrusher, Robot; pitch "Fast (granular)"; per-effect latency / no-allocation / NaN / CPU tests | [x] |
 | 4 | Monitoring | Optional second output (SPSC ring + drift compensation), safe on failure and replug, >30 ms warning | [ ] |
@@ -82,11 +82,8 @@ Notes for the design:
 - [ ] Soundboard: resample clips to the device rate on load and on rate change (Phase 2, full
       soundboard). The rate audit found no other rate-dependent code left.
 - [ ] Voice presets (Deep Voice, Chipmunk, Subtle Shift, Off-pitch) + My Library (**Phase 2, required**).
-- [ ] Pitch (Signalsmith) CPU is bursty: in a release build (measured in the sandbox, not on the
-      user's PC) the worst 64-sample block at 96 kHz took 85 % (Balanced) and 180 % (Best quality)
-      of the block period, while the average is under 4 %. Small buffers at 96 kHz could drop out.
-      Spread the FFT work across blocks or process in a fixed internal block (**Phase 1b**, its own
-      PR right after Phase 1). The benchmark now reports p50 / p99 / max per cell.
+- [x] Pitch (Signalsmith) CPU was bursty (worst 64-sample block at 96 kHz: 85 % Balanced, 180 %
+      Best quality). Fixed in Phase 1b (`v0.2.0-alpha.4`): split computation, same latency.
 - [ ] Granular pitch: pitch-synchronous grain placement to reduce the ~42 Hz grain modulation
       (wobble on steady tones). Phase 8 backlog.
 - [ ] Distortion / Bitcrusher: opt-in "Anti-alias" (low-latency oversampling, default off, with

@@ -10,6 +10,8 @@
 // over 100 % is a dropout.
 
 #include "graph/NodeRegistry.h"
+#include "graph/NodeBenchmark.h"
+#include "nodes/PitchBufferAdvice.h"
 #include "nodes/PitchShiftNode.h"
 
 #include <algorithm>
@@ -25,60 +27,12 @@ using namespace vc;
 
 namespace {
 
-struct Result
-{
-    double meanPct = 0.0, p50Pct = 0.0, p99Pct = 0.0, maxPct = 0.0;
-};
-
-double percentile (std::vector<double> v, double q)
-{
-    if (v.empty())
-        return 0.0;
-    const auto k = (size_t) std::min ((double) v.size() - 1.0, std::ceil (q * (double) v.size()) - 1.0);
-    std::nth_element (v.begin(), v.begin() + (std::ptrdiff_t) k, v.end());
-    return v[k];
-}
-
 std::string jsonEscape (const std::string& s)
 {
     std::string o;
     for (char c : s)
         o += (c == '"' || c == '\\') ? std::string ("\\") + c : std::string (1, c);
     return o;
-}
-
-Result run (IAudioNode& node, double sr, int bs)
-{
-    node.prepare (sr, bs);
-    std::vector<float> l ((size_t) bs), r ((size_t) bs);
-    float* ch[2] = { l.data(), r.data() };
-    std::vector<AudioView> in { { ch, 2, bs, false } }, out { { ch, 2, bs, false } };
-    std::mt19937 rng (1);
-    std::normal_distribution<float> nd (0.0f, 0.1f);
-
-    const int warmBlocks = (int) (0.25 * sr / bs), blocks = (int) (2.0 * sr / bs);
-    const double periodS = bs / sr;
-    std::vector<double> times;
-    times.reserve ((size_t) blocks);
-    double phase = 0.0;
-    for (int b = 0; b < warmBlocks + blocks; ++b)
-    {
-        for (int i = 0; i < bs; ++i, phase += 2.0 * 3.14159265358979 * 180.0 / sr)
-            l[(size_t) i] = r[(size_t) i] = 0.3f * (float) std::sin (phase) + nd (rng);   // voice-ish tone + noise
-        const auto t0 = std::chrono::steady_clock::now();
-        node.process (in, out, bs);
-        const double s = std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
-        if (b >= warmBlocks)
-            times.push_back (s);
-    }
-    double total = 0.0, worst = 0.0;
-    for (double t : times)
-    {
-        total += t;
-        worst = std::max (worst, t);
-    }
-    const double k = 100.0 / periodS;
-    return { k * total / (double) times.size(), k * percentile (times, 0.50), k * percentile (times, 0.99), k * worst };
 }
 
 } // namespace
@@ -153,19 +107,53 @@ int main (int argc, char** argv)
                     node->setParameter ("mode", (float) item.pitchMode);
                 if (item.pitchMode >= 0)
                     node->setParameter ("semitones", 4.0f);
-                const auto res = run (*node, sr, bs);
+                const auto res = benchmarkNode (*node, sr, bs, 2.0);
                 std::printf (md ? " %.2f / %.1f (%.0f) |" : "  %6.2f / %6.1f [%5.0f]", res.meanPct, res.p99Pct, res.maxPct);
                 char buf[512];
                 std::snprintf (buf, sizeof (buf),
                                "%s\n    { \"effect\": \"%s\", \"type\": \"%s\", \"pitchMode\": %d, \"sampleRate\": %d, "
-                               "\"blockSize\": %d, \"meanPct\": %.3f, \"p50Pct\": %.3f, \"p99Pct\": %.3f, \"maxPct\": %.3f }",
+                               "\"blockSize\": %d, \"meanPct\": %.3f, \"p50Pct\": %.3f, \"p99Pct\": %.3f, \"p999Pct\": %.3f, \"maxPct\": %.3f }",
                                firstJson ? "" : ",", jsonEscape (item.label).c_str(), jsonEscape (item.type).c_str(), item.pitchMode,
-                               (int) sr, bs, res.meanPct, res.p50Pct, res.p99Pct, res.maxPct);
+                               (int) sr, bs, res.meanPct, res.p50Pct, res.p99Pct, res.p999Pct, res.maxPct);
                 json += buf;
                 firstJson = false;
             }
         std::printf ("\n");
         std::fflush (stdout);
+    }
+    json += "\n  ],\n  \"pitchMinBuffer\": [";
+
+    // Minimum recommended buffer per pitch mode (the same measurement the app
+    // runs on the user's PC): smallest size with p99 <= budget and p99.9 < 100 %.
+    if (md)
+    {
+        std::printf ("\n### Pitch: minimum recommended buffer (p99 <= %.0f %% of the period, p99.9 < 100 %%)\n\n",
+                     pitchAdviceP99BudgetPct);
+        std::printf ("| Mode | Latency | 48 kHz | 96 kHz |\n|---|---:|---:|---:|\n");
+    }
+    else
+    {
+        std::printf ("\nPitch: minimum recommended buffer (p99 <= %.0f%%, p99.9 < 100%%)\n", pitchAdviceP99BudgetPct);
+    }
+    const auto a48 = measurePitchAdvice (48000.0, 2.0), a96 = measurePitchAdvice (96000.0, 2.0);
+    bool firstAdvice = true;
+    for (size_t m = 0; m < a48.size() && m < a96.size(); ++m)
+    {
+        auto cell = [] (const PitchModeAdvice& a)
+        {
+            return a.minBlockSize > 0 ? std::to_string (a.minBlockSize) + " samples" : std::string ("> 1024");
+        };
+        std::printf (md ? "| %s | %.1f ms | %s | %s |\n" : "  %-24s %6.1f ms   48k: %-14s 96k: %s\n",
+                     PitchShiftNode::modeName ((int) m), 1000.0 * a48[m].latencySamples / 48000.0, cell (a48[m]).c_str(),
+                     cell (a96[m]).c_str());
+        for (const auto* a : { &a48[m], &a96[m] })
+        {
+            char buf[256];
+            std::snprintf (buf, sizeof (buf), "%s\n    { \"mode\": \"%s\", \"sampleRate\": %d, \"minBlockSize\": %d }",
+                           firstAdvice ? "" : ",", PitchShiftNode::modeName ((int) m), a == &a48[m] ? 48000 : 96000, a->minBlockSize);
+            json += buf;
+            firstAdvice = false;
+        }
     }
     json += "\n  ]\n}\n";
     if (jsonPath != nullptr)
