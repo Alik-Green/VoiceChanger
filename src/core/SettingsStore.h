@@ -2,20 +2,68 @@
 
 #include <juce_core/juce_core.h>
 
+#include "VersionedJson.h"
+
 namespace vc {
 
-/** Persisted audio device choice. Empty strings / 0 mean "not chosen yet". */
+/**
+    The user's audio PREFERENCE. What actually opened (a fallback mode, a
+    substitute device, the rate Auto picked) is never written here: it lives in
+    the engine's runtime state and, for information only, in LastOpened.
+    Every launch and every device change retries this preference.
+*/
 struct DeviceSettings
 {
-    juce::String deviceType;       // JUCE device type name, i.e. the "Device mode"
-    juce::String inputDevice;
+    static constexpr const char* autoMode = "auto";
+
+    juce::String mode = autoMode;  // "auto" = lowest-latency mode that opens, else a JUCE device type name
+    juce::String inputDevice;      // "" = not chosen yet (a default is picked, not saved)
     juce::String outputDevice;
-    double sampleRate = 48000.0;   // live path runs at the device rate, no resampling
-    int bufferSize = 0;            // 0 = auto (smallest xrun-free size)
+    double sampleRate = 0.0;       // 0 = Auto (device rate); else an explicit rate
+    double maxAutoRate = 96000.0;  // Auto never picks a rate above this (48000 / 96000 / 192000)
+    int bufferSize = 0;            // 0 = auto (smallest xrun-free size); else explicit / settled size
     bool autoBufferSize = true;    // false once the user picks a size manually
     bool muted = false;
 
+    bool isAutoMode() const { return mode.isEmpty() || mode == autoMode; }
+    bool isAutoRate() const { return sampleRate <= 0.0; }
+
     bool operator== (const DeviceSettings&) const = default;
+};
+
+/** What opened last time. Informational (diagnostics); NEVER read back as a preference. */
+struct LastOpened
+{
+    juce::String mode, inputDevice, outputDevice, time;
+    double sampleRate = 0.0;
+    int bufferSize = 0;
+    bool fallback = false;
+    juce::String reason;
+
+    bool operator== (const LastOpened&) const = default;
+};
+
+/** Persisted UI preferences (settings.json schema v2+). Plain strings/numbers so
+    vc_core stays GUI-free; the UI validates them. */
+struct UiSettings
+{
+    juce::String themeMode = "dark";        // "dark" | "light" | "high_contrast"
+    juce::String accent = "blue";           // preset id or "custom"
+    juce::String customAccent = "#5B8CFF";  // used when accent == "custom"
+    juce::String workspace = "mixer";       // "mixer" | "voice" | "soundboard" | "graph"
+    juce::StringArray toolbar;              // ordered toolbar item ids; empty = default set
+    double uiScale = 1.0;                   // 0.75 .. 2.0
+    juce::String windowState;               // juce::DocumentWindow state string (size, position, maximised)
+
+    bool operator== (const UiSettings&) const = default;
+};
+
+struct AppSettings
+{
+    DeviceSettings device;
+    LastOpened lastOpened;
+    UiSettings ui;
+    bool operator== (const AppSettings&) const = default;
 };
 
 /**
@@ -37,14 +85,27 @@ public:
 
     const juce::File& getFile() const noexcept { return file; }
 
-    /** Returns defaults if the file is missing or invalid. Never throws. */
-    DeviceSettings loadDeviceSettings() const;
+    /** Schema history: v1 device only; v2 "ui"; v3 windowState; v4 fast shared;
+        v5 preference vs actual ("mode" auto, sampleRate 0 = Auto, maxAutoRate, lastOpened). */
+    static constexpr int schemaVersion = 5;
 
+    /** Returns defaults if the file is missing or invalid. Older files are migrated. Never throws. */
+    AppSettings load() const;
     /** Writes atomically (temp file + replace). Returns false on I/O failure. */
-    bool saveDeviceSettings (const DeviceSettings& settings) const;
+    bool save (const AppSettings& settings) const;
 
-    static juce::var toVar (const DeviceSettings& s);
-    static DeviceSettings fromVar (const juce::var& v);
+    /** Convenience: load-modify-save of one section (keeps the other section). */
+    DeviceSettings loadDeviceSettings() const { return load().device; }
+    bool saveDeviceSettings (const DeviceSettings& settings) const;
+    bool saveLastOpened (const LastOpened& lastOpened) const;
+    UiSettings loadUiSettings() const { return load().ui; }
+    bool saveUiSettings (const UiSettings& settings) const;
+
+    static juce::var toVar (const AppSettings& s);
+    static AppSettings fromVar (const juce::var& v);
+
+    /** The migration-aware file (tests). */
+    VersionedJsonFile makeFile() const;
 
 private:
     juce::File file;

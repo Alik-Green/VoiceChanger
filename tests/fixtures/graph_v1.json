@@ -1,0 +1,97 @@
+{
+  "schemaVersion": 1,
+  "nodes": [
+    {
+      "id": "mic",
+      "type": "input",
+      "params": {
+      },
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "bypassed": false
+    },
+    {
+      "id": "in_eq",
+      "type": "eq",
+      "params": {
+        "hpf_on": 1.0,
+        "p2_gain": 3.5,
+        "p2_on": 1.0
+      },
+      "pos": [
+        160.0,
+        0.0
+      ],
+      "bypassed": false
+    },
+    {
+      "id": "mixer",
+      "type": "mixer",
+      "params": {
+        "mic_db": -2.0
+      },
+      "pos": [
+        480.0,
+        0.0
+      ],
+      "bypassed": false
+    },
+    {
+      "id": "out_eq",
+      "type": "eq",
+      "params": {
+      },
+      "pos": [
+        640.0,
+        0.0
+      ],
+      "bypassed": true
+    },
+    {
+      "id": "limiter",
+      "type": "limiter",
+      "params": {
+      },
+      "pos": [
+        800.0,
+        0.0
+      ],
+      "bypassed": false
+    },
+    {
+      "id": "out",
+      "type": "output",
+      "params": {
+      },
+      "pos": [
+        960.0,
+        0.0
+      ],
+      "bypassed": false
+    }
+  ],
+  "connections": [
+    {
+      "from": "mic:out0",
+      "to": "in_eq:in0"
+    },
+    {
+      "from": "in_eq:out0",
+      "to": "mixer:in0"
+    },
+    {
+      "from": "mixer:out0",
+      "to": "out_eq:in0"
+    },
+    {
+      "from": "out_eq:out0",
+      "to": "limiter:in0"
+    },
+    {
+      "from": "limiter:out0",
+      "to": "out:in0"
+    }
+  ]
+}

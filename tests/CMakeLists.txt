@@ -4,9 +4,14 @@ add_executable(vc_tests
   TestMain.cpp
   AllocationGuard.cpp
   test_core.cpp
+  test_graph.cpp
+  test_persistence.cpp
+  test_effects.cpp
+  test_devices.cpp
 )
 target_link_libraries(vc_tests PRIVATE VoiceChanger::vc_core)
 target_include_directories(vc_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_definitions(vc_tests PRIVATE VC_TEST_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 
 # Register each test case separately with CTest. The list is kept here (rather
 # than discovered at build time) so `ctest -N` works right after configure.
@@ -18,10 +23,66 @@ set(VC_TEST_CASES
   level_meter_holds_peak_until_read
   settings_json_round_trip
   buffer_size_tuner_steps_up_on_xruns_then_settles
-  device_mode_policy_prefers_lowest_latency
+  device_mode_policy_prefers_fast_shared
+  default_microphone_skips_virtual_cables_and_loopback
+  device_open_attempts_fall_back_to_shared_mode
+  device_really_open_check_catches_created_but_unopened
+  input_health_advice_names_the_windows_fixes
+  input_health_detects_silent_and_missing_microphones
+  level_meter_health_reader_is_independent
   offline_selftest_passes
   allocation_guard_detects_allocations
   realtime_path_does_not_allocate
+  graph_stage_one_passthrough_is_bit_exact
+  graph_linear_chain_runs_in_place_in_one_buffer
+  graph_mono_input_is_duplicated_and_mono_output_downmixed
+  graph_bypassed_node_is_skipped_and_reports_no_latency
+  graph_branching_sums_paths_and_uses_critical_path_latency
+  graph_json_round_trip
+  global_bypass_suspends_effects_without_touching_their_own_state
+  every_catalogue_effect_processes_finite_audio_with_expected_latency
+  effects_do_not_allocate_on_the_audio_thread
+  effects_survive_nan_inf_and_extreme_parameter_fuzz
+  effect_bypass_is_crossfaded_then_skipped_and_tails_ring_out
+  pitch_shift_latency_measured_equals_reported_in_every_mode
+  pitch_shift_moves_the_pitch
+  tier_a_voice_with_every_zero_latency_effect_has_zero_latency
+  compressor_gain_computer_and_gate_behave
+  effect_cpu_at_64_128_256_samples
+  effect_bypass_toggle_does_not_click
+  feedback_effects_never_run_away
+  every_effect_runs_at_every_rate_with_consistent_latency_in_ms
+  time_based_parameters_mean_the_same_thing_at_every_rate
+  pitch_shift_sweep_lands_on_the_target_pitch
+  auto_rate_equal_native_rates_open_low_latency_at_that_rate
+  auto_rate_differing_rates_name_the_odd_device_and_skip_low_latency
+  auto_rate_above_the_cap_is_treated_like_a_mismatch
+  auto_rate_probe_failure_uses_48k_and_still_tries_low_latency
+  auto_rate_prefers_a_rate_the_other_device_supports
+  explicit_rate_and_mode_are_respected_and_mismatch_is_explained
+  failed_low_latency_open_is_reported_with_the_juce_error
+  a_fallback_is_never_persisted_as_the_preference
+  latency_report_text_and_json_cover_preference_actual_and_probe
+  feedback_report_redacts_personal_paths_and_names
+  graph_cycles_and_invalid_graphs_are_rejected
+  graph_plan_swap_and_processing_do_not_allocate
+  eq_all_bands_off_is_bit_exact_and_returns_to_bit_exact
+  eq_bands_shape_the_response
+  eq_parameter_changes_are_smooth
+  limiter_never_exceeds_ceiling
+  mixer_mute_ramps_without_clicks
+  graph_oversized_callback_is_chunked
+  graph_concurrent_plan_swaps_are_safe
+  settings_v1_file_from_phase1_migrates_to_current
+  settings_v2_file_from_phase3_migrates_to_current
+  settings_v3_file_from_alpha4_resets_the_mode_preference_to_auto
+  settings_v2_round_trip_and_sanitising
+  versioned_json_runs_migration_chain_and_handles_newer_files
+  graph_file_round_trips_and_merges_into_current_chain
+  graph_v1_file_from_phase2_migrates_eq_into_voice_effects
+  voice_effects_add_remove_reorder_preserve_state_and_zero_latency
+  live_parameter_edits_survive_save_and_reload
+  theme_tokens_meet_contrast_rules
 )
 
 foreach(test_case IN LISTS VC_TEST_CASES)
@@ -30,3 +91,7 @@ endforeach()
 
 # Guard against a test being added to the source but not to the list above.
 add_test(NAME all_registered_tests COMMAND vc_tests)
+
+# CPU benchmark (not a test; CI runs it from release builds and logs the table).
+add_executable(vc_bench bench_effects.cpp)
+target_link_libraries(vc_bench PRIVATE VoiceChanger::vc_core)

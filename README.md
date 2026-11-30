@@ -3,10 +3,15 @@
 A low-latency desktop voice changer and soundboard for Windows, written in C++20 with
 [JUCE](https://juce.com) 8 and CMake.
 
-> **Status: Stage 1, Phase 1 (foundation).** The app opens your audio devices and passes the
-> microphone straight to the output with **zero added latency**. It has level meters, a latency
-> breakdown and a dropout counter. The effect library, EQ and soundboard arrive in later phases
-> (see [Roadmap](#roadmap)).
+> **Status: Stage 2 (pre-release).** The microphone runs through a node graph inside the audio
+> callback with **zero added latency** when no latency-adding effect is on. There are 11 voice effects
+> (including a 4-mode pitch shifter), automatic device and rate selection with explained
+> fallbacks, a themeable UI (Dark, Light, High contrast; accent; UI size), and a one-click
+> feedback report. The soundboard, presets and graph editor arrive in later phases (see
+> [Roadmap](#roadmap)).
+>
+> Docs: [testing checklist](docs/TESTING.md) · [design system / restyling](docs/DESIGN.md) ·
+> [decisions](docs/DECISIONS.md) · [backlog](docs/TODO.md)
 
 **Latency comes first.** In Tier A (Bypass, or EQ only) the app adds **zero** algorithmic latency:
 total latency is just the audio device's own buffering. Voice effects (Tier B) add measured,
@@ -32,7 +37,7 @@ version.
 This app does **not** install a virtual audio driver. To route its output into other apps:
 
 1. Install [VB-Cable](https://vb-audio.com/Cable/) (free) and reboot if asked.
-2. In VoiceChanger → **Devices**: set **Input** to your real microphone and **Output** to
+2. In VoiceChanger → **Settings** (gear icon) → **Audio**: set **Microphone** to your real microphone and **Output** to
    **CABLE Input (VB-Audio Virtual Cable)**.
 3. In Discord/OBS, choose **CABLE Output (VB-Audio Virtual Cable)** as the microphone.
 
@@ -49,9 +54,50 @@ find a virtual cable, it **starts with the mic muted** to avoid speaker feedback
 | `--version` | Print the version and exit |
 | `--selftest` | Offline self-test: no window, no audio device. Exits 0 on pass, 1 on fail. Prints a report |
 | `--list-device-modes` | List the audio device modes compiled into this build (opens no device) |
+| `--engine-selftest` | Device-handling scenarios against simulated Windows devices (no hardware; your settings are untouched). Exits 0 on pass |
+| `--diagnostics [--json-out <file>]` | Read-only device probe + the open plan for your saved preference, as text and JSON. **No window, no audio stream, writes no settings** |
+| `--diagnostics-live` | Open the saved/default audio devices for ~4 s and print a device + microphone-health report (no window) |
+| `--screenshot <dir>` | Render every workspace in each theme to PNGs offscreen, for UI review. Opens no device and writes no settings |
 
 `VoiceChanger.exe` is a GUI app. When piping its output in PowerShell, use
 `.\VoiceChanger.exe --selftest | Out-String` so the shell waits for it.
+
+### Reporting a problem
+
+Open **Settings → General → Copy feedback report** and paste the result into a GitHub issue. It
+contains the app and Windows versions, the audio diagnostics, a settings summary and the last
+warnings and errors. Your Windows user name, full name, PC name and home folder are removed
+automatically. Audio device names are kept, because they are needed to diagnose latency. The
+step-by-step hardware checklist is in [docs/TESTING.md](docs/TESTING.md).
+
+### Troubleshooting: no microphone sound
+
+Choose the microphone in the **Microphone** row of the Mixer view: the **Input device** dropdown is
+always visible there. The line under it shows what the app detects, and a red banner explains any
+problem:
+
+| What the app says | Usual cause and fix |
+|---|---|
+| *The microphone is sending pure silence* | Windows is blocking microphone access. Open **Settings → Privacy & security → Microphone**, turn on **Microphone access** and **Let desktop apps access your microphone**. Also check any mute switch on the mic or headset |
+| *The selected input is not a microphone* | A virtual cable ("CABLE Output") or **Stereo Mix** is selected. These are silent unless something plays into them. Pick your real mic (they're labelled "not a microphone" in the list) |
+| *No microphone selected* | Choose one in the dropdown. If the list is empty, check that the mic is plugged in and enabled in **Settings → System → Sound → Input** |
+| *The audio device stopped responding* | Another app may hold the device in exclusive mode, or it was unplugged. Try **Windows Audio** (shared) as the Device mode in Settings → Audio |
+| *Muted to prevent feedback* | On first launch without a virtual cable the mic starts muted. Click **Unmute** in the banner (use headphones) or pick an output in Settings → Audio |
+
+On first launch the app now prefers your Windows default microphone, but skips virtual cables and
+Stereo Mix in favour of a real input.
+
+If the chosen **Device mode** can't open your devices (Low Latency and Exclusive Mode need the
+mic and output to share a sample rate, and Exclusive can't share a device with apps like
+SteelSeries Sonar), the app switches to **Windows Audio** (shared) and says why in Settings → Audio. It never swaps your microphone for a
+different one, except temporarily while a saved headset is unplugged or asleep. It switches back
+when the headset returns.
+
+To report a problem, click **Copy diagnostics** (in the banner or in Settings → Audio) and paste the
+text. Or run `.\VoiceChanger.exe --diagnostics-live | Out-String`. It lists the device mode, the selected
+devices, input channels, callback count, input health, the last input peak, the mute state and
+every available device. For latency questions, use **Settings → Audio → Why this latency? → Copy
+report**, or `.\VoiceChanger.exe --diagnostics | Out-String` (no stream opened).
 
 ---
 
@@ -85,12 +131,62 @@ release build (CI checks this with `--list-device-modes`):
 
 | Mode | Notes |
 |---|---|
-| Windows Audio (Exclusive Mode) | Bypasses the Windows mixer. Usually the lowest latency, but **locks the device** so other apps can't use it |
-| Windows Audio (Low Latency Mode) | Shared mode with `IAudioClient3` small engine periods (Windows 10+, driver-dependent) |
-| Windows Audio | Plain shared mode. Uses the Windows engine period (~10 ms) and ignores the buffer size |
+| Windows Audio (Low Latency Mode) | **Default.** Shared mode with `IAudioClient3` small engine periods (Windows 10+, driver-dependent). Other apps keep using the devices |
+| Windows Audio | Plain shared mode, the fallback. Uses the Windows engine period (~10 ms) and ignores the buffer size. Opens almost anything |
+| Windows Audio (Exclusive Mode) | Opt-in. Bypasses the Windows mixer, but **locks the device** so Discord, Sonar or games can't use it |
 
-On first launch the app tries **Exclusive → Low Latency → Shared** and keeps the first one that
-opens. Your choice is saved after that.
+The default is **Auto (lowest latency)**: Low Latency Mode, then plain Windows Audio. Exclusive is
+never picked automatically. You can choose any mode explicitly.
+
+**Preference vs actual (since `v0.2.0-alpha.2`).** What you choose (mode, devices, sample rate) is
+saved as your *preference*. If it can't open, the next option is used **for this session only**;
+the fallback and its reason (including JUCE's error text) are shown in the status bar tooltip and
+in Settings → Audio → *Why this latency?*. The preference is retried on every launch, on every
+device / mode / rate change, when the Windows device list changes, and when a device's Windows
+format changes (re-checked every ~5 s while a rate fallback is active). `settings.json` keeps
+what opened last under `lastOpened`, for information only. Settings schema v5 resets an older
+saved mode and rate to Auto once, because older versions saved fallbacks as if you had chosen them.
+
+### Sample rate: Auto (device rate)
+
+**Auto (device rate)** is the default. Before opening, the app reads each selected device's
+Windows mix format (rate, channels, bit depth) with a read-only probe. It opens no stream.
+
+- **Both devices at the same rate** (and at or below *Max auto rate*): it opens at that rate, so
+  Low Latency Mode can work without any rate conversion.
+- **Different rates**: JUCE runs mic and output at one rate, and Low Latency Mode only opens at
+  each device's own Windows rate. So the app opens plain Windows Audio at one device's native
+  rate, and Windows converts the other one. The app does **no** resampling of its own. It names
+  the odd device, shows each device's rate, and tells you which Windows setting fixes it
+  (*Sound settings → device → Format*, or *Control Panel → Sound → Properties → Advanced → Default
+  Format*).
+- **Above Max auto rate** (48 / 96 / 192 kHz, default 96): treated like a mismatch.
+- **Probe unavailable**: 48 kHz, Low Latency tried first, and the reason is shown.
+
+The probe reads the following (anything it can't read is reported as unavailable, not guessed):
+
+- friendly name and endpoint ID;
+- the mix format;
+- the shared-mode engine periods (`IAudioClient3::GetSharedModeEnginePeriod`: default,
+  fundamental, min, max);
+- the device periods;
+- the exclusive-mode rates the driver accepts;
+- whether the device looks virtual (by name: Sonar, VB-Audio, Voicemeeter…).
+
+It uses only documented Windows SDK interfaces. It never changes Windows settings.
+
+The 48 vs 96 kHz difference seen on the HS80 + Sonar setup is still a **hypothesis**. The probe
+output (*Copy report* or `--diagnostics`) is how it gets checked.
+
+Every effect is tested at 44.1 / 48 / 88.2 / 96 / 192 kHz in CI (**measured in CI**). The tests
+check three things at each rate:
+
+- latency in ms is the same as at 48 kHz;
+- no NaN;
+- the Tier A chain is exactly 0 samples.
+
+They also check that time-based parameters (delay time, EQ frequency, compressor attack,
+bitcrusher rate) mean the same thing at every rate.
 
 ### Buffer size
 
@@ -153,7 +249,9 @@ ctest --preset linux-release
 ```
 src/core    vc_core: Tier A passthrough, meters, latency maths, settings JSON, self-test
 src/app     main, audio device engine, platform tuning (EcoQoS), console output
-src/ui      dark look-and-feel, tabs, Devices panel, bottom bar
+src/ui      theme (design tokens, live Theme, VcLookAndFeel), components (Meter, Knob,
+            Fader, ToggleChip, SegmentedControl, Card, RowHeader, Dropdown, Dialog, Toast,
+            vector icons), panels (Voice chain, EQ inspector, Settings with Audio/General tabs, Graph view), MainComponent
 tests/      CTest suite (Linux + Windows), allocation guard
 scripts/    CI helpers (exe verification, licence file generator)
 ```
@@ -197,6 +295,8 @@ commercially, check for yourself.
 
 ## Licensing
 
+- **This project's source code is MIT-licensed** (see [`LICENSE`](LICENSE)). The exe it builds
+  also contains JUCE, so the points below apply to the exe as a whole.
 - **JUCE is dual-licensed: AGPLv3 or commercial.** This project uses JUCE under the **AGPLv3**.
   A public repository that distributes a JUCE-based exe must comply with the AGPLv3, including
   making the complete corresponding source available to everyone who receives the exe, **unless you
@@ -208,13 +308,122 @@ commercially, check for yourself.
 
 ---
 
+## Audio graph
+
+The live path is a small node graph, compiled into a flat plan for the audio thread.
+
+- **Nodes** (`src/graph/IAudioNode.h`) declare ports, parameters (descriptors that drive an
+  auto-generated UI), latency and bypass. Parameters are atomics: any thread may set them.
+- **`NodeGraph`** is the data model: topological sort (Kahn), cycle rejection, validation, JSON.
+- **`CompiledPlan`** pre-allocates every buffer. Linear chains run **in place** in one buffer and
+  the last buffer is the device output itself, so Tier A costs one copy, like a plain passthrough.
+  Bypassed nodes, and an EQ with every band off, are **skipped entirely** (bit-exact, no latency).
+  Plan latency is the **critical path** (longest path), not the sum of all nodes.
+- **`GraphEngine`** swaps plans with one atomic exchange at the start of a block. The old plan is
+  freed later on the message thread, never on the audio thread.
+- Delay compensation between parallel paths with different latencies is **not done yet** (TODO,
+  Stage 2). The plan reports each mismatch (`computeCompensationReport`).
+
+Built-in node types: `input`, `output`, `eq`, `mixer`, `add`, `limiter`, the voice effects below,
+and `soundboard_source` (Phase 5). A disabled "Neural Voice (coming soon)" entry is
+registered for the Stage 2 graph editor.
+
+**Voices and effects.** A voice is `Mic → effect 1 → … → effect N → Mixer (+ soundboard) →
+Limiter → Out` (`src/graph/VoiceChain.h`). Effects are ordinary graph nodes picked from the
+catalogue (node types with `isUserEffect`), so the same effects work in custom graphs later. The
+**Equalizer** is one of them: add as many as you like, anywhere in the chain. Editing the chain
+is state-preserving (unchanged effects keep their instance and filter state). The global
+**Bypass** skips every effect without touching each effect's own on/off switch.
+
+Graph JSON (`schemaVersion` 2):
+
+```json
+{"schemaVersion": 2,
+ "nodes": [{"id": "eq_1", "type": "eq", "params": {"p1_on": 1, "p1_gain": 4.5}, "pos": [160, 0], "bypassed": false}],
+ "connections": [{"from": "mic:out0", "to": "eq_1:in0"}, {"from": "eq_1:out0", "to": "mixer:in0"}]}
+```
+
+Schema 1 had fixed `in_eq` / `out_eq` nodes. The v1 → v2 migration keeps each one that had a
+band switched on as an Equalizer effect (`eq_1`, `eq_2`, in that order) and drops flat ones (they
+were skipped anyway). The old Output EQ now sits before the mixer, which sounds the same while
+there is no soundboard (Phase 5).
+
+### Voice effects
+
+| Effect | Latency | Notes |
+|---|---|---|
+| Equalizer | 0 | 6 bands (HPF, low shelf, 3 peaks, high shelf); flat = skipped |
+| Gain | 0 | |
+| Noise Gate | 0 | threshold, attack, hold, release, range |
+| Compressor | 0 | feed-forward, soft knee, **no lookahead** |
+| Delay | 0 | up to 2 s, feedback ≤ 95 % (soft-clipped loop), tone, ping-pong. Creative delay = time |
+| Reverb | 0 | Freeverb-style (8 combs + 4 allpasses), pre-delay, width |
+| Chorus / Flanger | 0 | creative delay 12 ms / 1 ms (part of the sound) |
+| Distortion | 0 | soft / hard / fuzz, **no oversampling** (oversampling adds latency; some aliasing at high drive) |
+| Bitcrusher | 0 | bits + sample-rate reduction |
+| Robot | 0 | comb resonator + ring modulator |
+| Pitch Shift | per mode | Lowest latency 20 ms, Balanced 50 ms, Best quality 120 ms (Signalsmith Stretch), Fast (granular) 12 ms. Values at 48 kHz, **measured in CI** by cross-correlation and equal to the reported value |
+
+- `getLatencySamples()` is real processing latency (counted in the chain/plan latency).
+  `getCreativeDelaySamples()` is delay that *is* the effect (echo time); it is shown separately
+  and never "compensated".
+- Every effect switches on/off with a ~20 ms crossfade. An effect with latency runs its
+  latency as pre-roll before fading in. Switched off and silent, it is skipped (costs nothing).
+- Delay and Reverb keep ringing after being switched off (their input fades, the tail plays out),
+  then they are skipped.
+- Pitch Shift below 100 % mix delays the dry signal by the pitch latency so dry and wet line up.
+- Safety: any non-finite sample (NaN/inf) is replaced and the effect restarts clean; denormals
+  are flushed in feedback loops; feedback is capped and soft-clipped.
+- CI per effect: no allocation on the audio thread (allocation guard), NaN/inf + extreme
+  parameter fuzz, crossfaded bypass without clicks, tails, no runaway feedback, CPU at
+  64/128/256-sample blocks (`tests/test_effects.cpp`).
+- Settings are generated from each effect's parameter descriptors (`EffectInspector`).
+
+Several connections into one input port are summed.
+
+The limiter has **no lookahead** (zero latency): attack is instant and output never exceeds the
+ceiling (default −1 dBFS); very fast peaks are reduced abruptly, which can distort slightly.
+Below the ceiling it leaves samples untouched.
+
+---
+
+## User interface
+
+A flat, dark-by-default design drawn entirely by the app: a custom LookAndFeel paints every
+control, and dialogs and notifications are in-app (no native message boxes). All colours,
+radii and spacing come from design tokens (`src/ui/theme/ThemeTokens.*`); nothing is hard-coded.
+
+- **Workspaces** (top bar): **Mixer** (track rows for Microphone / Soundboard / Output, each
+  with a header holding mute, meter and level, and the latency card), **Voice** (the effect
+  chain: add from the catalogue, switch off, reorder, remove; the selected effect's settings on
+  the right, e.g. the full EQ editor),
+  **Soundboard** (Phase 5) and **Graph** (read-only view of the live audio graph; the editor
+  is planned for Stage 2).
+- **Master meter strip** on the right: input and output peak meters with a dB scale, peak hold
+  and a clip indicator (click to reset).
+- **Status bar**: device, sample rate, buffer, CPU, latency breakdown, tier and dropouts.
+- **Settings** (gear icon), two tabs. **Audio**: device mode, microphone, output, sample rate,
+  buffer, diagnostics. **General**: Dark / Light / High-contrast themes, six accent presets plus a
+  custom colour picker, and a customisable toolbar (show/hide/reorder). Changes apply live and
+  are saved in `settings.json` (schema v4).
+- **Equalizer settings**: drag the handles on the curve (frequency + gain), use the mouse wheel for Q
+  and double-click a handle to turn the band on or off. Every EQ setting has zero latency.
+
+The voice's effects and their values, mixer and limiter are saved to `graph.json` next to `settings.json` (at most
+once a second while you edit, and on exit). Every JSON file carries a `schemaVersion`, and
+files from older versions are migrated on load (a one-time `.v<N>.bak` copy is kept).
+
 ## Roadmap
 
 | Phase | Content |
 |---|---|
-| 1 (in progress) | Repo, CI, release pipeline, device layer, Tier A passthrough, meters, latency readout, `--selftest` |
-| 2 | Graph core: `IAudioNode`, `NodeGraph`, compiled plan, registry, JSON, branching test |
-| 3 | Input/Output parametric EQ (minimum-phase biquads, zero latency) |
+| 1 (done, `v0.0.1-alpha.1`) | Repo, CI, release pipeline, device layer, Tier A passthrough, meters, latency readout, `--selftest` |
+| 2 (done, `v0.1.0-alpha.1`) | Graph core: `IAudioNode`, `NodeGraph`, compiled plan, registry, JSON, branching test |
+| 3 (in progress) | Input/Output parametric EQ UI (curve + bands), graph values persisted; new flat UI (Stage 2 Part A) |
 | 4 | Pitch Shift (Signalsmith Stretch) with latency/quality modes, effect library |
 | 5 | Soundboard: MP3/WAV/FLAC/OGG/AIFF, pads, voice pool, limiter, faders |
 | 6 | Latency audit, polish, `v0.1.0` |
+| Stage 2 | UI design system, more effects, monitoring, graph engine + editor, global hotkeys (plan in [docs/TODO.md](docs/TODO.md)) |
+
+Ideas for later, such as multi-channel routing and per-app input channels, are in
+[docs/TODO.md](docs/TODO.md).

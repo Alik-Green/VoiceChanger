@@ -23,8 +23,9 @@ struct SelfTestResult
       - Bypass (Tier A passthrough) is bit-exact
       - reported latency == measured latency (impulse and cross-correlation)
       - mute ramps are click-free and settle to silence
-    Phase 1 has no graph or soundboard yet; those checks are reported as SKIP
-    and become real checks in Phases 2 and 5.
+    It also runs the Stage 1 node graph (bit-exact with EQ off, finite and
+    zero-latency with every EQ band on, live plan swap). The soundboard check
+    is reported as SKIP until Phase 5.
 */
 SelfTestResult runOfflineSelfTest();
 

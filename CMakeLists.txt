@@ -152,6 +152,12 @@ target_compile_definitions(vc_juce PUBLIC
   JUCE_DIRECTSOUND=1
   JUCE_ASIO=$<BOOL:${VC_ENABLE_ASIO}>)
 
+# The product is Windows-only. A Linux GUI build exists solely for UI
+# development (rendering snapshots with --screenshot); it needs no audio backend.
+if(VC_BUILD_APP AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_compile_definitions(vc_juce PUBLIC JUCE_ALSA=0 JUCE_JACK=0)
+endif()
+
 # Consumers see the JUCE headers and the exact same module definitions
 # (JUCE_MODULE_AVAILABLE_*, config flags) that the modules were compiled with.
 target_compile_definitions(vc_juce INTERFACE
@@ -174,13 +180,29 @@ add_library(vc_core STATIC
   src/core/PassthroughProcessor.cpp
   src/core/SelfTest.cpp
   src/core/SettingsStore.cpp
+  src/core/DeviceOpenPlanner.cpp
+  src/core/LatencyReport.cpp
+  src/core/VersionedJson.cpp
+  src/graph/NodeGraph.cpp
+  src/graph/CompiledPlan.cpp
+  src/graph/GraphEngine.cpp
+  src/graph/GraphRuntime.cpp
+  src/graph/NodeRegistry.cpp
+  src/graph/GraphPersistence.cpp
+  src/graph/VoiceChain.cpp
+  src/nodes/BasicNodes.cpp
+  src/nodes/ParametricEqNode.cpp
+  src/nodes/EffectNode.cpp
+  src/nodes/Effects.cpp
+  src/nodes/PitchShiftNode.cpp
+  src/ui/theme/ThemeTokens.cpp   # GUI-free design tokens (unit-tested)
 )
 add_library(VoiceChanger::vc_core ALIAS vc_core)
 target_include_directories(vc_core PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/core"
   "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(vc_core PUBLIC vc_juce)
+target_link_libraries(vc_core PUBLIC vc_juce PRIVATE signalsmith::stretch)
 target_compile_features(vc_core PUBLIC cxx_std_20)
 if(MSVC)
   target_compile_options(vc_core PRIVATE /W4)
@@ -194,6 +216,7 @@ if(VC_BUILD_APP)
     PRODUCT_NAME      "VoiceChanger"
     VERSION           "${VC_VERSION_NUMERIC}"
     COMPANY_NAME      "VoiceChanger contributors"
+    BUNDLE_ID         "io.github.alik-green.voicechanger"
     COMPANY_WEBSITE   "https://github.com/Alik-Green/VoiceChanger"
     COMPANY_COPYRIGHT "Copyright (c) VoiceChanger contributors"
     NEEDS_CURL        FALSE
@@ -203,11 +226,34 @@ if(VC_BUILD_APP)
   target_sources(VoiceChanger PRIVATE
     src/app/Main.cpp
     src/app/AudioEngine.cpp
+    src/app/EngineSelfTest.cpp
     src/app/ConsoleOutput.cpp
     src/app/PlatformTuning.cpp
+    src/app/DeviceProbePlatform.cpp
     src/ui/MainComponent.cpp
+    src/ui/theme/Theme.cpp
+    src/ui/theme/VcLookAndFeel.cpp
+    src/ui/components/Icons.cpp
+    src/ui/components/Meter.cpp
+    src/ui/components/Controls.cpp
+    src/ui/components/Overlays.cpp
+    src/ui/components/Tracks.cpp
+    src/ui/components/Chrome.cpp
+    src/ui/panels/DevicePanel.cpp
+    src/ui/panels/EqPanel.cpp
+    src/ui/panels/GraphView.cpp
+    src/ui/panels/SettingsPanel.cpp
+    src/ui/panels/SettingsDialog.cpp
+    src/ui/panels/VoicePanel.cpp
+    src/ui/panels/EffectInspector.cpp
   )
   target_link_libraries(VoiceChanger PRIVATE VoiceChanger::vc_core)
+  if(WIN32)
+    # DwmSetWindowAttribute (themed title bar) + the app manifest (per-monitor
+    # DPI awareness v2). MSVC merges .manifest sources into the embedded manifest.
+    target_link_libraries(VoiceChanger PRIVATE dwmapi)
+    target_sources(VoiceChanger PRIVATE src/app/VoiceChanger.manifest)
+  endif()
 
   if(MSVC)
     target_compile_options(VoiceChanger PRIVATE /W4)

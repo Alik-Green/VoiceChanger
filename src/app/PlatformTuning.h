@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 namespace vc::platform {
@@ -18,5 +19,16 @@ namespace vc::platform {
     Message thread, called once at startup.
 */
 std::string disablePowerThrottling();
+
+/**
+    Matches the native window frame to the app theme (Windows 10 1809+ / 11):
+    immersive dark mode for the title bar, and on Windows 11 (build 22000+) the
+    caption, caption-text and border colours, so there are no white frames or
+    corners. Uses DwmSetWindowAttribute; attributes the OS doesn't know are
+    ignored (returns which ones were accepted). No-op on non-Windows.
+    Message thread; `nativeHandle` is the HWND (ComponentPeer::getNativeHandle()).
+*/
+std::string applyWindowFrameTheme (void* nativeHandle, bool dark, std::uint32_t captionArgb,
+                                   std::uint32_t captionTextArgb, std::uint32_t borderArgb);
 
 } // namespace vc::platform

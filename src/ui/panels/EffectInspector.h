@@ -1,0 +1,55 @@
+#pragma once
+
+#include "graph/IAudioNode.h"
+#include "ui/components/Controls.h"
+
+#include <juce_gui_basics/juce_gui_basics.h>
+
+#include <memory>
+
+namespace vc::ui {
+
+/**
+    Auto-generated settings for any effect, built from its ParamDescriptors:
+    continuous -> knob (log skew for frequencies), toggle -> chip,
+    choice -> segmented control. Shows the effect's reported latency and its
+    creative (musical) delay separately; for Pitch Shift it lists the latency
+    of every mode so the trade-off is visible before switching.
+
+    Edits go straight to the node (atomics, lock-free); the voice is saved by
+    the usual snapshot path. Message thread only.
+*/
+class EffectInspector final : public juce::Component
+{
+public:
+    EffectInspector();
+    ~EffectInspector() override;
+
+    void setNode (std::shared_ptr<IAudioNode> node);
+    /** Rate the graph runs at (for ms readouts). */
+    void setSampleRate (double sr);
+    const std::shared_ptr<IAudioNode>& getNode() const noexcept { return node; }
+
+    /** Refresh values changed elsewhere + the latency line (~10 Hz is plenty). */
+    void tick();
+
+    /** Height needed for the current controls at `width`. */
+    int getIdealHeight (int width) const;
+
+    void resized() override;
+
+private:
+    struct Control;
+    void syncFromNode();
+    juce::String latencyText() const;
+
+    std::shared_ptr<IAudioNode> node;
+    double sampleRate = 48000.0;
+    std::vector<std::unique_ptr<Control>> controls;
+    TextLabel latencyLabel { {}, TextLabel::Style::small };
+    PushButton resetButton { "Reset", PushButton::Kind::neutral };
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (EffectInspector)
+};
+
+} // namespace vc::ui
