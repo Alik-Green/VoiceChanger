@@ -4,6 +4,7 @@
 #include "graph/VoiceChain.h"
 #include "graph/GraphTemplates.h"
 #include "core/DeviceModePolicy.h"
+#include "core/HotkeyBackend.h"
 
 #include <cmath>
 #include <functional>
@@ -613,6 +614,74 @@ EngineSelfTestResult runEngineSelfTest()
         rig.engine->setVoiceEffects ({});
         r.check (rig.engine->getGraphProblem().isEmpty(), "choosing a voice clears the fail-safe");
         rig.graphFile.getFile().getSiblingFile (rig.graphFile.getFile().getFileNameWithoutExtension() + ".unusable.json").deleteFile();
+    }
+
+    {
+        r.section ("10. Global hotkeys (simulated keys): push-to-talk gate, toggles, voice switching");
+        Rig rig (savedPreference (DeviceModePolicy::shared, sonarMic, sonarGaming));
+        auto owned = std::make_unique<FakeHotkeyBackend>();
+        auto* keys = owned.get();
+        rig.engine->setHotkeyBackend (std::move (owned));
+        rig.engine->start();
+        using namespace hotkeys;
+        Settings hk;
+        hk.bindings = { { "push_to_talk", "", { 0, vk::xbutton1 }, true },
+                        { "mute", "", { ctrl | shift, vk::f9 }, false },
+                        { "next_voice", "", { ctrl | shift, vk::f8 }, false } };
+        rig.engine->setHotkeySettings (hk);
+        const auto status = rig.engine->getHotkeyStatus();
+        r.check (status.size() == 3 && std::all_of (status.begin(), status.end(), [] (const auto& st) { return st.state == GlobalHotkeys::State::active; }),
+                 "three hotkeys active (one polled, two registered)", juce::String (keys->registeredCount()) + " registered");
+        rig.run (0.5);
+        const auto level = [&] (StereoLevelMeter& meter)
+        {
+            meter.left.readAndReset();
+            rig.run (0.3);
+            return meter.left.readAndReset();
+        };
+        const float closedOut = level (rig.engine->getOutputMeter());
+        const float micIn = level (rig.engine->getInputMeter());
+        r.check (rig.engine->isPushToTalk() && closedOut < 1.0e-4f && micIn > 0.01f,
+                 "push-to-talk released: the mic is NOT sent (the input meter still shows it)",
+                 "out " + juce::String (closedOut) + ", in " + juce::String (micIn));
+        keys->setKeyDown (vk::xbutton1, true);
+        rig.run (0.1);
+        const float openOut = level (rig.engine->getOutputMeter());
+        r.check (openOut > 0.03f, "Mouse 4 held: the voice is sent", "out " + juce::String (openOut));
+        keys->setKeyDown (vk::xbutton1, false);
+        rig.run (0.4);
+        const float releasedOut = level (rig.engine->getOutputMeter());
+        r.check (releasedOut < 1.0e-4f, "released: closed again after the short tail", "out " + juce::String (releasedOut));
+        r.check (rig.savedFile().hotkeys == hk, "hotkeys saved in settings.json");
+
+        keys->pressRegistered ({ ctrl | shift, vk::f9 });
+        const bool mutedNow = rig.engine->isMuted();
+        keys->pressRegistered ({ ctrl | shift, vk::f9 });
+        r.check (mutedNow && ! rig.engine->isMuted(), "Ctrl+Shift+F9 toggles Mute mic");
+
+        // Next voice with unsaved changes: the changes are kept as a new voice, never lost.
+        auto& lib = rig.engine->getLibrary();
+        rig.engine->setVoiceEffects ({ { "pitch_shift_1", "pitch_shift", {} } });
+        const auto before = lib.all().size();
+        keys->pressRegistered ({ ctrl | shift, vk::f8 });
+        const auto* active = lib.find (lib.getActiveId());
+        bool kept = false;
+        for (const auto* v : lib.all())
+            kept = kept || (v->name.contains ("(unsaved)") && v->effects.size() == 1);
+        r.check (active != nullptr && lib.all().size() == before + 1 && kept && ! rig.engine->isVoiceModified(),
+                 "Ctrl+Shift+F8 loads the next voice; the unsaved one is kept in My Library",
+                 active != nullptr ? active->name : juce::String ("no active voice"));
+        const auto firstId = lib.getActiveId();
+        keys->pressRegistered ({ ctrl | shift, vk::f8 });
+        r.check (lib.getActiveId() != firstId && lib.all().size() == before + 1, "next again: no extra copy for an unchanged voice");
+
+        // Paused while the Settings field captures keys: nothing fires, the mic stays closed.
+        rig.engine->pauseHotkeys (true);
+        r.check (! keys->pressRegistered ({ ctrl | shift, vk::f9 }) && ! rig.engine->isMuted() && ! rig.engine->isMicGateOpen(),
+                 "paused for key capture: hotkeys released, push-to-talk mic stays closed");
+        rig.engine->pauseHotkeys (false);
+        rig.engine = nullptr;
+        r.check (true, "engine shut down with the hotkey thread running");
     }
 
     r.out << "ENGINE SELFTEST -> " << (r.failures == 0 ? "PASS" : "FAIL (" + std::to_string (r.failures) + ")") << "\n";

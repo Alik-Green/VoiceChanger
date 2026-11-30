@@ -1,6 +1,7 @@
 #include "SettingsDialog.h"
 
 #include "DevicePanel.h"
+#include "HotkeysPanel.h"
 #include "MonitorPanel.h"
 #include "SettingsPanel.h"
 #include "ui/theme/Theme.h"
@@ -10,9 +11,9 @@ namespace vc::ui {
 SettingsDialog::SettingsDialog (AudioEngine& e, UiSettings initialUi, Tab initial)
     : engine (e), ui (std::move (initialUi))
 {
-    tabs.setIcons ({ Icon::speaker, Icon::headphones, Icon::gear });
+    tabs.setIcons ({ Icon::speaker, Icon::headphones, Icon::keyboard, Icon::gear });
     tabs.setTitle ("Settings section");
-    tabs.onChange = [this] (int i) { showTab ((Tab) juce::jlimit (0, 2, i)); };
+    tabs.onChange = [this] (int i) { showTab ((Tab) juce::jlimit (0, 3, i)); };
     addAndMakeVisible (tabs);
     // Big enough for the larger tab (Audio) so switching tabs doesn't resize the dialog.
     const auto& m = metrics();
@@ -28,7 +29,19 @@ void SettingsDialog::showTab (Tab t)
     tabs.setSelectedIndex ((int) t, juce::dontSendNotification);
     if (t != Tab::monitor)
         monitor.reset();
-    if (t == Tab::monitor)
+    if (t != Tab::hotkeys)
+        hotkeys.reset();
+    if (t == Tab::hotkeys)
+    {
+        audio.reset();
+        general.reset();
+        if (hotkeys == nullptr)
+        {
+            hotkeys = std::make_unique<HotkeysPanel> (engine);
+            addAndMakeVisible (*hotkeys);
+        }
+    }
+    else if (t == Tab::monitor)
     {
         audio.reset();
         general.reset();
@@ -79,6 +92,8 @@ void SettingsDialog::resized()
         general->setBounds (r);
     if (monitor != nullptr)
         monitor->setBounds (r);
+    if (hotkeys != nullptr)
+        hotkeys->setBounds (r);
 }
 
 } // namespace vc::ui

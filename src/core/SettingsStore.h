@@ -2,6 +2,7 @@
 
 #include <juce_core/juce_core.h>
 
+#include "Hotkeys.h"
 #include "VersionedJson.h"
 
 namespace vc {
@@ -74,6 +75,7 @@ struct AppSettings
 {
     DeviceSettings device;
     MonitorSettings monitor;
+    hotkeys::Settings hotkeys;   // schema v7+
     LastOpened lastOpened;
     UiSettings ui;
     bool operator== (const AppSettings&) const = default;
@@ -100,8 +102,8 @@ public:
 
     /** Schema history: v1 device only; v2 "ui"; v3 windowState; v4 fast shared;
         v5 preference vs actual ("mode" auto, sampleRate 0 = Auto, maxAutoRate, lastOpened);
-        v6 "monitor" (second output). */
-    static constexpr int schemaVersion = 6;
+        v6 "monitor" (second output); v7 "hotkeys" (global hotkeys). */
+    static constexpr int schemaVersion = 7;
 
     /** Returns defaults if the file is missing or invalid. Older files are migrated. Never throws. */
     AppSettings load() const;
@@ -115,6 +117,8 @@ public:
     UiSettings loadUiSettings() const { return load().ui; }
     MonitorSettings loadMonitorSettings() const { return load().monitor; }
     bool saveMonitorSettings (const MonitorSettings& settings) const;
+    hotkeys::Settings loadHotkeySettings() const { return load().hotkeys; }
+    bool saveHotkeySettings (const hotkeys::Settings& settings) const;
     bool saveUiSettings (const UiSettings& settings) const;
 
     static juce::var toVar (const AppSettings& s);

@@ -43,8 +43,8 @@ public:
     void setWorkspace (Workspace w, bool persist = true);
     Workspace getWorkspace() const noexcept { return workspace; }
 
-    enum class SettingsTab { audio, monitor, general };
-    /** The Settings dialog (Audio / General tabs). */
+    enum class SettingsTab { audio, monitor, hotkeys, general };
+    /** The Settings dialog (Audio / Monitor / Hotkeys / General tabs). */
     void showSettings (SettingsTab tab = SettingsTab::audio);
     void showAbout();
     void closeDialogs() { dialogs.close(); }

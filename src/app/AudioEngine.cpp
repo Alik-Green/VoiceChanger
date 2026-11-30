@@ -7,6 +7,7 @@
 #include "graph/GraphPersistence.h"
 #include "graph/GraphRules.h"
 #include "graph/VoiceChain.h"
+#include "app/HotkeyBackendPlatform.h"
 
 #include <algorithm>
 #include "version.h"
@@ -34,6 +35,7 @@ AudioEngine::AudioEngine (juce::File graphFileToUse, juce::File settingsFileToUs
       graphFile (graphFileToUse == juce::File() ? GraphPersistence::defaultFile() : graphFileToUse)
 {
     monitor = std::make_unique<MonitorOutput> (monitorBridge, deviceTypes);
+    setHotkeyBackend (createPlatformHotkeyBackend());
     deviceManager.factory = std::move (deviceTypes);
     auto live = GraphPersistence::loadLive (graphFile);
     if (live.failSafe)
@@ -63,6 +65,7 @@ AudioEngine::AudioEngine (juce::File graphFileToUse, juce::File settingsFileToUs
 
 AudioEngine::~AudioEngine()
 {
+    hotkeyManager = nullptr;   // stops the poll thread and releases every registered combination
     monitor->close();
     if (monitorDirty)
         store.saveMonitorSettings (monitor->getPreference());
@@ -93,14 +96,44 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
 
     callbackCount.fetch_add (1, std::memory_order_relaxed);
     callbackInputChannels.store (numInputChannels, std::memory_order_relaxed);
-    inputMeter.pushBlock (inputChannelData, numInputChannels, numSamples);
-    graph.process (inputChannelData, numInputChannels, outputChannelData, numOutputChannels, numSamples);
+    inputMeter.pushBlock (inputChannelData, numInputChannels, numSamples);   // before the gate: the mic still shows its level
+    if (micGate.isTransparent())
+        graph.process (inputChannelData, numInputChannels, outputChannelData, numOutputChannels, numSamples);
+    else
+        processGated (inputChannelData, numInputChannels, outputChannelData, numOutputChannels, numSamples);
     outputMeter.pushBlock (outputChannelData, numOutputChannels, numSamples);
     monitorBridge.push (outputChannelData, numOutputChannels, numSamples);   // wait-free; no-op without a monitor
 }
 
+void AudioEngine::processGated (const float* const* in, int numIn, float* const* out, int numOut, int numSamples) noexcept
+{
+    // REAL-TIME CRITICAL: push-to-talk released or ramping. Gated copies of
+    // the mic go into the graph (the soundboard is added inside the graph,
+    // so it is never gated).
+    const int capacity = micGate.getCapacity();
+    if (capacity <= 0)   // never prepared: fail closed (silence in, never the raw mic)
+    {
+        graph.process (nullptr, 0, out, numOut, numSamples);
+        return;
+    }
+    constexpr int maxCh = 64;
+    float* outChunk[maxCh];
+    const int no = numOut < maxCh ? numOut : maxCh;
+    for (int pos = 0; pos < numSamples; pos += capacity)
+    {
+        const int n = std::min (capacity, numSamples - pos);
+        int channels = 0;
+        const auto* gated = micGate.process (in, numIn, pos, n, channels);
+        for (int c = 0; c < no; ++c)
+            outChunk[c] = out != nullptr && out[c] != nullptr ? out[c] + pos : nullptr;
+        graph.process (channels > 0 ? gated : nullptr, channels, out != nullptr ? outChunk : nullptr, no, n);
+    }
+}
+
 void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
 {
+    micGate.prepare (device->getCurrentSampleRate(), juce::jmax (4096, device->getCurrentBufferSizeSamples() * 2),
+                     juce::jmax (2, device->getActiveInputChannels().countNumberOfSetBits()));
     // Called before callbacks start (device stopped), so preparing here is safe.
     // Head-room for drivers that deliver bigger callbacks than advertised; the
     // engine also splits oversized callbacks, so this only affects efficiency.
@@ -400,6 +433,8 @@ void AudioEngine::start()
     library.load();
     savedLibraryChange = library.getChangeCounter();
     monitor->setPreference (store.loadMonitorSettings());
+    hotkeyManager->apply (store.loadHotkeySettings(), {});
+    applyHotkeys();
     lastOpenedSaved = store.load().lastOpened;
     openPreference ("start");   // the preference, every launch (never last session's fallback)
 
@@ -678,6 +713,145 @@ juce::String AudioEngine::monitorSummary() const
            + ", resyncs " + juce::String ((int) b.resyncs) + ", reconnects " + juce::String (st.reopens);
 }
 
+//==============================================================================
+// Global hotkeys
+
+void AudioEngine::setHotkeyBackend (std::unique_ptr<IHotkeyBackend> backend)
+{
+    const auto current = hotkeyManager != nullptr ? hotkeyManager->getSettings() : hotkeys::Settings {};
+    hotkeyManager = nullptr;   // releases the old backend's registrations first
+    hotkeyManager = std::make_unique<GlobalHotkeys> (std::move (backend));
+    hotkeyManager->onGate = [this] (bool open) { micGate.setOpen (open); };   // poll thread: atomic store only
+    hotkeyManager->onAction = [this] (const hotkeys::Binding& b) { runHotkeyAction (b); };
+    hotkeyManager->apply (current, {});
+    applyHotkeys();
+}
+
+void AudioEngine::applyHotkeys()
+{
+    hotkeyManager->apply (hotkeyManager->getSettings(), [this] (const hotkeys::Binding& b)
+    {
+        if (b.action == "pad")
+        {
+            const auto pads = soundboard.getPads();
+            return std::any_of (pads.begin(), pads.end(), [&] (const auto& p) { return p.settings.id == b.target; });
+        }
+        if (b.action == "voice")
+            return library.find (b.target) != nullptr;
+        return true;
+    });
+}
+
+void AudioEngine::setHotkeySettings (const hotkeys::Settings& s)
+{
+    hotkeyManager->apply (s, {});
+    applyHotkeys();
+    if (started)
+        store.saveHotkeySettings (s);
+}
+
+juce::String AudioEngine::runHotkeyAction (const hotkeys::Binding& b)
+{
+    juce::String what;
+    const auto& a = b.action;
+    if (a == "mute")
+    {
+        setMuted (! muted);
+        what = muted ? "Mic muted" : "Mic on";
+    }
+    else if (a == "bypass")
+    {
+        setBypassed (! isBypassed());
+        what = isBypassed() ? "Bypass on: your plain voice" : "Effects on";
+    }
+    else if (a == "monitor")
+    {
+        auto m = getMonitorSettings();
+        if (m.device.isEmpty() && ! m.enabled)
+            what = "Choose a monitor device in Settings > Monitor first.";
+        else
+        {
+            m.enabled = ! m.enabled;
+            setMonitorSettings (m);
+            what = m.enabled ? "Monitor on" : "Monitor off";
+        }
+    }
+    else if (a == "stop_sounds")
+    {
+        soundboard.stopAll();
+        what = "Sounds stopped";
+    }
+    else if (a == "pad")
+    {
+        soundboard.play (b.target);
+        for (const auto& p : soundboard.getPads())
+            if (p.settings.id == b.target)
+                what = "Sound: " + p.settings.name;
+    }
+    else if (a == "voice" || a == "next_voice" || a == "prev_voice")
+    {
+        std::string id = b.target;
+        if (a != "voice")
+        {
+            const auto all = library.all();
+            if (! all.empty())
+            {
+                int index = -1;
+                for (int i = 0; i < (int) all.size(); ++i)
+                    if (all[(size_t) i]->id == library.getActiveId())
+                        index = i;
+                const int n = (int) all.size();
+                index = a == "next_voice" ? (index + 1) % n : (index <= 0 ? n - 1 : index - 1);
+                id = all[(size_t) index]->id;
+            }
+        }
+        juce::String kept;
+        const auto error = id.empty() ? juce::String ("My Library is empty.") : applyLibraryVoice (id, &kept);
+        if (error.isNotEmpty())
+            what = "Couldn't load the voice: " + error;
+        else if (const auto* p = library.find (id))
+            what = "Voice: " + p->name + (kept.isNotEmpty() ? " (your changes were kept as \"" + kept + "\")" : juce::String());
+    }
+    if (onHotkeyAction)
+        onHotkeyAction (b, what);
+    return what;
+}
+
+bool AudioEngine::isVoiceModified() const
+{
+    const auto* p = library.find (library.getActiveId());
+    const bool custom = isCustomGraph();
+    const auto current = custom ? std::vector<NodeSpec> {} : getVoiceEffects();
+    if (p != nullptr && p->isGraphVoice())
+        return ! library.sameGraph (*p->graph, getGraphSnapshot());
+    if (p != nullptr)
+        return custom || ! library.sameEffects (p->effects, current);
+    return custom || ! current.empty();
+}
+
+juce::String AudioEngine::applyLibraryVoice (const std::string& id, juce::String* keptAs)
+{
+    if (library.find (id) == nullptr)
+        return "That voice is no longer in My Library.";
+    if (id != library.getActiveId() && isVoiceModified())
+    {
+        const auto* current = library.find (library.getActiveId());
+        const auto name = library.uniqueName ((current != nullptr ? current->name : juce::String ("My voice")) + " (unsaved)");
+        const auto newId = isCustomGraph() ? library.addGraphVoice (name, getGraphSnapshot())
+                                           : library.addChainVoice (name, getVoiceEffects());
+        if (! newId.empty() && keptAs != nullptr)
+            *keptAs = name;
+    }
+    const auto* p = library.find (id);   // the user list may have grown (pointers re-fetched)
+    if (p == nullptr)
+        return "That voice is no longer in My Library.";
+    const auto preset = *p;
+    const auto error = preset.isGraphVoice() ? setGraphVoice (*preset.graph) : setVoiceEffects (preset.effects);
+    if (error.isEmpty())
+        library.setActiveId (id);
+    return error;
+}
+
 void AudioEngine::setMonitorSettings (const MonitorSettings& s)
 {
     MonitorSettings clean = s;
@@ -691,6 +865,12 @@ void AudioEngine::tick()
     const double t0 = nowSeconds();
     graph.collectGarbage();
     soundboard.tick();
+    hotkeyManager->tick();   // pass-through presses -> runHotkeyAction
+    if (const auto key = soundboard.getChangeCounter() * 1000003u + library.getChangeCounter(); key != hotkeyTargetsKey)
+    {
+        hotkeyTargetsKey = key;   // pads / voices added or removed: re-check the hotkeys that use them
+        applyHotkeys();
+    }
     const double now = nowSeconds();
     saveGraphIfChanged (now);
     if (now - lastGraphCheck < 0.05)   // same once-a-second cadence as the graph
@@ -1047,6 +1227,22 @@ juce::String AudioEngine::getDiagnostics() const
       << juce::String (slowestOpenMs, 0) << " ms\n"
       << "Power throttling: " << powerStatus << "\n"
       << "Monitor: " << monitorSummary() << "\n"
+      << "Hotkeys: " << [this]
+         {
+             const auto& hk = *hotkeyManager;
+             const auto st = hk.getStatus();
+             juce::String t;
+             t << (hk.isSupported() ? "" : "unsupported platform, ") << (hk.getSettings().enabled ? "on" : "off") << ", "
+               << hk.getActiveCount() << "/" << (int) st.size() << " active";
+             int problems = 0;
+             for (const auto& x : st)
+                 problems += x.state == GlobalHotkeys::State::problem || x.state == GlobalHotkeys::State::taken ? 1 : 0;
+             if (problems > 0)
+                 t << ", " << problems << " with problems";
+             if (hk.hasTalkKey())
+                 t << ", push-to-talk (mic " << (micGate.isOpen() ? "open" : "closed") << ")";
+             return t;
+         }() << "\n"
       << "Settings file: " << store.getFile().getFullPathName() << "\n\n";
 
     r << "Open plan / outcome: " << lastOutcome.summary << "\n"

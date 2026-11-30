@@ -190,3 +190,33 @@ Some things still need explicit approval and stay **off** until then:
   overloaded, increase buffer size" and diagnostics count the events. It never switches effects
   off: silently dropping a pitch shifter would reveal the user's voice, the same reason as above.
 
+## D15. Global hotkeys: RegisterHotKey or polling, never a keyboard hook
+
+- **Decision:** two ways a hotkey can listen, chosen per binding.
+  - **Reserved** (default for toggles and voice / pad actions): Windows `RegisterHotKey` with
+    `MOD_NOREPEAT` on a message-only window. The combination belongs to VoiceChanger while it runs,
+    and `ERROR_HOTKEY_ALREADY_REGISTERED` tells us another app (or Windows) owns it: the row says so.
+  - **Games still see the key** (default for push-to-talk / push-to-mute): `GetAsyncKeyState`
+    polled every 5 ms on a background thread. The game still gets the key (its own push-to-talk
+    on the same key works), mouse buttons 4 / 5 and single modifiers work, and nothing is
+    intercepted. Conflicts can't be detected (by design every app sees the key), so typing keys
+    get a warning.
+- **No low-level hooks** (`WH_KEYBOARD_LL`): anti-cheat and antivirus tools flag them, and a slow
+  hook delays every keystroke on the PC. Cost: keys can't be swallowed selectively, and hotkeys
+  don't fire while an elevated app has the focus (UIPI), documented in the README.
+- **Rules before registering** (`hotkeys::check`, unit-tested): plain typing keys can't be
+  reserved (they'd stop typing in every app), left / right mouse never, F12 alone and Windows'
+  own combinations (Alt+Tab, Ctrl+Alt+Del, Win+L, ...) are refused, duplicates are errors,
+  Ctrl+Alt+letter warns about AltGr layouts, reserving one of the app's own in-window shortcuts
+  warns that it now works everywhere. Errors disable only that binding.
+- **Push-to-talk gate (`MicGate`)** sits on the microphone *before* the graph, not in it: the
+  input meter still shows the mic (you can see it works), soundboard sounds are never gated, and
+  with no push-to-talk configured it passes the device buffers through untouched (bit-exact
+  tests unchanged, no cost). Ramps 5 ms open / 10 ms close, 150 ms release tail. The poll thread
+  writes one atomic, so a busy UI can't delay talking. While the Settings field captures keys,
+  every hotkey is released and a configured push-to-talk mic stays **closed** (never opens by
+  accident).
+- **Voice hotkeys never lose work:** if the live voice has unsaved changes, they are first saved
+  in My Library as "<name> (unsaved)" (no confirmation dialog can be shown from a game).
+- Stored in `settings.json` v7 as text (`"Ctrl+Shift+F9"`, `"Mouse 4"`), so the file is
+  readable and hand-editable; unknown key text loads as "no key set".

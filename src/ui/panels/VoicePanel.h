@@ -42,6 +42,9 @@ public:
     /** UI timer (~5 Hz): row summaries + inspector. */
     void tick();
     void selectEffect (const juce::String& id);
+    /** The whole voice was replaced from outside (a global hotkey): clears the
+        selection and rebuilds. */
+    void voiceReplaced();
     const juce::String& getSelectedEffect() const noexcept { return selectedId; }
     /** Mirrors the global Bypass switch (top bar) without notifying. */
     void setBypassState (bool bypassed);
