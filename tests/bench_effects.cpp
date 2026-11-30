@@ -83,7 +83,7 @@ int main (int argc, char** argv)
 
     if (md)
     {
-        std::printf ("### Effect CPU benchmark (%s build, measured in CI)\n\n", build);
+        std::printf ("### Effect CPU benchmark (%s build, measured on the machine that ran it)\n\n", build);
         std::printf ("Mean %% of the block period (worst block in brackets), one effect, stereo, single thread.\n\n");
         std::printf ("| Effect |");
         for (double sr : rates)

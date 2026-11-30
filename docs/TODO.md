@@ -81,6 +81,11 @@ Notes for the design:
 - [ ] Soundboard: resample clips to the device rate on load and on rate change (Phase 2, full
       soundboard). The rate audit found no other rate-dependent code left.
 - [ ] Voice presets (Deep Voice, Chipmunk, Subtle Shift, Off-pitch) + My Library (Phase 4 / Part A).
+- [ ] Pitch (Signalsmith) CPU is bursty: in a release build (measured in the sandbox, not on the
+      user's PC) the worst 64-sample block at 96 kHz took 85 % (Balanced) and 180 % (Best quality)
+      of the block period, while the average is under 4 %. Small buffers at 96 kHz could drop out.
+      Spread the FFT work across blocks or process in a fixed internal block (Phase 8, or earlier
+      if it shows up on hardware).
 - [ ] Granular pitch: pitch-synchronous grain placement to reduce the ~42 Hz grain modulation
       (wobble on steady tones). Phase 8 backlog.
 - [ ] Distortion / Bitcrusher: opt-in "Anti-alias" (low-latency oversampling, default off, with
