@@ -4,6 +4,7 @@
 
 #include "graph/GraphRuntime.h"
 #include "graph/VoiceChain.h"
+#include "graph/GraphRules.h"
 #include "graph/VoiceLibrary.h"
 #include "nodes/PitchShiftNode.h"
 
@@ -27,7 +28,7 @@ struct TempFile
 TEST (starter_presets_exist_build_valid_graphs_and_report_their_latency)
 {
     const auto& presets = VoiceLibrary::starterPresets();
-    for (auto name : { "Clean", "Deep Voice", "Chipmunk", "Subtle Shift", "Off-pitch" })
+    for (auto name : { "Clean", "Deep Voice", "Chipmunk", "Subtle Shift", "Off-pitch", "Harmony" })
         CHECK (std::any_of (presets.begin(), presets.end(), [&] (const VoicePreset& p) { return p.name == name; }));
 
     for (const auto& p : presets)
@@ -36,10 +37,14 @@ TEST (starter_presets_exist_build_valid_graphs_and_report_their_latency)
         CHECK (p.id.rfind ("starter:", 0) == 0);
         GraphRuntime rt;
         rt.prepare (48000.0, 256);
-        const auto g = voice::buildGraph (p.effects);
+        const auto g = p.graph ? *p.graph : voice::buildGraph (p.effects);
+        CHECK (! GraphRules::hasErrors (GraphRules::check (g)));
         CHECK (g.validate (builtinNodeRegistry()).empty());
         CHECK (rt.setGraph (g).empty());
-        CHECK_EQ (voice::effects (rt.getGraph()).size(), p.effects.size());   // no effect was dropped
+        if (! p.graph)
+            CHECK_EQ (voice::effects (rt.getGraph()).size(), p.effects.size());   // no effect was dropped
+        else
+            CHECK (rt.getGraph() == *p.graph);
 
         // Every preset's parameters are within range (the node keeps them unchanged).
         for (const auto& e : p.effects)
@@ -52,7 +57,7 @@ TEST (starter_presets_exist_build_valid_graphs_and_report_their_latency)
 
         // Latency: 0 for Clean, 20 ms (Lowest latency pitch) for the others.
         const double ms = rt.getLatencySamples() * 1000.0 / 48000.0;
-        const bool hasPitch = std::any_of (p.effects.begin(), p.effects.end(), [] (const NodeSpec& e) { return e.type == "pitch_shift"; });
+        const bool hasPitch = std::any_of (g.nodes.begin(), g.nodes.end(), [] (const NodeSpec& e) { return e.type == "pitch_shift"; });
         CHECK_NEAR (ms, hasPitch ? 20.0 : 0.0, 0.05);
         CHECK (p.description.contains (hasPitch ? "20 ms" : "Zero"));
     }

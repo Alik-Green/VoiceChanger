@@ -1,6 +1,8 @@
 #include "EngineSelfTest.h"
 
 #include "app/AudioEngine.h"
+#include "graph/VoiceChain.h"
+#include "graph/GraphTemplates.h"
 #include "core/DeviceModePolicy.h"
 
 #include <cmath>
@@ -534,6 +536,83 @@ EngineSelfTestResult runEngineSelfTest()
         rig.engine->setMonitorSettings ({ false, headsetOut, -6.0f });
         rig.run (0.3);
         r.check (rig.engine->getMonitorStatus().state == MonitorOutput::State::off, "monitor off");
+    }
+
+    {
+        r.section ("9. Graph voices on a running device: live swaps, alignment, persistence, fail-safe");
+        Rig rig (savedPreference (DeviceModePolicy::shared, sonarMic, sonarGaming));
+        rig.engine->start();
+        rig.run (1.0);
+        const auto* harmony = findGraphTemplate ("harmony");
+        r.check (harmony != nullptr && rig.engine->setCustomGraph (harmony->graph).isEmpty(), "custom graph (Harmony template) applied");
+        rig.run (1.0);
+        auto st = rig.engine->getStatus();
+        const int xrunsBefore = st.xruns;
+        r.check (rig.engine->isCustomGraph(), "engine is in graph mode");
+        int aligned = 0;
+        if (const auto* plan = rig.engine->getGraph().getPlan())
+            for (const auto& e : plan->getAppliedAlignment())
+                aligned += e.samples > 0 ? 1 : 0;
+        r.check (aligned == 1, "dry path aligned with the pitch shift (one delayed connection)", rig.engine->getDiagnostics());
+        r.check (rig.engine->getGraph().getLatencySamples() > 0, "graph latency reported: "
+                 + std::to_string (rig.engine->getGraph().getLatencySamples()) + " samples");
+
+        const int swapsBefore = rig.engine->getGraph().getEngine().getSwapCount();
+        for (int i = 0; i < 10; ++i)
+        {
+            auto g = harmony->graph;
+            if (i % 2 == 0)
+            {
+                g.addNode ("gain_9", "gain");
+                g.disconnect ({ { chain::mixer, 0 }, { chain::limiter, 0 } });
+                g.connect (chain::mixer, 0, "gain_9", 0);
+                g.connect ("gain_9", 0, chain::limiter, 0);
+            }
+            rig.engine->setCustomGraph (g);
+            rig.run (0.15);
+        }
+        st = rig.engine->getStatus();
+        r.check (rig.engine->getGraph().getEngine().getSwapCount() >= swapsBefore + 10, "10 structural edits = 10 faded plan swaps",
+                 "swaps " + juce::String (rig.engine->getGraph().getEngine().getSwapCount() - swapsBefore));
+        r.check (st.deviceOpen && st.xruns == xrunsBefore, "device kept running, no dropouts during the swaps", rig.engine->getDiagnostics());
+        r.check (st.mutedBlocks == 0, "no blocks muted by the NaN fail-safe");
+
+        auto bad = harmony->graph;
+        bad.removeNode (chain::out);
+        r.check (rig.engine->setCustomGraph (bad).isNotEmpty() && rig.engine->getGraphSnapshot().findNode (chain::out) != nullptr,
+                 "a graph without an Output is refused; the running voice is unchanged");
+
+        rig.engine->setBypassed (true);
+        rig.run (0.2);
+        r.check (rig.engine->getGraph().getLatencySamples() == 0, "Bypass on a graph voice: zero latency (every effect skipped)");
+        rig.engine->setBypassed (false);
+
+        rig.engine->setCustomGraph (harmony->graph);
+        rig.run (1.2);   // saved within a second
+        rig.relaunch();
+        rig.run (0.5);
+        r.check (rig.engine->isCustomGraph() && NodeGraph::sameStructure (rig.engine->getGraphSnapshot(), harmony->graph),
+                 "the custom graph comes back after a relaunch (not flattened to a chain)");
+
+        // A saved voice this version can't run -> fail-safe: mic disconnected, soundboard alive.
+        rig.engine = nullptr;
+        auto unknown = voice::buildGraph ({ { "pitch_shift_1", "pitch_shift", {} } });
+        unknown.findNode ("pitch_shift_1")->type = "neural_voice";
+        rig.graphFile.getFile().replaceWithText (unknown.toJson());
+        rig.create();
+        rig.engine->start();
+        rig.run (0.5);
+        const auto g = rig.engine->getGraphSnapshot();
+        const bool micConnected = std::any_of (g.connections.begin(), g.connections.end(),
+                                               [] (const Connection& c) { return c.from.node == chain::mic; });
+        r.check (rig.engine->getGraphProblem().isNotEmpty() && ! micConnected,
+                 "unusable saved voice -> fail-safe graph, the raw mic is NOT sent", rig.engine->getGraphProblem());
+        r.check (g.findNode (chain::soundboard) != nullptr && rig.engine->getStatus().deviceOpen, "soundboard path and device still work");
+        r.check (rig.graphFile.getFile().getSiblingFile (rig.graphFile.getFile().getFileNameWithoutExtension() + ".unusable.json").existsAsFile(),
+                 "the unusable file is kept as *.unusable.json");
+        rig.engine->setVoiceEffects ({});
+        r.check (rig.engine->getGraphProblem().isEmpty(), "choosing a voice clears the fail-safe");
+        rig.graphFile.getFile().getSiblingFile (rig.graphFile.getFile().getFileNameWithoutExtension() + ".unusable.json").deleteFile();
     }
 
     r.out << "ENGINE SELFTEST -> " << (r.failures == 0 ? "PASS" : "FAIL (" + std::to_string (r.failures) + ")") << "\n";

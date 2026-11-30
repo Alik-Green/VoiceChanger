@@ -80,6 +80,9 @@ public:
 
     bool operator== (const NodeGraph&) const = default;
 
+    /** Same node ids/types and the same connections (values and positions ignored). */
+    static bool sameStructure (const NodeGraph& a, const NodeGraph& b);
+
     /** "n1:out0" / "n2:in3" helpers. */
     static std::string formatPort (const PortRef& p, bool output);
     static std::optional<PortRef> parsePort (const std::string& s, bool output);

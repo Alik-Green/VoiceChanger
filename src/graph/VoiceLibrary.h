@@ -49,7 +49,8 @@ public:
     static constexpr int kMaxUserVoices = 500;
     static constexpr int kMaxNameLength = 60;
 
-    /** Deep Voice, Chipmunk, Subtle Shift, Off-pitch, plus "Clean" (no effects). */
+    /** Clean (no effects), Deep Voice, Chipmunk, Subtle Shift, Off-pitch, and the
+        graph voice "Harmony" (the Graph editor template). */
     static const std::vector<VoicePreset>& starterPresets();
 
     explicit VoiceLibrary (juce::File file = defaultFile(), const NodeRegistry& registry = builtinNodeRegistry());
@@ -81,6 +82,11 @@ public:
     /** True if two chains are the same voice (types, order, bypass, params
         within 1e-4, missing params = defaults). Effect ids are ignored. */
     bool sameEffects (const std::vector<NodeSpec>& a, const std::vector<NodeSpec>& b) const;
+    /** True if two graphs are the same voice: same nodes and wires, and per node
+        the same bypass and parameters (as sameEffects). Positions are ignored,
+        and so are the values of the fixed nodes (mic, mixer faders, soundboard,
+        limiter, output) - like chain voices, a voice doesn't own the faders. */
+    bool sameGraph (const NodeGraph& a, const NodeGraph& b) const;
 
     juce::String uniqueName (const juce::String& base, const std::string& ignoreId = {}) const;
 

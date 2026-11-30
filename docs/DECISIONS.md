@@ -142,3 +142,51 @@ Some things still need explicit approval and stay **off** until then:
   the bridge target; it is not measured on hardware.
 - **Revert:** remove the `monitorBridge.push` line in `AudioEngine`'s callback and the
   `MonitorOutput` member; the rest is inert.
+
+## D12. Parallel paths are aligned per connection, at run time
+
+- **Decision:** when two or more inputs of a node derive from the same source (fan-out, e.g. a
+  dry path next to a pitch shifter), `CompiledPlan` gives each of those connections a delay line
+  (allocated at compile time). Every block the plan recomputes each node's latency along the
+  graph (skipped nodes count 0) and delays the faster connections by `max(peer latency) − own
+  latency`. A change (bypass, pitch mode) crossfades between the old and new delay over 128
+  samples. The applied delays are published per connection (`getAppliedAlignment`) and shown on
+  the wires in the Graph editor ("+20 ms aligned").
+- **Never aligned:** inputs that don't share a source (microphone vs soundboard are independent;
+  delaying the soundboard would only add latency) and creative delay (Delay, Time offset are
+  intentional, `getCreativeDelaySamples`).
+- **Why per block instead of per compile:** latencies change without a new plan (bypass, mode,
+  flat EQ). Recomputing is a few integer operations per node.
+- **Cost:** none for chains (no slots; the default voice stays a bit-exact passthrough, tested).
+- **Revert:** skip slot creation in `CompiledPlan::compile`; `computeCompensationReport` remains.
+
+## D13. Plan swaps fade out, then in, instead of crossfading
+
+- **Decision:** a new plan takes over after the old one has faded out over ~3 ms (across several
+  blocks if needed); the new one fades in over ~3 ms. Nodes shared by both plans (same id and
+  type) are the same instances, so filters, delay lines and reverb tails continue.
+- **Why not a true crossfade:** running both plans in one block would process shared nodes
+  twice and corrupt their state (or need a clone of every node: double memory, reset tails). A
+  ~6 ms dip on a structural edit is barely audible; value edits (knobs, node positions, on/off)
+  don't swap at all (`GraphRuntime::setGraph` fast path). The engine self-test runs 10
+  structural edits on a running device without a dropout.
+- **NaN guard:** a block containing NaN or Inf is replaced by silence and counted (diagnostics
+  "muted blocks"); it never reaches the device.
+
+## D14. Never the raw microphone by accident; overload never removes effects
+
+- **Decision:** if the saved voice can't be used at launch (unreadable or newer `graph.json`, an
+  effect this version doesn't have, a custom graph that breaks the rules, values the nodes
+  reject), the app runs the **fail-safe graph**: the default chain with the microphone
+  *disconnected* (the soundboard still plays), shows a red banner with the reason and keeps the
+  file as `graph.unusable.json`. Choosing any voice clears it. A missing pitch shifter must not
+  reveal the user's real voice. Bypass is the only way to send the plain voice.
+- **Editor rules (`GraphRules`):** a graph with errors (no Output, two Outputs, two Soundboards,
+  an unavailable node, more than 64 nodes) is not applied: the previous graph keeps playing and
+  the canvas says why. A microphone that doesn't reach the Output, and a dry path next to a
+  disguising effect (pitch, robot), are *warnings* only (wet/dry blends are legitimate).
+- **Overload:** `OverloadPolicy` (1 s average; 80 % = high; 95 % for 1.5 s, or 3 dropouts in 5 s
+  at 70 %+, = overloaded; recovers below 75 % for 3 s) only classifies: the status bar says "CPU
+  overloaded, increase buffer size" and diagnostics count the events. It never switches effects
+  off: silently dropping a pitch shifter would reveal the user's voice, the same reason as above.
+

@@ -191,6 +191,9 @@ add_library(vc_core STATIC
   src/graph/VoiceChain.cpp
   src/graph/VoiceLibrary.cpp
   src/graph/NodeBenchmark.cpp
+  src/graph/GraphRules.cpp
+  src/graph/GraphTemplates.cpp
+  src/graph/GraphDocument.cpp
   src/nodes/BasicNodes.cpp
   src/nodes/ParametricEqNode.cpp
   src/nodes/EffectNode.cpp
@@ -249,7 +252,7 @@ if(VC_BUILD_APP)
     src/ui/panels/DevicePanel.cpp
     src/ui/panels/MonitorPanel.cpp
     src/ui/panels/EqPanel.cpp
-    src/ui/panels/GraphView.cpp
+    src/ui/panels/GraphEditor.cpp
     src/ui/panels/SettingsPanel.cpp
     src/ui/panels/SettingsDialog.cpp
     src/ui/panels/VoicePanel.cpp

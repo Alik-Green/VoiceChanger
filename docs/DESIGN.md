@@ -82,7 +82,7 @@ These are also in `Metrics`. All values are in px at 100 % UI size.
 | Dialogs | `dialogMinWidth`, `dialogTitleHeight`, `dialogFooterHeight`, `settingsWidth`, `settingsBodyHeight`, `tabsHeight` |
 | Mixer | `trackHeaderWidth`, `trackRowMin/Max` (rows share the height between these), `mixerSidePanelMin/Max`, `latencyCardMax` |
 | Voice | `chainRowHeight`, `chainEndpointHeight`, `chainConnectorGap`, `knobWidth`, `knobHeight` |
-| Graph | `graphPaletteWidth`, `graphNodeWidth/Height`, `graphGrid` |
+| Graph | `graphPaletteWidth`, `graphInspectorWidth`, `graphNodeWidth/Height`, `graphGrid` (snap and dot grid), `graphPortRadius`, `graphPortHit`, `graphWireWidth`, `graphZoomMin/Max`, `graphFitMinZoom` (Fit stops here on wide graphs, pan for the rest), `graphMinTextPx` (node text never gets smaller than this when zoomed out) |
 | Soundboard | `padMinWidth`, `padHeight`, `padNumberBadge`, `padHueStep` (pad colours are hues of the accent palette), `padEditorWidth`, `padEditorWaveHeight`, `trimHandleWidth` |
 | My Library | `libraryStripHeight`, `libraryChipMaxWidth` |
 | Effect catalogue | `catalogueWidth`, `catalogueHeight`, `catalogueRowHeight` |

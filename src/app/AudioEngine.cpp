@@ -5,6 +5,7 @@
 #include "core/DeviceModePolicy.h"
 #include "core/DevicePreferenceIO.h"
 #include "graph/GraphPersistence.h"
+#include "graph/GraphRules.h"
 #include "graph/VoiceChain.h"
 
 #include <algorithm>
@@ -34,11 +35,27 @@ AudioEngine::AudioEngine (juce::File graphFileToUse, juce::File settingsFileToUs
 {
     monitor = std::make_unique<MonitorOutput> (monitorBridge, deviceTypes);
     deviceManager.factory = std::move (deviceTypes);
-    auto initial = GraphPersistence::loadStageOne (graphFile);
-    auto error = graph.setGraph (initial);
+    auto live = GraphPersistence::loadLive (graphFile);
+    if (live.failSafe)
+    {
+        // Keep the unusable file for the user / a newer version: it will be
+        // overwritten as soon as the voice changes.
+        graphFile.copyFileTo (graphFile.getSiblingFile (graphFile.getFileNameWithoutExtension() + ".unusable.json"));
+        graphProblem = "Your saved voice couldn't be loaded: " + juce::String (live.problem)
+                       + " The microphone is disconnected so your real voice isn't sent. Choose a voice to continue.";
+    }
+    auto error = graph.setGraph (live.graph);
     if (! error.empty())
-        error = graph.setGraph (buildStageOneGraph());   // corrupt values: fall back to defaults
+    {
+        // Values that the nodes reject: same fail-safe, never the raw mic.
+        const auto why = error;
+        error = graph.setGraph (GraphPersistence::failSafeGraph (nullptr));
+        graphProblem = "Your saved voice couldn't be started (" + juce::String (why)
+                       + "). The microphone is disconnected so your real voice isn't sent. Choose a voice to continue.";
+        live.custom = false;
+    }
     jassert (error.empty());
+    customGraph = live.custom;
     lastSavedGraph = graph.snapshotGraph().toJson();
     soundboardFile = graphFileToUse == juce::File() ? SoundboardEngine::defaultFile()
                                                    : graphFile.getSiblingFile ("soundboard.json");
@@ -438,17 +455,69 @@ void AudioEngine::setBypassed (bool shouldBypass)
 
 void AudioEngine::applyBypassToEffects()
 {
+    // Every effect AND every other bypassable node (Time offset): with Bypass
+    // on, a graph voice is the plain voice too.
     const bool b = bypassed.load();
     const auto& g = graph.getGraph();
     for (const auto& spec : g.nodes)
-        if (const auto* info = builtinNodeRegistry().find (spec.type); info != nullptr && info->isUserEffect)
-            if (auto node = graph.getNode (spec.id))
+        if (auto node = graph.getNode (spec.id))
+        {
+            const auto* info = builtinNodeRegistry().find (spec.type);
+            if ((info != nullptr && info->isUserEffect) || node->isBypassable())
                 node->setSuspended (b);
+        }
+}
+
+void AudioEngine::renderPreviewBlock()
+{
+    if (isDeviceRunning())
+        return;
+    constexpr int n = 256;
+    if (! graph.isPrepared())
+        graph.prepare (48000.0, n);
+    std::vector<float> l (n), r (n), ol (n), orr (n);
+    const float* in[2] { l.data(), r.data() };
+    float* out[2] { ol.data(), orr.data() };
+    for (int i = 0; i < 4; ++i)   // fade-out + fade-in of a pending swap
+        graph.process (in, 2, out, 2, n);
+    graph.collectGarbage();
+}
+
+juce::String AudioEngine::setGraphVoice (const NodeGraph& voiceGraph)
+{
+    auto g = voiceGraph;
+    const auto live = graph.snapshotGraph();
+    for (auto& n : g.nodes)
+        if (n.type == "mixer" || n.type == "limiter")
+            if (const auto* s = live.findNode (n.id); s != nullptr && s->type == n.type)
+                n.params = s->params;
+    return setCustomGraph (g);
+}
+
+juce::String AudioEngine::setCustomGraph (const NodeGraph& g)
+{
+    const auto issues = GraphRules::check (g);
+    if (GraphRules::hasErrors (issues))
+        return juce::String (GraphRules::firstError (issues));
+    const auto error = graph.setGraph (g);
+    if (! error.empty())
+        return juce::String (error);
+    customGraph = ! voice::isChainGraph (g);
+    graphProblem.clear();
+    applyBypassToEffects();
+    lastGraphCheck = 0.0;   // persist on the next tick
+    return {};
 }
 
 std::vector<NodeSpec> AudioEngine::getVoiceEffects() const
 {
     return voice::effects (graph.snapshotGraph());
+}
+
+std::vector<NodeSpec> AudioEngine::getAdjustableNodes() const
+{
+    const auto g = graph.snapshotGraph();
+    return isCustomGraph() ? voice::adjustableNodes (g) : voice::effects (g);
 }
 
 juce::String AudioEngine::setVoiceEffects (const std::vector<NodeSpec>& effects)
@@ -466,6 +535,11 @@ juce::String AudioEngine::setVoiceEffects (const std::vector<NodeSpec>& effects)
             node.bypassed = s->bypassed;
         }
     const auto error = graph.setGraph (next);
+    if (error.empty())
+    {
+        customGraph = false;
+        graphProblem.clear();
+    }
     applyBypassToEffects();
     lastGraphCheck = 0.0;   // persist on the next tick
     return juce::String (error);
@@ -638,6 +712,8 @@ void AudioEngine::tick()
         }
     }
     const int xruns = deviceManager.getXRunCount();
+    if (isDeviceRunning())
+        overload.update (now, deviceManager.getCpuUsage(), std::max (0, xruns));
 
     if (xruns > lastXruns)
         lastXrunTime = now;
@@ -712,6 +788,8 @@ AudioEngine::Status AudioEngine::getStatus() const
     s.xruns = deviceManager.getXRunCount();
     s.xrunsRecently = (nowSeconds() - lastXrunTime) < xrunWarningSeconds;
     s.cpuLoad = deviceManager.getCpuUsage();
+    s.overload = overload.getState();
+    s.mutedBlocks = graph.getEngine().getInvalidBlockCount();
     s.inputDevice = activeInput;
     s.outputDevice = activeOutput;
 
@@ -954,7 +1032,14 @@ juce::String AudioEngine::getDiagnostics() const
       << "Last input peak: " << juce::String (LevelMeter::toDecibels (lastInputPeak, -200.0f), 1) << " dBFS\n"
       << "Mic muted: " << (muted ? "yes" : "no") << (autoMutedForFeedback ? " (auto-muted: no virtual cable found)" : "") << "\n"
       << "Effect bypassed: " << (isBypassed() ? "yes" : "no") << "\n"
-      << "Dropouts: " << s.xruns << ", CPU " << juce::String (s.cpuLoad * 100.0, 1) << "%\n"
+      << "Dropouts: " << s.xruns << ", CPU " << juce::String (s.cpuLoad * 100.0, 1) << "% (average "
+      << juce::String (overload.getAverage() * 100.0, 0) << "%, "
+      << (s.overload == OverloadPolicy::State::overloaded ? "OVERLOADED" : s.overload == OverloadPolicy::State::high ? "high" : "ok")
+      << ", overload events " << overload.getOverloadEvents() << ")\n"
+      << "Graph: " << (customGraph ? "custom" : "chain") << ", " << (int) graph.getGraph().nodes.size() << " nodes, "
+      << (graph.getPlan() != nullptr ? graph.getPlan()->getNumAlignedConnections() : 0) << " aligned connections, "
+      << "plan swaps " << graph.getEngine().getSwapCount() << ", muted (NaN) blocks " << s.mutedBlocks
+      << (graphProblem.isNotEmpty() ? ", FAIL-SAFE: " + graphProblem : juce::String()) << "\n"
       << "Status message: " << s.message << "\n"
       << "Automatic reopens: " << automaticReopens << "\n"
       << "UI thread: slowest frame " << juce::String (slowestUiFrameMs, 1) << " ms, frames over 50 ms: " << slowUiFrames

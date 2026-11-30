@@ -25,6 +25,11 @@ class LibraryStrip;
 
     Message thread only. Structural edits go through AudioEngine::setVoiceEffects
     (state-preserving: unchanged effects keep their instance).
+
+    Custom graphs (branches, made in the Graph workspace) can't be shown as a
+    chain: the panel then lists every adjustable node in signal order. They can
+    still be selected, switched off and adjusted here; reordering, removing and
+    adding are replaced by "Edit in Graph" (onOpenGraph).
 */
 class VoicePanel final : public juce::Component
 {
@@ -47,6 +52,8 @@ public:
 
     /** After effects were added / removed / reordered / switched. */
     std::function<void()> onChainChanged;
+    /** "Edit in Graph" (custom graphs). */
+    std::function<void()> onOpenGraph;
     /** The panel's own "Bypass effects" switch was clicked. */
     std::function<void (bool)> onBypassClicked;
 
@@ -70,6 +77,7 @@ private:
     DialogHost& dialogs;
     std::vector<NodeSpec> effects;
     juce::String selectedId;
+    bool customMode = false;
 
     Card chainCard { "Voice chain" }, inspectorCard { "Effect" };
     ToggleChip bypassAll { "Bypass effects", Icon::power };

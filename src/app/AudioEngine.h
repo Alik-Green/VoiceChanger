@@ -6,6 +6,7 @@
 #include "core/BufferSizeTuner.h"
 #include "core/LatencyBreakdown.h"
 #include "core/LevelMeter.h"
+#include "core/OverloadPolicy.h"
 #include "graph/GraphRuntime.h"
 #include "core/SettingsStore.h"
 #include "core/DeviceOpenPlanner.h"
@@ -47,6 +48,8 @@ public:
         bool xrunsRecently = false;   // new xruns within the last few seconds
         bool xrunsSupported = true;   // false if the driver can't report them natively
         double cpuLoad = 0.0;         // proportion of the callback period
+        OverloadPolicy::State overload = OverloadPolicy::State::ok;   // averaged, with hysteresis
+        int mutedBlocks = 0;          // blocks muted by the NaN/Inf fail-safe
         juce::String message;         // last error / tuner state
         int inputChannels = 0;        // channels the callback actually receives
         InputHealth::State inputHealth = InputHealth::State::unknown;
@@ -121,10 +124,32 @@ public:
 
     /** The voice's effects in order (with live parameter values). Message thread. */
     std::vector<NodeSpec> getVoiceEffects() const;
+    /** Chain: the effects in order. Custom graph: every adjustable node in
+        signal order (`voice::adjustableNodes`). For read-only listings. */
+    std::vector<NodeSpec> getAdjustableNodes() const;
     /** Replaces the voice's effect list. Existing effects (same id) keep their
         instance and state; new ones are prepared before going live. Returns ""
         or an error (the running graph is then unchanged). Message thread. */
     juce::String setVoiceEffects (const std::vector<NodeSpec>& effects);
+
+    /** The whole running graph (live values). Message thread. */
+    NodeGraph getGraphSnapshot() const { return graph.snapshotGraph(); }
+    /** Runs any graph the rules allow (Graph editor, graph voices). Nodes with
+        the same id and type keep their instance and state; the swap is faded.
+        Rejected graphs (GraphRules errors) leave the running voice unchanged
+        and return the reason. A graph that is a plain chain switches the app
+        back to chain mode (the Voice view edits it again). Message thread. */
+    juce::String setCustomGraph (const NodeGraph& g);
+    /** Applies a saved graph voice: as setCustomGraph, but the live values of
+        the fixed nodes (mixer faders, limiter) are kept, like setVoiceEffects. */
+    juce::String setGraphVoice (const NodeGraph& g);
+    /** True while the running graph isn't a simple chain (the Voice view then
+        shows "custom graph" and editing happens in the Graph workspace). */
+    bool isCustomGraph() const noexcept { return customGraph; }
+    /** Set at launch when the saved voice couldn't be used and the fail-safe
+        graph (mic disconnected) runs instead; "" otherwise. Cleared when the
+        user applies a voice. */
+    const juce::String& getGraphProblem() const noexcept { return graphProblem; }
 
     StereoLevelMeter& getInputMeter() noexcept { return inputMeter; }
     StereoLevelMeter& getOutputMeter() noexcept { return outputMeter; }
@@ -143,6 +168,9 @@ public:
     juce::StringArray getMonitorDevices() { return monitor->getAvailableDevices(); }
     juce::String monitorSummary() const;
     /** Screenshots: show a monitor preference + status without opening or saving anything. */
+    /** Screenshots only (no device running): processes one silent block so the
+        plan swap completes and per-connection alignment is published. */
+    void renderPreviewBlock();
     void setPreviewMonitor (const MonitorSettings& s, std::optional<MonitorOutput::Status> status)
     {
         monitor->setPreference (s);
@@ -267,6 +295,9 @@ private:
     juce::String lastSavedGraph;
     double lastGraphCheck = 0.0;
     std::atomic<bool> bypassed { false };   // not persisted: effects are live on every launch
+    bool customGraph = false;
+    juce::String graphProblem;
+    OverloadPolicy overload;
 
     juce::String lastMessage, powerStatus;
 

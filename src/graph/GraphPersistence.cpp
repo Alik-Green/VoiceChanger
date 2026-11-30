@@ -1,5 +1,6 @@
 #include "GraphPersistence.h"
 
+#include "GraphRules.h"
 #include "GraphRuntime.h"
 #include "VoiceChain.h"
 #include "core/SettingsStore.h"
@@ -78,6 +79,57 @@ NodeGraph GraphPersistence::loadStageOne (const juce::File& file, const NodeRegi
         // (VersionedJsonFile::save keeps a .bak before replacing it).
     }
     return graph;
+}
+
+NodeGraph GraphPersistence::failSafeGraph (const NodeGraph* saved, const NodeRegistry& registry)
+{
+    auto g = voice::buildGraph ({}, registry);
+    if (saved != nullptr)
+        mergeValues (g, *saved);
+    g.disconnect ({ { chain::mic, 0 }, { chain::mixer, 0 } });
+    return g;
+}
+
+GraphPersistence::LiveGraph GraphPersistence::loadLive (const juce::File& file, const NodeRegistry& registry)
+{
+    LiveGraph r;
+    const auto loaded = makeFile (file).load();
+    if (! loaded.exists)
+    {
+        r.graph = buildStageOneGraph (registry);
+        return r;
+    }
+    auto failSafe = [&] (std::string why, const NodeGraph* saved)
+    {
+        r.graph = failSafeGraph (saved, registry);
+        r.failSafe = true;
+        r.problem = std::move (why);
+        return r;
+    };
+    if (! loaded.valid)
+        return failSafe ("the saved voice (graph.json) couldn't be read (" + loaded.error + ").", nullptr);
+
+    auto saved = NodeGraph::fromVar (loaded.data);
+    if (! saved)
+        return failSafe (loaded.newerThanApp ? "the saved voice was made by a newer version of VoiceChanger."
+                                             : "the saved voice (graph.json) is damaged.", nullptr);
+
+    if (voice::isChainGraph (*saved, registry))
+    {
+        for (const auto& fx : voice::effects (*saved))
+            if (const auto* info = registry.find (fx.type); info == nullptr || ! info->available || ! info->create)
+                return failSafe ("the saved voice uses an effect this version doesn't have ("" + fx.type + "").", &*saved);
+        r.graph = voice::buildGraph (voice::effects (*saved), registry);
+        mergeValues (r.graph, *saved);
+        return r;
+    }
+
+    const auto issues = GraphRules::check (*saved, registry);
+    if (GraphRules::hasErrors (issues))
+        return failSafe ("the saved custom graph can't run: " + GraphRules::firstError (issues), &*saved);
+    r.graph = *saved;
+    r.custom = true;
+    return r;
 }
 
 bool GraphPersistence::save (const juce::File& file, const NodeGraph& graph)

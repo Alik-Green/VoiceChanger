@@ -41,6 +41,19 @@ NodeGraph buildGraph (const std::vector<NodeSpec>& fx, const NodeRegistry& regis
     return g;
 }
 
+std::vector<NodeSpec> adjustableNodes (const NodeGraph& g)
+{
+    std::vector<NodeSpec> result;
+    if (const auto order = g.topologicalOrder())
+        for (int i : *order)
+        {
+            const auto& n = g.nodes[(size_t) i];
+            if (n.type != "input" && n.type != "output" && n.type != "mixer" && n.type != "soundboard_source" && n.type != "limiter")
+                result.push_back (n);
+        }
+    return result;
+}
+
 std::vector<NodeSpec> effects (const NodeGraph& g)
 {
     std::vector<NodeSpec> result;
@@ -75,6 +88,20 @@ std::string newEffectId (const std::vector<NodeSpec>& existing, const std::strin
         if (std::none_of (existing.begin(), existing.end(), [&] (const NodeSpec& n) { return n.id == id; }))
             return id;
     }
+}
+
+bool isChainGraph (const NodeGraph& g, const NodeRegistry& registry)
+{
+    const auto rebuilt = buildGraph (effects (g), registry);
+    if (rebuilt.nodes.size() != g.nodes.size() || rebuilt.connections.size() != g.connections.size())
+        return false;
+    for (const auto& n : rebuilt.nodes)
+        if (const auto* m = g.findNode (n.id); m == nullptr || m->type != n.type)
+            return false;
+    for (const auto& c : rebuilt.connections)
+        if (std::find (g.connections.begin(), g.connections.end(), c) == g.connections.end())
+            return false;
+    return true;
 }
 
 bool isCatalogueType (const NodeTypeInfo& info)

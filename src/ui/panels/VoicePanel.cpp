@@ -159,7 +159,13 @@ VoicePanel::VoicePanel (AudioEngine& e, DialogHost& d)
     };
 
     addButton.setTooltip ("Add an effect from the catalogue to the end of the chain");
-    addButton.onClick = [this] { showCatalogue(); };
+    addButton.onClick = [this]
+    {
+        if (! customMode)
+            showCatalogue();
+        else if (onOpenGraph)
+            onOpenGraph();
+    };
 
     library = std::make_unique<LibraryStrip> (engine, dialogs);
     library->onApplied = [this]
@@ -235,7 +241,26 @@ juce::String VoicePanel::summaryFor (const NodeSpec& spec) const
 
 void VoicePanel::refresh()
 {
-    effects = engine.getVoiceEffects();
+    const bool wasCustom = customMode;
+    customMode = engine.isCustomGraph();
+    if (customMode)
+    {
+        // Every adjustable node in signal order (not the fixed mic / mixer /
+        // soundboard / limiter / output).
+        effects = voice::adjustableNodes (engine.getGraphSnapshot());
+    }
+    else
+    {
+        effects = engine.getVoiceEffects();
+    }
+    if (wasCustom != customMode || addButton.getButtonText().isEmpty())
+    {
+        chainCard.setTitle (customMode ? "Custom graph" : "Voice chain");
+        chainCard.setSubtitle (customMode ? "Signal order" : "Runs top to bottom");
+        addButton.setButtonText (customMode ? "Edit in Graph" : "Add effect");
+        addButton.setTooltip (customMode ? "This voice has branches: change its wiring in the Graph workspace (Ctrl+4)"
+                                         : "Add an effect from the catalogue to the end of the chain");
+    }
     if (selectedId.isNotEmpty()
         && std::none_of (effects.begin(), effects.end(), [&] (const NodeSpec& n) { return selectedId == juce::String (n.id); }))
         selectedId = {};
@@ -275,9 +300,18 @@ void VoicePanel::refresh()
         auto node = engine.getGraph().getNode (fx.id);
         rows[i]->set (displayName (effects, fx), summaryFor (fx), node != nullptr && ! node->isBypassed(),
                       rows[i]->id == selectedId, i == 0, i == rows.size() - 1);
+        rows[i]->up.setVisible (! customMode);
+        rows[i]->down.setVisible (! customMode);
+        rows[i]->remove.setVisible (! customMode);
+        rows[i]->power.setVisible (node != nullptr && node->isBypassable());
     }
 
     const int latency = engine.getGraph().getLatencySamples();
+    if (customMode)
+        chainNote.setText ("Custom graph with branches: " + juce::String ((int) effects.size()) + " adjustable nodes. Latency "
+                           + (latency == 0 ? juce::String ("0 ms") : juce::String (latency * 1000.0 / juce::jmax (1.0, engine.getGraph().getSampleRate()), 1) + " ms")
+                           + "; parallel paths are lined up automatically.");
+    else
     chainNote.setText (effects.empty()
                            ? juce::String ("No effects: the mic goes straight through (bit-exact, zero app latency).")
                            : "Chain latency: " + (latency == 0 ? juce::String ("0 ms (Tier A)")
@@ -308,6 +342,12 @@ void VoicePanel::saveToLibrary()
 
 void VoicePanel::showCatalogue()
 {
+    if (customMode)   // adding to a chain would flatten the graph
+    {
+        if (onOpenGraph)
+            onOpenGraph();
+        return;
+    }
     const auto& m = metrics();
     auto browser = std::make_unique<CatalogueBrowser> (catalogueEntries (builtinNodeRegistry(), true));
     browser->setSize (m.catalogueWidth, m.catalogueHeight);
@@ -388,6 +428,8 @@ void VoicePanel::applyEffects (const std::vector<NodeSpec>& fx, const juce::Stri
 
 void VoicePanel::moveEffect (const juce::String& id, int delta)
 {
+    if (customMode)
+        return;
     auto fx = engine.getVoiceEffects();
     for (size_t i = 0; i < fx.size(); ++i)
         if (juce::String (fx[i].id) == id)
@@ -404,6 +446,8 @@ void VoicePanel::moveEffect (const juce::String& id, int delta)
 
 void VoicePanel::removeEffect (const juce::String& id)
 {
+    if (customMode)
+        return;
     const auto fx = engine.getVoiceEffects();
     const auto it = std::find_if (fx.begin(), fx.end(), [&] (const NodeSpec& n) { return juce::String (n.id) == id; });
     if (it == fx.end())
@@ -420,6 +464,8 @@ void VoicePanel::removeEffect (const juce::String& id)
 
 void VoicePanel::addEffect (const juce::String& typeId)
 {
+    if (customMode)
+        return;
     const auto* info = builtinNodeRegistry().find (typeId.toStdString());
     if (info == nullptr || ! info->available)
         return;

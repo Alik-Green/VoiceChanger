@@ -4,6 +4,8 @@
 #include "graph/DeviceIONodes.h"
 #include "graph/IAudioNode.h"
 
+#include <vector>
+
 namespace vc {
 
 /** Mic input. 0 inputs, 1 output. Copies the device input (mono duplicated to
@@ -73,6 +75,70 @@ public:
     int getNumOutputPorts() const noexcept override { return 1; }
     void prepare (double, int) override {}
     void process (const std::vector<AudioView>& inputs, std::vector<AudioView>& outputs, int n) noexcept override;
+};
+
+/**
+    Blend: A/B crossfade of two inputs, out = (1 - mix) * A + mix * B (smoothed,
+    zero latency). In place on A. Mix 0 % passes A untouched (bit-exact).
+    Typical use: dry voice on A, processed branch on B (wet/dry in a graph).
+*/
+class BlendNode final : public IAudioNode
+{
+public:
+    BlendNode();
+    const char* getTypeId() const noexcept override { return "blend"; }
+    int getNumInputPorts() const noexcept override { return 2; }
+    int getNumOutputPorts() const noexcept override { return 1; }
+    void prepare (double sampleRate, int maxBlockSize) override;
+    void reset() noexcept override;
+    void process (const std::vector<AudioView>& inputs, std::vector<AudioView>& outputs, int n) noexcept override;
+
+    enum Param { mix };
+
+private:
+    float target (bool b) const noexcept;
+    dsp::GainSmoother gainA, gainB;
+};
+
+/**
+    Time offset: a plain delay of 0-250 ms with no feedback (doubling, slapback,
+    manual alignment). The delay is CREATIVE (getCreativeDelaySamples), so it is
+    never counted as latency and never compensated. Changing the time crossfades
+    between the old and new read positions (no clicks, also to and from 0 ms).
+    Bypassable; after a bypass the delay line starts empty (no stale audio).
+*/
+class OffsetNode final : public IAudioNode
+{
+public:
+    OffsetNode();
+    const char* getTypeId() const noexcept override { return "offset"; }
+    int getNumInputPorts() const noexcept override { return 1; }
+    int getNumOutputPorts() const noexcept override { return 1; }
+    void prepare (double sampleRate, int maxBlockSize) override;
+    void reset() noexcept override;
+    bool isBypassable() const noexcept override { return true; }
+    bool canSkip() const noexcept override
+    {
+        const bool skip = isBypassActive();
+        if (skip)
+            skipped.store (true, std::memory_order_relaxed);
+        return skip;
+    }
+    int getCreativeDelaySamples() const noexcept override { return canSkip() ? 0 : targetSamples(); }
+    void process (const std::vector<AudioView>& inputs, std::vector<AudioView>& outputs, int n) noexcept override;
+
+    enum Param { timeMs };
+    static constexpr float kMaxMs = 250.0f;
+
+private:
+    int targetSamples() const noexcept;
+    double sr = 48000.0;
+    std::vector<float> line;    // kGraphChannels * capacity
+    int capacity = 0, writePos = 0;
+    int delay = 0, prevDelay = 0, fadePos = 0;
+    long long silentAge = 1LL << 40;
+    mutable std::atomic<bool> skipped { false };
+    static constexpr int fadeLen = 256;
 };
 
 /**

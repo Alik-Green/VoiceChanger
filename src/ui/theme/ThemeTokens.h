@@ -103,7 +103,10 @@ struct Metrics
     int catalogueWidth = 560, catalogueHeight = 480, catalogueRowHeight = 50;
 
     // Graph
-    float graphPaletteWidth = 220.0f, graphNodeWidth = 150.0f, graphNodeHeight = 64.0f, graphGrid = 24.0f;
+    float graphPaletteWidth = 210.0f, graphNodeWidth = 132.0f, graphNodeHeight = 56.0f, graphGrid = 24.0f;
+    int graphInspectorWidth = 300;
+    float graphPortRadius = 5.5f, graphPortHit = 11.0f, graphWireWidth = 1.8f, graphZoomMin = 0.35f, graphZoomMax = 1.6f, graphMinTextPx = 9.0f,
+          graphFitMinZoom = 0.55f;   // Fit never shrinks nodes below this (wide graphs: pan for the rest)
 };
 
 /** Initial value of the custom accent picker. */
