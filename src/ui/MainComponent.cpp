@@ -341,6 +341,31 @@ MainComponent::MainComponent (AudioEngine& e)
     bypassChip.setToggleState (engine.isBypassed(), juce::dontSendNotification);
     voicePanel->setBypassState (engine.isBypassed());
 
+    // Global hotkeys (Settings > Hotkeys) change the engine directly; mirror it here.
+    engine.onHotkeyAction = [this] (const hotkeys::Binding& b, const juce::String& what)
+    {
+        const auto& a = b.action;
+        if (a == "bypass")
+            setGlobalBypass (engine.isBypassed());
+        else if (a == "mute")
+        {
+            lastMuted = engine.isMuted();
+            muteChip.setToggleState (lastMuted, juce::dontSendNotification);
+            micHeader.muteButton().setToggleState (lastMuted, juce::dontSendNotification);
+        }
+        else if (a == "monitor")
+            updateMonitorChip();
+        else if (a == "voice" || a == "next_voice" || a == "prev_voice")
+        {
+            voicePanel->voiceReplaced();
+            graphView->refresh();
+            updateTrackContent();
+        }
+        if (what.isNotEmpty() && a != "pad" && a != "stop_sounds")
+            toasts.show (what, what.startsWith ("Couldn't") || what.startsWith ("Choose") ? ToastHost::Kind::warning
+                                                                                         : ToastHost::Kind::info);
+    };
+
     setSize (metrics().windowWidth, metrics().windowHeight);
     startTimerHz (30);
 }
@@ -349,6 +374,7 @@ MainComponent::~MainComponent()
 {
     Theme::get().removeChangeListener (this);
     stopTimer();
+    engine.onHotkeyAction = nullptr;
 }
 
 //==============================================================================
@@ -471,6 +497,7 @@ void MainComponent::showSettings (SettingsTab tab)
 {
     auto panel = std::make_unique<SettingsDialog> (engine, ui, tab == SettingsTab::general   ? SettingsDialog::Tab::general
                                                                : tab == SettingsTab::monitor ? SettingsDialog::Tab::monitor
+                                                               : tab == SettingsTab::hotkeys ? SettingsDialog::Tab::hotkeys
                                                                                              : SettingsDialog::Tab::audio);
     panel->onUiChange = [this] (const UiSettings& s) { applyUiSettings (s, true); };
     panel->onDiagnosticsCopied = [this] { toasts.show ("Diagnostics copied to the clipboard.", ToastHost::Kind::success); };
@@ -762,6 +789,11 @@ void MainComponent::updateMicHealth (const AudioEngine::Status& s)
     {
         text = (engine.wasAutoMutedForFeedback() ? "Muted to prevent feedback. " : "Muted. ") + text;
         role = (int) Role::warning;
+    }
+    else if (engine.isPushToTalk() && ! engine.isMicGateOpen())
+    {
+        text = "Push to talk: hold the key to send your voice. " + text;
+        role = (int) Role::textSecondary;
     }
     micContent->health.setText (text);
     micContent->health.setColourRole (role);
@@ -1158,7 +1190,7 @@ void MainComponent::showShortcuts()
         List()
         {
             const auto& m = metrics();
-            setSize (m.dialogMinWidth + m.space6 * 3, (int) inAppShortcuts().size() * (m.rowHeight + m.space1) + m.captionHeight * 3);
+            setSize (m.dialogMinWidth + m.space6 * 3, (int) inAppShortcuts().size() * (m.rowHeight + m.space1) + m.captionHeight * 4);
         }
         void paint (juce::Graphics& g) override
         {
@@ -1179,8 +1211,9 @@ void MainComponent::showShortcuts()
             }
             g.setColour (col (Role::textSecondary));
             g.setFont (Theme::get().small());
-            g.drawFittedText ("These work while the VoiceChanger window has focus.",
-                              juce::Rectangle<int> (0, y + m.space2, getWidth(), m.captionHeight * 2), juce::Justification::topLeft, 2, 1.0f);
+            g.drawFittedText ("These work while the VoiceChanger window has focus. For keys that also work in games and "
+                              "other apps, set up global hotkeys in Settings > Hotkeys.",
+                              juce::Rectangle<int> (0, y + m.space2, getWidth(), m.captionHeight * 3), juce::Justification::topLeft, 3, 1.0f);
         }
     };
     dialogs.show ("Keyboard shortcuts", std::make_unique<List>(), { { "Close", PushButton::Kind::primary, {} } });

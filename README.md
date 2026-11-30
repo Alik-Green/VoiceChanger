@@ -10,7 +10,8 @@ A low-latency desktop voice changer and soundboard for Windows, written in C++20
 > feedback report, a soundboard (pads, trim, fades, loop, resampled to the device rate off the
 > audio thread), **My Library** with starter voices and an optional **monitor** output to hear
 > yourself on headphones, and a **graph editor** for voices with parallel paths (automatically
-> latency-aligned). Global hotkeys arrive in a later phase (see [Roadmap](#roadmap)).
+> latency-aligned), and **global hotkeys** (push-to-talk, mute, voice switching) that work while
+> you are in a game.
 >
 > Docs: [testing checklist](docs/TESTING.md) · [design system / restyling](docs/DESIGN.md) ·
 > [decisions](docs/DECISIONS.md) · [backlog](docs/TODO.md)
@@ -58,6 +59,29 @@ device, turn **Monitor on** (or use the **Monitor** toolbar button / **Ctrl+H**)
 - The panel shows an **estimated** mic-to-ears latency (main input + effects + drift buffer +
   the monitor's driver-reported output latency) and warns above 30 ms.
 - Exclusive mode is never used for the monitor, so the headphones stay usable by other apps.
+
+### Global hotkeys (push-to-talk, mute, switch voice)
+
+**Settings → Hotkeys** sets keys that work while another app (a game, Discord) has the focus:
+push to talk, push to mute, mute on/off, bypass on/off, monitor on/off, stop all sounds,
+next / previous voice, a specific voice, or a specific soundboard pad. Click **Add hotkey**,
+choose the action, click the keys field and press the keys (Esc cancels, Backspace clears), or
+start with **Add suggested keys** (Ctrl+Shift+F8–F11: no game or Windows uses them by default).
+
+- By default the keys are **reserved** for VoiceChanger while it runs (Windows `RegisterHotKey`):
+  other apps don't get them, and a combination another app already owns is reported in red.
+- **Games still see the key** (default for push-to-talk / push-to-mute): VoiceChanger only reads
+  the key state, so a game's own push-to-talk on the same key keeps working. Mouse buttons 4 / 5
+  and a single key such as Left Shift work only this way. Conflicts can't be detected here.
+- **Push to talk**: while configured, your voice is sent only while the key is held (plus 150 ms
+  so word endings aren't cut); soundboard sounds still play. The mic track and the Hotkeys tab
+  show whether the mic is open.
+- No keyboard hook is installed (anti-cheat friendly). Typing keys without Ctrl/Alt, F12,
+  Alt+Tab-style Windows combinations and duplicates are refused with an explanation.
+- A voice hotkey never loses work: unsaved changes to the current voice are first kept in
+  My Library as "<name> (unsaved)".
+- Hotkeys don't reach VoiceChanger while an app running **as administrator** has the focus
+  (Windows blocks that), unless VoiceChanger runs as administrator too.
   The main output device can't also be the monitor.
 - If the device fails or is unplugged, the voice keeps running; the monitor retries with
   back-off and comes back when the device is plugged in again. Your choice is kept.
@@ -453,10 +477,11 @@ radii and spacing come from design tokens (`src/ui/theme/ThemeTokens.*`); nothin
 - **Master meter strip** on the right: input and output peak meters with a dB scale, peak hold
   and a clip indicator (click to reset).
 - **Status bar**: device, sample rate, buffer, CPU, latency breakdown, tier and dropouts.
-- **Settings** (gear icon), three tabs. **Audio**: device mode, microphone, output, sample rate,
-  buffer, diagnostics. **Monitor**: hear yourself on a second device (see above). **General**: Dark / Light / High-contrast themes, six accent presets plus a
+- **Settings** (gear icon), four tabs. **Audio**: device mode, microphone, output, sample rate,
+  buffer, diagnostics. **Monitor**: hear yourself on a second device (see above). **Hotkeys**:
+  global hotkeys (see above). **General**: Dark / Light / High-contrast themes, six accent presets plus a
   custom colour picker, and a customisable toolbar (show/hide/reorder). Changes apply live and
-  are saved in `settings.json` (schema v6).
+  are saved in `settings.json` (schema v7).
 - **Equalizer settings**: drag the handles on the curve (frequency + gain), use the mouse wheel for Q
   and double-click a handle to turn the band on or off. Every EQ setting has zero latency.
 
@@ -472,7 +497,7 @@ files from older versions are migrated on load (a one-time `.v<N>.bak` copy is k
 | 2 (done, `v0.1.0-alpha.1`) | Graph core: `IAudioNode`, `NodeGraph`, compiled plan, registry, JSON, branching test |
 | 3 (done) | Parametric EQ UI (curve + bands), graph values persisted |
 | 4 (done) | Pitch Shift (Signalsmith Stretch) with latency/quality modes |
-| Stage 2 (in progress) | Effects (`v0.2.0-alpha.1`), devices (`alpha.2`), design system (`alpha.3`), pitch worst case (`alpha.4`), soundboard + My Library + catalogue (`alpha.5`), monitor output (`alpha.6`), graph engine + editor (`alpha.7`); next: global hotkeys, audit (plan in [docs/TODO.md](docs/TODO.md)) |
+| Stage 2 (in progress) | Effects (`v0.2.0-alpha.1`), devices (`alpha.2`), design system (`alpha.3`), pitch worst case (`alpha.4`), soundboard + My Library + catalogue (`alpha.5`), monitor output (`alpha.6`), graph engine + editor (`alpha.7`), global hotkeys (`alpha.8`); next: audit (plan in [docs/TODO.md](docs/TODO.md)) |
 
 Ideas for later, such as multi-channel routing and per-app input channels, are in
 [docs/TODO.md](docs/TODO.md).

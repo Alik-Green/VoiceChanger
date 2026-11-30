@@ -56,6 +56,8 @@ VersionedJsonFile SettingsStore::makeFile() const
           } },
         // v5 -> v6: optional monitor output, off by default (fromVar fills the defaults).
         { 5, [] (juce::DynamicObject&) {} },
+        // v6 -> v7: global hotkeys, none bound by default (fromVar fills the defaults).
+        { 6, [] (juce::DynamicObject&) {} },
     };
     return VersionedJsonFile (file, schemaVersion, std::move (migrations));
 }
@@ -102,9 +104,25 @@ juce::var SettingsStore::toVar (const AppSettings& a)
     monitor->setProperty ("device", a.monitor.device);
     monitor->setProperty ("levelDb", a.monitor.levelDb);
 
+    auto* hk = new juce::DynamicObject();
+    hk->setProperty ("enabled", a.hotkeys.enabled);
+    juce::Array<juce::var> bindings;
+    for (const auto& b : a.hotkeys.bindings)
+    {
+        auto* o = new juce::DynamicObject();
+        o->setProperty ("action", juce::String (b.action));
+        if (! b.target.empty())
+            o->setProperty ("target", juce::String (b.target));
+        o->setProperty ("keys", juce::String (hotkeys::toString (b.chord)));
+        o->setProperty ("passThrough", b.passThrough);
+        bindings.add (juce::var (o));
+    }
+    hk->setProperty ("bindings", bindings);
+
     auto* root = new juce::DynamicObject();
     root->setProperty ("schemaVersion", schemaVersion);
     root->setProperty ("monitor", juce::var (monitor));
+    root->setProperty ("hotkeys", juce::var (hk));
     root->setProperty ("device", juce::var (device));
     root->setProperty ("lastOpened", juce::var (last));
     root->setProperty ("ui", juce::var (ui));
@@ -143,6 +161,27 @@ AppSettings SettingsStore::fromVar (const juce::var& v)
         a.monitor.device = m.getProperty ("device", {}).toString().substring (0, 256);
         const double db = (double) m.getProperty ("levelDb", -6.0);
         a.monitor.levelDb = std::isfinite (db) ? (float) juce::jlimit (-60.0, 6.0, db) : -6.0f;
+    }
+
+    if (const auto hk = v.getProperty ("hotkeys", {}); hk.isObject())
+    {
+        a.hotkeys.enabled = (bool) hk.getProperty ("enabled", true);
+        if (const auto* arr = hk.getProperty ("bindings", {}).getArray())
+            for (const auto& item : *arr)
+            {
+                if (! item.isObject() || item.isArray() || (int) a.hotkeys.bindings.size() >= hotkeys::Settings::maxBindings)
+                    continue;
+                hotkeys::Binding b;
+                b.action = item.getProperty ("action", {}).toString().substring (0, 64).toStdString();
+                b.target = item.getProperty ("target", {}).toString().substring (0, 128).toStdString();
+                // Unknown key text (hand-edited / newer version): kept as "no key set".
+                b.chord = hotkeys::parse (item.getProperty ("keys", {}).toString().substring (0, 64).toStdString())
+                              .value_or (hotkeys::KeyChord {});
+                const auto* info = hotkeys::findAction (b.action);
+                b.passThrough = (bool) item.getProperty ("passThrough", info != nullptr && info->defaultPassThrough);
+                if (! b.action.empty())
+                    a.hotkeys.bindings.push_back (std::move (b));
+            }
     }
 
     if (const auto last = v.getProperty ("lastOpened", {}); last.isObject())
@@ -207,6 +246,13 @@ bool SettingsStore::saveMonitorSettings (const MonitorSettings& settings) const
 {
     auto all = load();
     all.monitor = settings;
+    return save (all);
+}
+
+bool SettingsStore::saveHotkeySettings (const hotkeys::Settings& settings) const
+{
+    auto all = load();
+    all.hotkeys = settings;
     return save (all);
 }
 

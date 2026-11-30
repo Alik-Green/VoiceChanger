@@ -28,6 +28,8 @@
 #include "app/AudioEngine.h"
 #include "app/ConsoleOutput.h"
 #include "app/EngineSelfTest.h"
+#include "app/HotkeyBackendPlatform.h"
+#include "core/HotkeyBackend.h"
 #include "app/PlatformTuning.h"
 #include "core/SelfTest.h"
 #include "graph/GraphRuntime.h"
@@ -396,6 +398,27 @@ private:
                 save ("dark_mixer_monitor");
                 mc.setWorkspace (ui::MainComponent::Workspace::voice, false);
                 mc.selectVoiceEffect ("eq_1");
+            }
+            {
+                // Settings > Hotkeys with a simulated Windows backend: one combination
+                // owned by another app, one pass-through warning, push-to-talk.
+                auto fake = std::make_unique<FakeHotkeyBackend>();
+                fake->taken.insert ("Ctrl+Shift+F10");
+                previewEngine.setHotkeyBackend (std::move (fake));
+                using namespace hotkeys;
+                Settings hk;
+                const auto voices = previewEngine.getLibrary().all();
+                const auto pads = previewEngine.getSoundboard().getPads();
+                hk.bindings = { { "push_to_talk", "", { 0, vk::xbutton1 }, true },
+                                { "mute", "", { ctrl | shift, vk::f9 }, false },
+                                { "bypass", "", { ctrl | shift, vk::f10 }, false },
+                                { "voice", voices.size() > 1 ? voices[1]->id : std::string(), { ctrl | shift, '2' }, false },
+                                { "pad", pads.empty() ? std::string() : pads.front().settings.id, { 0, 'G' }, true } };
+                previewEngine.setHotkeySettings (hk);
+                mc.showSettings (ui::MainComponent::SettingsTab::hotkeys);
+                save ("dark_settings_hotkeys");
+                previewEngine.setHotkeySettings ({});
+                previewEngine.setHotkeyBackend (createPlatformHotkeyBackend());
             }
             mc.showSettings (ui::MainComponent::SettingsTab::general);
             save ("dark_settings_general");

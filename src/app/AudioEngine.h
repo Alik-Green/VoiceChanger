@@ -15,6 +15,8 @@
 #include "sound/SoundboardEngine.h"
 #include "graph/VoiceLibrary.h"
 #include "app/MonitorOutput.h"
+#include "core/GlobalHotkeys.h"
+#include "core/MicGate.h"
 
 #include <atomic>
 #include <functional>
@@ -177,6 +179,34 @@ public:
         monitor->setPreviewStatus (std::move (status));
     }
 
+    //--- Global hotkeys (Settings > Hotkeys, Windows) -------------------------
+    /** Test / screenshot hook: replaces the hotkey backend (default: the
+        platform's) and re-applies the current hotkeys. Message thread. */
+    void setHotkeyBackend (std::unique_ptr<IHotkeyBackend> backend);
+    const hotkeys::Settings& getHotkeySettings() const noexcept { return hotkeyManager->getSettings(); }
+    /** Applies at once; persisted in settings.json (schema v7) once started. */
+    void setHotkeySettings (const hotkeys::Settings& s);
+    std::vector<GlobalHotkeys::Status> getHotkeyStatus() const { return hotkeyManager->getStatus(); }
+    GlobalHotkeys& getHotkeys() noexcept { return *hotkeyManager; }
+    /** While the key-capture field listens: every hotkey is released. */
+    void pauseHotkeys (bool pause) { hotkeyManager->setPaused (pause); }
+    /** Push-to-talk is set up: the mic is sent only while its key is held. */
+    bool isPushToTalk() const { return hotkeyManager->hasTalkKey(); }
+    /** The push-to-talk / push-to-mute gate lets the mic through right now. */
+    bool isMicGateOpen() const { return micGate.isOpen(); }
+    /** Runs a hotkey action as if pressed (message thread); returns a short
+        description of what happened ("Voice: Deep Voice"). */
+    juce::String runHotkeyAction (const hotkeys::Binding& b);
+    /** After a hotkey action ran (message thread): refresh the UI, show `what`. */
+    std::function<void (const hotkeys::Binding&, const juce::String& what)> onHotkeyAction;
+
+    /** The live voice differs from the active My Library voice (or isn't saved). */
+    bool isVoiceModified() const;
+    /** Applies a My Library voice without asking. Unsaved changes to the live
+        voice are first kept as a new voice "<name> (unsaved)" (its name in
+        `keptAs`), so a hotkey never loses work. Returns "" or an error. */
+    juce::String applyLibraryVoice (const std::string& id, juce::String* keptAs = nullptr);
+
     /** UI preferences live in the same settings.json (schema v2). */
     UiSettings getUiSettings() const { return store.loadUiSettings(); }
     void setUiSettings (const UiSettings& ui) { store.saveUiSettings (ui); }
@@ -298,6 +328,11 @@ private:
     bool customGraph = false;
     juce::String graphProblem;
     OverloadPolicy overload;
+    MicGate micGate;                              // push-to-talk, before the graph
+    std::unique_ptr<GlobalHotkeys> hotkeyManager; // after micGate: its poll thread writes the gate
+    std::uint64_t hotkeyTargetsKey = 0;
+    void applyHotkeys();
+    void processGated (const float* const* in, int numIn, float* const* out, int numOut, int numSamples) noexcept;
 
     juce::String lastMessage, powerStatus;
 

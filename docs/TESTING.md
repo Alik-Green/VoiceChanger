@@ -139,6 +139,20 @@ Labels used below:
 | E3.10 | Press **Bypass** with a graph voice | Your plain voice, zero app latency | |
 | E3.11 | Quit, put `{` into `graph.json` (next to `settings.json`), start | Red banner "Your saved voice couldn't be loaded..."; you are **not** heard (soundboard still works); choosing a voice fixes it | Your voice is heard |
 
+## v0.2.0-alpha.8: global hotkeys
+
+| Step | Do | Expected | Report if different |
+|---|---|---|---|
+| E4.1 | Settings > **Hotkeys** > **Add suggested keys**. Switch to another app (browser, game), press **Ctrl+Shift+F9** | Mute toggles (the Mute button in VoiceChanger follows); Ctrl+Shift+F10 toggles Bypass, F11 stops sounds, F8 loads the next voice | A key that does nothing; the row's status text |
+| E4.2 | Add **Push to talk**, click the keys field, press **Mouse 4** (side button) | The field shows "Mouse 4"; status green. Your voice in Discord is silent until you hold Mouse 4; soundboard sounds still play | Voice heard without holding; word starts / ends cut |
+| E4.3 | Push to talk on a key your game also uses for voice (e.g. V), with "Games still see the key" on | Both the game and VoiceChanger react to V | The game stops seeing V |
+| E4.4 | Turn "Games still see the key" off for a combination another app already uses (e.g. one from Discord or Steam overlay) | Red "already used by another app or by Windows" | It reports active but doesn't work |
+| E4.5 | Set a plain letter (e.g. M) with "Games still see the key" off | Refused: "would stop that key from typing" | |
+| E4.6 | Change the current voice (move a knob), then press Next voice | Next voice loads; toast says your changes were kept; My Library has "<name> (unsaved)" | Changes lost |
+| E4.7 | Start a game with anti-cheat (e.g. Valorant, CS2, Fortnite) with hotkeys on | No anti-cheat warning; hotkeys work in the game | Any warning; which game |
+| E4.8 | Restart the app | Hotkeys still set and active | |
+| E4.9 | While the keys field says "Press the keys...", press an existing hotkey | It is recorded as the new keys, not triggered; with push-to-talk configured your voice stays silent meanwhile | It triggered |
+
 ---
 
 **Still unverified until you run it:** real device latency on your hardware, how each effect

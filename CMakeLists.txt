@@ -179,6 +179,8 @@ add_library(vc_core STATIC
   src/core/PassthroughProcessor.cpp
   src/core/SelfTest.cpp
   src/core/SettingsStore.cpp
+  src/core/Hotkeys.cpp
+  src/core/GlobalHotkeys.cpp
   src/core/DeviceOpenPlanner.cpp
   src/core/LatencyReport.cpp
   src/core/VersionedJson.cpp
@@ -235,6 +237,7 @@ if(VC_BUILD_APP)
     src/app/Main.cpp
     src/app/AudioEngine.cpp
     src/app/MonitorOutput.cpp
+    src/app/HotkeyBackendPlatform.cpp
     src/app/EngineSelfTest.cpp
     src/app/ConsoleOutput.cpp
     src/app/PlatformTuning.cpp
@@ -251,6 +254,7 @@ if(VC_BUILD_APP)
     src/ui/components/Chrome.cpp
     src/ui/panels/DevicePanel.cpp
     src/ui/panels/MonitorPanel.cpp
+    src/ui/panels/HotkeysPanel.cpp
     src/ui/panels/EqPanel.cpp
     src/ui/panels/GraphEditor.cpp
     src/ui/panels/SettingsPanel.cpp

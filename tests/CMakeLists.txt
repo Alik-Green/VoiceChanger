@@ -12,6 +12,7 @@ add_executable(vc_tests
   test_library.cpp
   test_monitor.cpp
   test_graph_engine.cpp
+  test_hotkeys.cpp
 )
 target_link_libraries(vc_tests PRIVATE VoiceChanger::vc_core)
 target_include_directories(vc_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -20,6 +21,12 @@ target_compile_definitions(vc_tests PRIVATE VC_TEST_FIXTURES_DIR="${CMAKE_CURREN
 # Register each test case separately with CTest. The list is kept here (rather
 # than discovered at build time) so `ctest -N` works right after configure.
 set(VC_TEST_CASES
+  hotkeys_text_round_trips_and_parses_loosely
+  hotkeys_rules_find_conflicts_and_mistakes
+  hotkeys_latch_and_talk_gate
+  global_hotkeys_register_report_taken_and_pause
+  global_hotkeys_push_to_talk_and_pass_through
+  mic_gate_ramps_without_clicks_and_is_transparent_when_open
   passthrough_is_bit_exact_with_zero_delay
   passthrough_channel_mapping
   passthrough_mute_ramps_without_clicks

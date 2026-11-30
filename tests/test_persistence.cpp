@@ -163,6 +163,38 @@ TEST (settings_v2_round_trip_and_sanitising)
     CHECK (store.load().monitor.enabled);
     CHECK_NEAR (store.load().monitor.levelDb, 6.0f, 0.0f);
     CHECK (store.load().monitor.device == "7");
+    CHECK (store.load().hotkeys.enabled && store.load().hotkeys.bindings.empty());   // v6 file: no hotkeys
+
+    // v7 global hotkeys: keys stored as text, round trip and sanitising.
+    hotkeys::Settings hk;
+    hk.enabled = false;
+    hk.bindings = { { "mute", "", { hotkeys::ctrl | hotkeys::shift, hotkeys::vk::f9 }, false },
+                    { "push_to_talk", "", { 0, hotkeys::vk::xbutton1 }, true },
+                    { "voice", "user-3", {}, false } };
+    CHECK (store.saveHotkeySettings (hk));
+    CHECK (store.load().hotkeys == hk);
+    CHECK (store.load().monitor.device == "7");   // the other sections are kept
+    CHECK (tmp.getFile().loadFileAsString().contains ("\"keys\": \"Ctrl+Shift+F9\""));
+
+    CHECK (tmp.getFile().replaceWithText (R"({"schemaVersion":7,"hotkeys":{"bindings":[
+        {"action":"push_to_mute","keys":"mouse 5"},
+        {"action":"mute","keys":"Ctrl+Banana","passThrough":true},
+        {"action":"","keys":"F9"}, 7, [1], {"action":"future_thing","keys":"Ctrl+F2"}]}})"));
+    const auto loaded = store.load().hotkeys;
+    CHECK (loaded.enabled);
+    CHECK_EQ ((int) loaded.bindings.size(), 3);
+    if (loaded.bindings.size() == 3)
+    {
+        CHECK (loaded.bindings[0].chord == (hotkeys::KeyChord { 0, hotkeys::vk::xbutton2 }));
+        CHECK (loaded.bindings[0].passThrough);              // the action's default
+        CHECK (loaded.bindings[1].chord.isEmpty() && loaded.bindings[1].passThrough);
+        CHECK (loaded.bindings[2].action == "future_thing");   // kept; the rules disable it
+    }
+    juce::String big = R"({"schemaVersion":7,"hotkeys":{"bindings":[)";
+    for (int i = 0; i < 100; ++i)
+        big << (i > 0 ? "," : "") << R"({"action":"mute","keys":"Ctrl+F)" << (1 + i % 12) << "\"}";
+    CHECK (tmp.getFile().replaceWithText (big + "]}}"));
+    CHECK_EQ ((int) store.load().hotkeys.bindings.size(), hotkeys::Settings::maxBindings);
 }
 
 TEST (versioned_json_runs_migration_chain_and_handles_newer_files)

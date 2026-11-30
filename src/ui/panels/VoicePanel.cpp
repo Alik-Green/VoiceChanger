@@ -168,13 +168,7 @@ VoicePanel::VoicePanel (AudioEngine& e, DialogHost& d)
     };
 
     library = std::make_unique<LibraryStrip> (engine, dialogs);
-    library->onApplied = [this]
-    {
-        selectedId = {};
-        refresh();
-        if (onChainChanged)
-            onChainChanged();
-    };
+    library->onApplied = [this] { voiceReplaced(); };
     addAndMakeVisible (*library);
 
     chainNote.setJustification (juce::Justification::topLeft);
@@ -507,6 +501,14 @@ void VoicePanel::resized()
     eqPanel->setBounds (ic);
     inspector->setBounds (ic);
     emptyText.setBounds (ic.withHeight (juce::jmin (ic.getHeight(), 80)));
+}
+
+void VoicePanel::voiceReplaced()
+{
+    selectedId = {};
+    refresh();
+    if (onChainChanged)
+        onChainChanged();
 }
 
 } // namespace vc::ui
