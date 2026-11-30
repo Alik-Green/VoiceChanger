@@ -167,7 +167,7 @@ TEST (settings_json_round_trip)
     CHECK (store.loadDeviceSettings() == DeviceSettings {});
 
     DeviceSettings s;
-    s.deviceType = DeviceModePolicy::lowLatency;
+    s.mode = DeviceModePolicy::lowLatency;
     s.inputDevice = juce::String::fromUTF8 ("Microphone (Röde NT-USB)");
     s.outputDevice = "CABLE Input (VB-Audio Virtual Cable)";
     s.sampleRate = 48000.0;
@@ -185,7 +185,7 @@ TEST (settings_json_round_trip)
     // Out-of-range values are sanitised
     CHECK (tmp.getFile().replaceWithText (R"({"device":{"sampleRate":-5,"bufferSize":999999}})"));
     const auto d = store.loadDeviceSettings();
-    CHECK_NEAR (d.sampleRate, 48000.0, 0.0);
+    CHECK_NEAR (d.sampleRate, 0.0, 0.0);   // invalid -> Auto
     CHECK_EQ (d.bufferSize, 0);
 }
 

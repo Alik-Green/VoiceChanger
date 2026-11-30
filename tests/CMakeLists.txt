@@ -7,6 +7,7 @@ add_executable(vc_tests
   test_graph.cpp
   test_persistence.cpp
   test_effects.cpp
+  test_devices.cpp
 )
 target_link_libraries(vc_tests PRIVATE VoiceChanger::vc_core)
 target_include_directories(vc_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -50,6 +51,18 @@ set(VC_TEST_CASES
   effect_cpu_at_64_128_256_samples
   effect_bypass_toggle_does_not_click
   feedback_effects_never_run_away
+  every_effect_runs_at_every_rate_with_consistent_latency_in_ms
+  time_based_parameters_mean_the_same_thing_at_every_rate
+  pitch_shift_sweep_lands_on_the_target_pitch
+  auto_rate_equal_native_rates_open_low_latency_at_that_rate
+  auto_rate_differing_rates_name_the_odd_device_and_skip_low_latency
+  auto_rate_above_the_cap_is_treated_like_a_mismatch
+  auto_rate_probe_failure_uses_48k_and_still_tries_low_latency
+  auto_rate_prefers_a_rate_the_other_device_supports
+  explicit_rate_and_mode_are_respected_and_mismatch_is_explained
+  failed_low_latency_open_is_reported_with_the_juce_error
+  a_fallback_is_never_persisted_as_the_preference
+  latency_report_text_and_json_cover_preference_actual_and_probe
   graph_cycles_and_invalid_graphs_are_rejected
   graph_plan_swap_and_processing_do_not_allocate
   eq_all_bands_off_is_bit_exact_and_returns_to_bit_exact
@@ -61,7 +74,7 @@ set(VC_TEST_CASES
   graph_concurrent_plan_swaps_are_safe
   settings_v1_file_from_phase1_migrates_to_current
   settings_v2_file_from_phase3_migrates_to_current
-  settings_v3_file_from_alpha4_switches_to_fast_shared_mode
+  settings_v3_file_from_alpha4_resets_the_mode_preference_to_auto
   settings_v2_round_trip_and_sanitising
   versioned_json_runs_migration_chain_and_handles_newer_files
   graph_file_round_trips_and_merges_into_current_chain
@@ -77,3 +90,7 @@ endforeach()
 
 # Guard against a test being added to the source but not to the list above.
 add_test(NAME all_registered_tests COMMAND vc_tests)
+
+# CPU benchmark (not a test; CI runs it from release builds and logs the table).
+add_executable(vc_bench bench_effects.cpp)
+target_link_libraries(vc_bench PRIVATE VoiceChanger::vc_core)

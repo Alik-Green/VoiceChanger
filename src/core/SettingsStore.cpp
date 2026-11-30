@@ -1,7 +1,5 @@
 #include "SettingsStore.h"
 
-#include "DeviceModePolicy.h"
-
 namespace vc {
 
 SettingsStore::SettingsStore()
@@ -36,23 +34,23 @@ VersionedJsonFile SettingsStore::makeFile() const
                   if (ui->getProperty ("workspace").toString() == "simple")
                       ui->setProperty ("workspace", "mixer");
           } },
-        // v3 -> v4: the default device mode became "fast shared" (Low Latency
-        // Mode). Plain shared / Exclusive were mostly picked automatically by
-        // the old Exclusive-first policy, so switch them once; if Low Latency
-        // can't open the devices, the engine falls back to plain shared and
-        // remembers that. The "eq" workspace became the Voice view (the
-        // Equalizer is now a voice effect).
+        // v3 -> v4: the "eq" workspace became the Voice view.
         { 3, [] (juce::DynamicObject& o)
           {
-              if (auto* device = o.getProperty ("device").getDynamicObject())
-              {
-                  const auto type = device->getProperty ("type").toString();
-                  if (type == DeviceModePolicy::shared || type == DeviceModePolicy::exclusive)
-                      device->setProperty ("type", juce::String (DeviceModePolicy::lowLatency));
-              }
               if (auto* ui = o.getProperty ("ui").getDynamicObject())
                   if (ui->getProperty ("workspace").toString() == "eq")
                       ui->setProperty ("workspace", "voice");
+          } },
+        // v4 -> v5: preference vs actual. Old files stored whatever opened last
+        // (a sticky fallback mode and rate), so the preference restarts at Auto.
+        { 4, [] (juce::DynamicObject& o)
+          {
+              if (auto* device = o.getProperty ("device").getDynamicObject())
+              {
+                  device->removeProperty ("type");
+                  device->setProperty ("mode", juce::String (DeviceSettings::autoMode));
+                  device->setProperty ("sampleRate", 0.0);
+              }
           } },
     };
     return VersionedJsonFile (file, schemaVersion, std::move (migrations));
@@ -62,10 +60,11 @@ juce::var SettingsStore::toVar (const AppSettings& a)
 {
     const auto& s = a.device;
     auto* device = new juce::DynamicObject();
-    device->setProperty ("type", s.deviceType);
+    device->setProperty ("mode", s.mode);
     device->setProperty ("input", s.inputDevice);
     device->setProperty ("output", s.outputDevice);
     device->setProperty ("sampleRate", s.sampleRate);
+    device->setProperty ("maxAutoRate", s.maxAutoRate);
     device->setProperty ("bufferSize", s.bufferSize);
     device->setProperty ("autoBufferSize", s.autoBufferSize);
     device->setProperty ("muted", s.muted);
@@ -82,9 +81,22 @@ juce::var SettingsStore::toVar (const AppSettings& a)
     ui->setProperty ("uiScale", a.ui.uiScale);
     ui->setProperty ("windowState", a.ui.windowState);
 
+    const auto& l = a.lastOpened;
+    auto* last = new juce::DynamicObject();
+    last->setProperty ("note", "informational only: what opened last time, never used as a preference");
+    last->setProperty ("mode", l.mode);
+    last->setProperty ("input", l.inputDevice);
+    last->setProperty ("output", l.outputDevice);
+    last->setProperty ("sampleRate", l.sampleRate);
+    last->setProperty ("bufferSize", l.bufferSize);
+    last->setProperty ("fallback", l.fallback);
+    last->setProperty ("reason", l.reason);
+    last->setProperty ("time", l.time);
+
     auto* root = new juce::DynamicObject();
     root->setProperty ("schemaVersion", schemaVersion);
     root->setProperty ("device", juce::var (device));
+    root->setProperty ("lastOpened", juce::var (last));
     root->setProperty ("ui", juce::var (ui));
     return juce::var (root);
 }
@@ -96,18 +108,36 @@ AppSettings SettingsStore::fromVar (const juce::var& v)
 
     if (const auto device = v.getProperty ("device", {}); device.isObject())
     {
-        s.deviceType     = device.getProperty ("type", s.deviceType).toString();
+        s.mode           = device.getProperty ("mode", s.mode).toString();
         s.inputDevice    = device.getProperty ("input", s.inputDevice).toString();
         s.outputDevice   = device.getProperty ("output", s.outputDevice).toString();
         s.sampleRate     = (double) device.getProperty ("sampleRate", s.sampleRate);
+        s.maxAutoRate    = (double) device.getProperty ("maxAutoRate", s.maxAutoRate);
         s.bufferSize     = (int) device.getProperty ("bufferSize", s.bufferSize);
         s.autoBufferSize = (bool) device.getProperty ("autoBufferSize", s.autoBufferSize);
         s.muted          = (bool) device.getProperty ("muted", s.muted);
 
-        if (! (s.sampleRate > 0.0 && s.sampleRate <= 768000.0))
-            s.sampleRate = 48000.0;
+        if (s.mode.isEmpty())
+            s.mode = DeviceSettings::autoMode;
+        if (! (s.sampleRate >= 0.0 && s.sampleRate <= 768000.0))
+            s.sampleRate = 0.0;
+        if (s.maxAutoRate != 48000.0 && s.maxAutoRate != 96000.0 && s.maxAutoRate != 192000.0)
+            s.maxAutoRate = 96000.0;
         if (s.bufferSize < 0 || s.bufferSize > 8192)
             s.bufferSize = 0;
+    }
+
+    if (const auto last = v.getProperty ("lastOpened", {}); last.isObject())
+    {
+        auto& l = a.lastOpened;
+        l.mode         = last.getProperty ("mode", {}).toString();
+        l.inputDevice  = last.getProperty ("input", {}).toString();
+        l.outputDevice = last.getProperty ("output", {}).toString();
+        l.sampleRate   = (double) last.getProperty ("sampleRate", 0.0);
+        l.bufferSize   = (int) last.getProperty ("bufferSize", 0);
+        l.fallback     = (bool) last.getProperty ("fallback", false);
+        l.reason       = last.getProperty ("reason", {}).toString();
+        l.time         = last.getProperty ("time", {}).toString();
     }
 
     if (const auto ui = v.getProperty ("ui", {}); ui.isObject())
@@ -145,6 +175,13 @@ bool SettingsStore::saveDeviceSettings (const DeviceSettings& settings) const
 {
     auto all = load();
     all.device = settings;
+    return save (all);
+}
+
+bool SettingsStore::saveLastOpened (const LastOpened& lastOpened) const
+{
+    auto all = load();
+    all.lastOpened = lastOpened;
     return save (all);
 }
 

@@ -369,12 +369,18 @@ BitcrusherEffect::BitcrusherEffect()
 void BitcrusherEffect::processEffect (float* const* ch, int nc, int n) noexcept
 {
     const float levels = std::pow (2.0f, std::round (param (bits)) - 1.0f);
-    const int factor = std::max (1, (int) std::lround (param (downsample)));
+    // "Downsample 4x" means 48 kHz / 4 = 12 kHz at ANY device rate, so the
+    // sound doesn't change when Auto picks 96 kHz (a sample counter would halve
+    // the effect). Phase accumulator, so non-integer ratios (44.1 kHz) work.
+    const double factor = std::max (1.0, (double) std::lround (param (downsample)));
+    const double step = std::min (1.0, (48000.0 / factor) / sampleRate);
     const float mix = pct (param (BitcrusherEffect::mix));
     for (int i = 0; i < n; ++i)
     {
-        const bool take = counter == 0;
-        counter = (counter + 1) % factor;
+        const bool take = phase >= 1.0;
+        if (take)
+            phase -= 1.0;
+        phase += step;
         for (int c = 0; c < nc; ++c)
         {
             if (take)

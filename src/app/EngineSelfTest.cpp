@@ -5,7 +5,9 @@
 
 #include <cmath>
 #include <functional>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <sstream>
 
 namespace vc {
@@ -23,6 +25,24 @@ struct SimWorld
     std::atomic<bool> headsetPresent { true };
     /** Returns an error to make open() fail for (type, input, output). */
     std::function<juce::String (const juce::String&, const juce::String&, const juce::String&)> openRule;
+
+    /** Each endpoint's Windows mix-format rate (default 48 kHz). Low Latency
+        and Exclusive only open at it, like the real WASAPI modes. */
+    double nativeRate (const juce::String& name) const
+    {
+        const std::lock_guard<std::mutex> lock (mutex);
+        const auto it = rates.find (name);
+        return it != rates.end() ? it->second : 48000.0;
+    }
+    void setNativeRate (const juce::String& name, double rate)
+    {
+        const std::lock_guard<std::mutex> lock (mutex);
+        rates[name] = rate;
+    }
+
+private:
+    mutable std::mutex mutex;
+    std::map<juce::String, double> rates;
 };
 
 class SimDevice final : public juce::AudioIODevice,
@@ -37,7 +57,7 @@ public:
 
     juce::StringArray getOutputChannelNames() override { return outName.isEmpty() ? juce::StringArray() : juce::StringArray { "L", "R" }; }
     juce::StringArray getInputChannelNames() override { return inName.isEmpty() ? juce::StringArray() : juce::StringArray { "Mic" }; }   // mono mic
-    juce::Array<double> getAvailableSampleRates() override { return { 44100.0, 48000.0 }; }
+    juce::Array<double> getAvailableSampleRates() override { return { 44100.0, 48000.0, 88200.0, 96000.0, 192000.0 }; }
     juce::Array<int> getAvailableBufferSizes() override { return { 128, 256, 480 }; }
     int getDefaultBufferSize() override { return 480; }
 
@@ -45,6 +65,11 @@ public:
     {
         close();
         lastError = world.openRule ? world.openRule (getTypeName(), inName, outName) : juce::String();
+        const double r = rate > 0.0 ? rate : 48000.0;
+        if (lastError.isEmpty() && getTypeName() != DeviceModePolicy::shared)
+            for (const auto& name : { inName, outName })
+                if (name.isNotEmpty() && world.nativeRate (name) != r)
+                    lastError = name + ": format not supported at " + juce::String ((int) r) + " Hz (sim: no conversion in this mode)";
         if (lastError.isNotEmpty())
             return lastError;
         activeIn = ins;
@@ -164,6 +189,45 @@ private:
     juce::StringArray inputs, outputs;
 };
 
+/** Read-only probe of the simulated machine (what the WASAPI probe reports on Windows). */
+class SimProbe final : public IDeviceProbe
+{
+public:
+    explicit SimProbe (SimWorld& w) : world (w) {}
+    ProbeReport probe() override
+    {
+        ProbeReport r;
+        r.ok = true;
+        r.platform = "simulated";
+        auto add = [&] (const juce::String& name, bool isInput)
+        {
+            ProbedDevice d;
+            d.name = name.toStdString();
+            d.isInput = isInput;
+            d.mix.valid = true;
+            d.mix.sampleRate = world.nativeRate (name);
+            d.mix.channels = isInput ? 1 : 2;
+            d.mix.bitsPerSample = d.mix.validBits = 32;
+            d.mix.isFloat = true;
+            d.shared.error = "simulated";
+            d.exclusive.periodsError = "simulated";
+            classifyVirtual (d);
+            r.devices.push_back (std::move (d));
+        };
+        add (sonarMic, true);
+        add (sonarGaming, false);
+        if (world.headsetPresent)
+        {
+            add (headsetMic, true);
+            add (headsetOut, false);
+        }
+        return r;
+    }
+
+private:
+    SimWorld& world;
+};
+
 /** One engine on temp files with the three simulated WASAPI modes. */
 struct Rig
 {
@@ -176,6 +240,12 @@ struct Rig
     {
         if (savedSettingsJson.isNotEmpty())
             settingsFile.getFile().replaceWithText (savedSettingsJson);
+        create();
+    }
+
+    void create()
+    {
+        types.clear();
         engine = std::make_unique<AudioEngine> (graphFile.getFile(), settingsFile.getFile(),
                                                 [this] (juce::OwnedArray<juce::AudioIODeviceType>& list)
                                                 {
@@ -186,8 +256,19 @@ struct Rig
                                                         list.add (t);
                                                         types.push_back (t);
                                                     }
-                                                });
+                                                },
+                                                [this] { return std::make_unique<SimProbe> (world); });
     }
+
+    /** Quit and relaunch the app on the same settings file. */
+    void relaunch()
+    {
+        engine = nullptr;
+        create();
+        engine->start();
+    }
+
+    AppSettings savedFile() const { return SettingsStore (settingsFile.getFile()).load(); }
 
     ~Rig() { engine = nullptr; }
 
@@ -240,6 +321,19 @@ juce::String savedV3 (const juce::String& type, const juce::String& in, const ju
     return juce::JSON::toString (juce::var (root.get()));
 }
 
+/** A current-schema preference. `rate` 0 = Auto. */
+juce::String savedPreference (const juce::String& mode, const juce::String& in, const juce::String& out, double rate = 0.0)
+{
+    AppSettings a;
+    a.device.mode = mode;
+    a.device.inputDevice = in;
+    a.device.outputDevice = out;
+    a.device.sampleRate = rate;
+    juce::TemporaryFile tmp (".json");
+    SettingsStore (tmp.getFile()).save (a);
+    return tmp.getFile().loadFileAsString();
+}
+
 } // namespace
 
 EngineSelfTestResult runEngineSelfTest()
@@ -278,7 +372,10 @@ EngineSelfTestResult runEngineSelfTest()
         r.check (s.deviceType == DeviceModePolicy::shared, "fell back to Windows Audio (shared)", s.deviceType);
         r.check (s.inputDevice == headsetMic, "kept the chosen microphone", s.inputDevice);
         r.check (s.outputDevice.isNotEmpty(), "an output was chosen instead of none", s.outputDevice);
-        r.check (s.message.contains ("because"), "explains the fallback", s.message);
+        r.check (s.fallback && s.message.contains ("Couldn't open the input device!"),
+                 "explains the fallback with JUCE's error", s.message);
+        r.check (rig.savedFile().device.isAutoMode(), "the fallback was NOT saved as the preference",
+                 rig.savedFile().device.mode);
         rig.run (3.6);
         s = rig.engine->getStatus();
         r.check (s.inputChannels == 1, "callback receives the mono mic", juce::String (s.inputChannels));
@@ -333,6 +430,63 @@ EngineSelfTestResult runEngineSelfTest()
         r.check (s.deviceOpen && s.outputDevice == sonarGaming, "fell back to the default output", rig.engine->getDiagnostics());
         r.check (s.inputDevice == headsetMic, "kept the chosen microphone");
         r.check (s.message.contains ("output"), "explains the output fallback", s.message);
+    }
+
+    // 6. A fallback is never persisted; the next launch retries the preference.
+    {
+        r.section ("6. Preference Low Latency fails once: fallback is per-session, next launch retries");
+        Rig rig (savedPreference (DeviceModePolicy::lowLatency, headsetMic, sonarGaming));
+        bool failLowLatency = true;
+        rig.world.openRule = [&failLowLatency] (const juce::String& type, const juce::String&, const juce::String&)
+        {
+            return failLowLatency && type == DeviceModePolicy::lowLatency ? juce::String ("Simulated: device in use") : juce::String();
+        };
+        rig.engine->start();
+        auto s = rig.engine->getStatus();
+        r.check (s.deviceOpen && s.deviceType == DeviceModePolicy::shared && s.fallback, "runs in the shared fallback",
+                 rig.engine->getDiagnostics());
+        r.check (s.preferredMode == DeviceModePolicy::lowLatency, "preference still Low Latency", s.preferredMode);
+        r.check (s.fallbackReason.contains ("Simulated: device in use"), "reason includes JUCE's error", s.fallbackReason);
+        const auto file = rig.savedFile();
+        r.check (file.device.mode == DeviceModePolicy::lowLatency, "settings.json keeps the preference", file.device.mode);
+        r.check (file.lastOpened.fallback && file.lastOpened.mode == DeviceModePolicy::shared,
+                 "settings.json records the fallback separately (lastOpened)", file.lastOpened.mode);
+        failLowLatency = false;
+        rig.relaunch();
+        s = rig.engine->getStatus();
+        r.check (s.deviceOpen && s.deviceType == DeviceModePolicy::lowLatency && ! s.fallback,
+                 "next launch opens the preference again", rig.engine->getDiagnostics());
+    }
+
+    // 7. Auto (device rate) from the probe: equal rates, differing rates, then the user fixes Windows.
+    {
+        r.section ("7. Auto rate: both devices 96 kHz -> Low Latency at 96 kHz");
+        Rig rig (savedPreference (DeviceSettings::autoMode, headsetMic, sonarGaming));
+        rig.world.setNativeRate (headsetMic, 96000.0);
+        rig.world.setNativeRate (sonarGaming, 96000.0);
+        rig.engine->start();
+        auto s = rig.engine->getStatus();
+        r.check (s.deviceOpen && s.deviceType == DeviceModePolicy::lowLatency && s.sampleRate == 96000.0 && ! s.fallback,
+                 "Low Latency Mode at 96 kHz", rig.engine->getDiagnostics());
+        r.check (rig.savedFile().device.isAutoRate(), "the picked rate is not saved (preference stays Auto)");
+
+        r.section ("7b. Mic 48 kHz, output 96 kHz -> no Low Latency, reason names the microphone");
+        rig.world.setNativeRate (headsetMic, 48000.0);
+        rig.engine->retryPreference();
+        s = rig.engine->getStatus();
+        r.check (s.deviceOpen && s.deviceType == DeviceModePolicy::shared && s.sampleRate == 96000.0, "shared at the output's 96 kHz",
+                 rig.engine->getDiagnostics());
+        r.check (s.fallback && s.fallbackReason.contains ("microphone") && s.fallbackReason.contains ("Fix:"),
+                 "explains which device is odd and how to fix it", s.fallbackReason);
+        const auto report = latencyReportText (rig.engine->getLatencyReport());
+        r.check (juce::String (report).contains ("How to fix"), "the latency report has the fix", report);
+
+        r.section ("7c. The user sets the mic to 96 kHz in Windows -> picked up without restarting");
+        rig.world.setNativeRate (headsetMic, 96000.0);
+        rig.run (12.0);
+        s = rig.engine->getStatus();
+        r.check (s.deviceOpen && s.deviceType == DeviceModePolicy::lowLatency && ! s.fallback,
+                 "back in Low Latency Mode after the background re-probe", rig.engine->getDiagnostics());
     }
 
     r.out << "ENGINE SELFTEST -> " << (r.failures == 0 ? "PASS" : "FAIL (" + std::to_string (r.failures) + ")") << "\n";

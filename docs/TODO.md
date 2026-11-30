@@ -72,13 +72,16 @@ Notes for the design:
 
 - [ ] Investigate the user's 125 ms slowest UI frame and the 658 ms device open when changing
       the output (alpha.4 diagnostics).
-- [ ] Remember a temporary fallback (Low Latency → Windows Audio) only after repeated failures,
-      not after one.
+- [x] Fallbacks are never remembered as the preference (`v0.2.0-alpha.2`, settings schema v5).
 - [x] Generic auto-generated inspector for effects without a custom editor (Phase 3 effects).
-- [ ] 48 kHz vs 96 kHz latency (user report: 40 ms at 48 kHz, 10 ms at 96 kHz). Likely cause:
-      the devices' Windows default format is 96 kHz, so Low Latency Mode can't open at 48 kHz
-      and plain Windows Audio is used, whose period JUCE sizes at the device rate (960 samples =
-      10 ms at 96 kHz, but 20 ms when the stream runs at 48 kHz). Option: an "Auto (device rate)"
-      sample-rate setting that follows the Windows format in Low Latency Mode.
+- [~] 48 kHz vs 96 kHz latency (user report: 40 ms at 48 kHz, 10 ms at 96 kHz). Hypothesis: the
+      devices' Windows format is 96 kHz, so Low Latency Mode can't open at 48 kHz and plain
+      Windows Audio is used. "Auto (device rate)" + the read-only probe shipped in
+      `v0.2.0-alpha.2`; **verify with the user's `--diagnostics` output**.
+- [ ] Soundboard: resample clips to the device rate on load and on rate change (Phase 2, full
+      soundboard). The rate audit found no other rate-dependent code left.
 - [ ] Voice presets (Deep Voice, Chipmunk, Subtle Shift, Off-pitch) + My Library (Phase 4 / Part A).
-- [ ] Granular pitch: pitch-synchronous grain placement to reduce the ~42 Hz grain modulation.
+- [ ] Granular pitch: pitch-synchronous grain placement to reduce the ~42 Hz grain modulation
+      (wobble on steady tones). Phase 8 backlog.
+- [ ] Distortion / Bitcrusher: opt-in "Anti-alias" (low-latency oversampling, default off, with
+      its latency reported honestly). Phase 8 backlog.

@@ -45,7 +45,8 @@ TEST (settings_v1_file_from_phase1_migrates_to_current)
     CHECK_EQ (VersionedJsonFile::readVersion (loaded.data), SettingsStore::schemaVersion);
 
     const auto s = store.load();
-    CHECK (s.device.deviceType == "Windows Audio (Low Latency Mode)");
+    CHECK (s.device.isAutoMode());                 // v4 -> v5: preference restarts at Auto
+    CHECK (s.device.isAutoRate());
     CHECK (s.device.inputDevice == juce::String::fromUTF8 ("Microphone (Röde NT-USB)"));
     CHECK (s.device.outputDevice == "CABLE Input (VB-Audio Virtual Cable)");
     CHECK_EQ (s.device.bufferSize, 128);
@@ -86,7 +87,7 @@ TEST (settings_v2_file_from_phase3_migrates_to_current)
     CHECK (s.ui.toolbar.contains ("latency"));
     CHECK (s.device.inputDevice == "Microphone (Realtek(R) Audio)");
     CHECK (s.device.muted);
-    CHECK (s.device.deviceType == "Windows Audio (Low Latency Mode)");   // Exclusive -> fast shared (v3 -> v4)
+    CHECK (s.device.isAutoMode());
 
     auto ui = s.ui;
     ui.windowState = "100 100 1180 760";
@@ -95,7 +96,7 @@ TEST (settings_v2_file_from_phase3_migrates_to_current)
     CHECK (store.load().ui.windowState == "100 100 1180 760");
 }
 
-TEST (settings_v3_file_from_alpha4_switches_to_fast_shared_mode)
+TEST (settings_v3_file_from_alpha4_resets_the_mode_preference_to_auto)
 {
     // v3 layout as written by v0.1.0-alpha.3/.4 (plain shared, EQ workspace).
     TempCopy t ("settings_v3.json", "settings.json");
@@ -105,7 +106,9 @@ TEST (settings_v3_file_from_alpha4_switches_to_fast_shared_mode)
     CHECK_EQ (loaded.fileVersion, 3);
 
     const auto s = store.load();
-    CHECK (s.device.deviceType == "Windows Audio (Low Latency Mode)");
+    CHECK (s.device.isAutoMode());                // the stored plain-shared mode was a sticky fallback
+    CHECK (s.device.isAutoRate());
+    CHECK_NEAR (s.device.maxAutoRate, 96000.0, 0.0);
     CHECK (s.device.inputDevice == "Headset Microphone (CORSAIR HS80 RGB Wireless Gaming Headset)");
     CHECK (s.device.outputDevice.startsWith ("SteelSeries Sonar - Gaming"));
     CHECK (s.ui.workspace == "voice");            // the EQ view is now the Equalizer effect in Voice
@@ -116,11 +119,13 @@ TEST (settings_v3_file_from_alpha4_switches_to_fast_shared_mode)
     CHECK (t.file.getSiblingFile ("settings.json.v3.bak").existsAsFile());
     CHECK (store.load() == s);
 
-    // A mode chosen after the upgrade (e.g. the plain-shared fallback) is kept.
+    // An explicit mode the user picks is kept.
     auto d = s.device;
-    d.deviceType = "Windows Audio";
+    d.mode = "Windows Audio";
+    d.sampleRate = 44100.0;
     CHECK (store.saveDeviceSettings (d));
-    CHECK (store.load().device.deviceType == "Windows Audio");
+    CHECK (store.load().device.mode == "Windows Audio");
+    CHECK_NEAR (store.load().device.sampleRate, 44100.0, 0.0);
 }
 
 TEST (settings_v2_round_trip_and_sanitising)
@@ -128,8 +133,10 @@ TEST (settings_v2_round_trip_and_sanitising)
     juce::TemporaryFile tmp (".json");
     SettingsStore store (tmp.getFile());
     AppSettings a;
-    a.device.deviceType = "Windows Audio";
+    a.device.mode = "Windows Audio";
     a.device.bufferSize = 256;
+    a.device.maxAutoRate = 192000.0;
+    a.lastOpened = { "Windows Audio", "Mic", "Out", "12:00", 48000.0, 960, true, "Low Latency Mode failed" };
     a.ui.themeMode = "high_contrast";
     a.ui.accent = "custom";
     a.ui.customAccent = "#FF00AA";
@@ -140,8 +147,11 @@ TEST (settings_v2_round_trip_and_sanitising)
     CHECK (store.save (a));
     CHECK (store.load() == a);
 
-    CHECK (tmp.getFile().replaceWithText (R"({"schemaVersion":4,"ui":{"uiScale":99,"workspace":"bogus"}})"));
+    CHECK (tmp.getFile().replaceWithText (R"({"schemaVersion":5,"device":{"maxAutoRate":12345,"sampleRate":-3,"mode":""},"ui":{"uiScale":99,"workspace":"bogus"}})"));
     CHECK_NEAR (store.load().ui.uiScale, 1.0, 0.0);
+    CHECK_NEAR (store.load().device.maxAutoRate, 96000.0, 0.0);
+    CHECK (store.load().device.isAutoRate());
+    CHECK (store.load().device.isAutoMode());
     CHECK (store.load().ui.workspace == "mixer");
 }
 

@@ -6,7 +6,9 @@
   2. --selftest exits 0 (offline: no window, no audio device)
   3. --engine-selftest exits 0 (device handling on simulated devices)
   4. --list-device-modes includes all three JUCE WASAPI modes
-  5. dumpbin /dependents shows no MSVC runtime DLLs (static CRT, /MT)
+  5. --diagnostics (read-only probe, no stream) exits 0 and writes valid JSON.
+     Smoke test only: no assertions on values (runners have no / odd audio devices).
+  6. dumpbin /dependents shows no MSVC runtime DLLs (static CRT, /MT)
 
   Must run inside a VS developer environment (for dumpbin).
 #>
@@ -72,6 +74,17 @@ if ($m.ExitCode -ne 0) { throw "--list-device-modes exited with $($m.ExitCode)" 
 foreach ($mode in @("Windows Audio (Exclusive Mode)", "Windows Audio (Low Latency Mode)", "Windows Audio  (")) {
     if (-not $m.Output.Contains($mode)) { throw "Device mode missing from build: '$mode'" }
 }
+
+Write-Host "== $Exe --diagnostics --json-out <temp>"
+$jsonFile = Join-Path ([System.IO.Path]::GetTempPath()) ("vc-diagnostics-{0}.json" -f [guid]::NewGuid())
+$d = Invoke-Headless ("--diagnostics --json-out `"$jsonFile`"") 120
+Write-Host $d.Output
+if ($d.ExitCode -ne 0) { throw "--diagnostics exited with $($d.ExitCode)" }
+if (-not (Test-Path $jsonFile)) { throw "--diagnostics did not write $jsonFile" }
+try { $diag = Get-Content -Raw $jsonFile | ConvertFrom-Json } catch { throw "--diagnostics wrote invalid JSON: $_" }
+if ($null -eq $diag.schemaVersion -or $null -eq $diag.probe) { throw "--diagnostics JSON lacks schemaVersion/probe" }
+Write-Host ("diagnostics JSON ok: probe ok={0}, {1} endpoint(s), probe error='{2}'" -f $diag.probe.ok, @($diag.probe.devices).Count, $diag.probe.error)
+Remove-Item $jsonFile -ErrorAction SilentlyContinue
 
 Write-Host "== dumpbin /dependents"
 $deps = (& dumpbin /nologo /dependents $Exe) -join "`n"

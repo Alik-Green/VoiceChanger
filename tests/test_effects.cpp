@@ -472,3 +472,243 @@ TEST (feedback_effects_never_run_away)
         CHECK (peak < 16.0f);                 // bounded (the output limiter handles the rest)
     }
 }
+
+//==============================================================================
+// Multi-rate audit (Auto (device rate) can open at 44.1 - 192 kHz).
+
+namespace {
+constexpr double kRates[] = { 44100.0, 48000.0, 88200.0, 96000.0, 192000.0 };
+
+/** Normalised cross-correlation of y against x delayed by `lag`. */
+double lagScore (const std::vector<float>& x, const std::vector<float>& y, int lag, size_t from)
+{
+    double s = 0.0, ex = 0.0, ey = 0.0;
+    for (size_t i = from; i + (size_t) lag < y.size() && i < x.size(); ++i)
+    {
+        s += (double) x[i] * y[i + (size_t) lag];
+        ex += (double) x[i] * x[i];
+        ey += (double) y[i + (size_t) lag] * y[i + (size_t) lag];
+    }
+    return s / std::sqrt (ex * ey + 1e-20);
+}
+
+/** Runs a mono signal through `node` (both channels), returns the left output. */
+std::vector<float> render (IAudioNode& node, const std::vector<float>& x, int bs)
+{
+    Runner run (bs);
+    std::vector<float> y (x.size(), 0.0f);
+    for (size_t pos = 0; pos + (size_t) bs <= x.size(); pos += (size_t) bs)
+    {
+        for (int i = 0; i < bs; ++i)
+            run.l[(size_t) i] = run.r[(size_t) i] = x[pos + (size_t) i];
+        run.run (node, bs);
+        std::copy (run.l.begin(), run.l.end(), y.begin() + (std::ptrdiff_t) pos);
+    }
+    return y;
+}
+} // namespace
+
+TEST (every_effect_runs_at_every_rate_with_consistent_latency_in_ms)
+{
+    std::mt19937 rng (11);
+    std::normal_distribution<float> nd (0.0f, 0.2f);
+    double pitchMsAt48[PitchShiftNode::numModes] {};
+    for (int m = 0; m < PitchShiftNode::numModes; ++m)
+    {
+        PitchShiftNode p;
+        p.setParameter ("mode", (float) m);
+        p.prepare (48000.0, 256);
+        pitchMsAt48[m] = p.getLatencySamples() / 48.0;
+    }
+
+    for (double sr : kRates)
+    {
+        const auto signal = testsignals::makeProgramSignal ((int) sr, sr);
+        for (const auto& type : effectTypes())
+        {
+            auto node = make (type);
+            node->prepare (sr, 256);
+            const auto y = render (*node, signal, 128);
+            const bool finite = allFinite (y);
+            if (! finite)
+                std::printf ("    %s @ %.0f Hz produced non-finite output\n", type.c_str(), sr);
+            CHECK (finite);
+            if (type != "pitch_shift")
+                CHECK_EQ (node->getLatencySamples(), 0);
+        }
+
+        // Tier A voice (every zero-latency effect) stays at exactly 0.
+        std::vector<NodeSpec> fx;
+        for (const auto& t : effectTypes())
+            if (t != "pitch_shift")
+                fx.push_back ({ voice::newEffectId (fx, t), t, {} });
+        GraphRuntime rt;
+        rt.prepare (sr, 128);
+        CHECK (rt.setGraph (voice::buildGraph (fx)).empty());
+        CHECK_EQ (rt.getLatencySamples(), 0);
+
+        // Pitch: reported latency in ms matches 48 kHz (within one block of
+        // rounding), and the measured lag equals the reported one.
+        for (int m = 0; m < PitchShiftNode::numModes; ++m)
+        {
+            PitchShiftNode p;
+            p.setParameter ("mode", (float) m);
+            p.prepare (sr, 256);
+            const int reported = p.getLatencySamples();
+            const double ms = reported * 1000.0 / sr;
+            std::printf ("    pitch %-15s @ %6.0f Hz: %5d samples = %6.2f ms (48 kHz: %6.2f ms)\n",
+                         PitchShiftNode::modeName (m), sr, reported, ms, pitchMsAt48[m]);
+            CHECK (std::abs (ms - pitchMsAt48[m]) <= std::max (1.0, 0.05 * pitchMsAt48[m]));
+
+            std::vector<float> x ((size_t) (reported * 3 + (int) (sr * 0.25)));
+            for (auto& v : x) v = nd (rng);
+            const auto y = render (p, x, 128);
+            int best = reported;
+            double bestScore = -1.0;
+            for (int lag = std::max (0, reported - 64); lag <= reported + 64; ++lag)
+                if (const double s = lagScore (x, y, lag, (size_t) reported); s > bestScore)
+                {
+                    bestScore = s;
+                    best = lag;
+                }
+            if (std::abs (best - reported) > 1 || bestScore <= 0.8)
+                std::printf ("      -> measured %d, score %.3f\n", best, bestScore);
+            CHECK (std::abs (best - reported) <= 1);
+            CHECK (bestScore > 0.8);
+        }
+    }
+}
+
+TEST (time_based_parameters_mean_the_same_thing_at_every_rate)
+{
+    for (double sr : kRates)
+    {
+        // Delay: 100 ms, no feedback, 100 % wet -> the echo of an impulse lands at 100 ms.
+        {
+            DelayEffect d;
+            d.setParameter ("time_ms", 100.0f);
+            d.setParameter ("feedback", 0.0f);
+            d.setParameter ("mix", 100.0f);
+            d.setParameter ("tone_hz", 20000.0f);
+            d.prepare (sr, 256);
+            std::vector<float> x ((size_t) (sr * 0.3), 0.0f);
+            x[(size_t) (sr * 0.05)] = 1.0f;
+            const auto y = render (d, x, 128);
+            size_t peak = 0;
+            for (size_t i = 0; i < y.size(); ++i)
+                if (std::abs (y[i]) > std::abs (y[peak]))
+                    peak = i;
+            const double echoMs = ((double) peak - sr * 0.05) * 1000.0 / sr;
+            CHECK (std::abs (echoMs - 100.0) < 0.5);
+        }
+        // Bitcrusher: "4x" = 12 kHz hold rate at any device rate.
+        {
+            BitcrusherEffect b;
+            b.setParameter ("bits", 16.0f);
+            b.setParameter ("downsample", 4.0f);
+            b.setParameter ("mix", 100.0f);
+            b.prepare (sr, 256);
+            std::vector<float> x ((size_t) sr);
+            for (size_t i = 0; i < x.size(); ++i)
+                x[i] = -0.9f + 1.8f * (float) i / (float) x.size();   // slow ramp: every new hold changes the value
+            const auto y = render (b, x, 128);
+            // Count from 100 ms on (the first 20 ms are the switch-on crossfade).
+            int changes = 0;
+            for (size_t i = (size_t) (sr * 0.1) + 1; i < y.size(); ++i)
+                changes += y[i] != y[i - 1] ? 1 : 0;
+            if (std::abs (changes - 10800) >= 150)
+                std::printf ("    bitcrusher @ %.0f Hz: %d value changes in 0.9 s\n", sr, changes);
+            CHECK (std::abs (changes - 10800) < 150);   // 12 kHz x 0.9 s
+        }
+        // EQ: a +6 dB peak at 1 kHz is +6 dB at 1 kHz at every rate.
+        {
+            auto eq = make ("eq");
+            eq->setParameter ("p2_on", 1.0f);
+            eq->setParameter ("p2_freq", 1000.0f);
+            eq->setParameter ("p2_gain", 6.0f);
+            eq->setParameter ("p2_q", 1.0f);
+            eq->prepare (sr, 256);
+            std::vector<float> x ((size_t) sr / 2);
+            for (size_t i = 0; i < x.size(); ++i)
+                x[i] = 0.1f * (float) std::sin (2.0 * 3.14159265358979 * 1000.0 * (double) i / sr);
+            const auto y = render (*eq, x, 128);
+            double ein = 0.0, eout = 0.0;
+            for (size_t i = x.size() / 2; i < x.size(); ++i)
+            {
+                ein += (double) x[i] * x[i];
+                eout += (double) y[i] * y[i];
+            }
+            const double db = 10.0 * std::log10 (eout / ein);
+            CHECK (std::abs (db - 6.0) < 0.3);
+        }
+        // Compressor: attack in ms -> similar gain reduction after 30 ms at every rate.
+        {
+            auto c = make ("compressor");
+            c->setParameter ("threshold_db", -30.0f);
+            c->setParameter ("ratio", 8.0f);
+            c->setParameter ("attack_ms", 10.0f);
+            c->setParameter ("makeup_db", 0.0f);
+            c->prepare (sr, 256);
+            std::vector<float> x ((size_t) (sr * 0.2));
+            for (size_t i = 0; i < x.size(); ++i)
+                x[i] = 0.5f * (float) std::sin (2.0 * 3.14159265358979 * 300.0 * (double) i / sr);
+            const auto y = render (*c, x, 128);
+            auto rms = [&] (const std::vector<float>& v, double t0, double t1)
+            {
+                double e = 0.0;
+                const auto a = (size_t) (t0 * sr), b = (size_t) (t1 * sr);
+                for (size_t i = a; i < b; ++i)
+                    e += (double) v[i] * v[i];
+                return std::sqrt (e / (double) (b - a));
+            };
+            const double grDb = 20.0 * std::log10 (rms (y, 0.15, 0.2) / rms (x, 0.15, 0.2));
+            static double grAt48 = 0.0;
+            if (sr == 48000.0)
+                grAt48 = grDb;
+            CHECK (grDb < -6.0);
+            if (sr > 48000.0)
+                CHECK (std::abs (grDb - grAt48) < 0.5);
+        }
+    }
+}
+
+TEST (pitch_shift_sweep_lands_on_the_target_pitch)
+{
+    // 220 Hz in; for each shift the energy must sit near 220 * 2^(st/12).
+    for (double sr : { 48000.0, 96000.0 })
+        for (int mode : { (int) PitchShiftNode::lowest, (int) PitchShiftNode::granular })
+            for (int st : { -12, -5, 3, 7, 12 })
+            {
+                PitchShiftNode p;
+                p.setParameter ("mode", (float) mode);
+                p.setParameter ("semitones", (float) st);
+                p.prepare (sr, 256);
+                const auto n = (size_t) (sr * 0.8);
+                std::vector<float> x (n);
+                for (size_t i = 0; i < n; ++i)
+                    x[i] = 0.3f * (float) std::sin (2.0 * 3.14159265358979 * 220.0 * (double) i / sr);
+                const auto all = render (p, x, 256);
+                const std::vector<float> y (all.begin() + (std::ptrdiff_t) (n / 2), all.end());
+                auto band = [&] (double centre)
+                {
+                    double e = 0.0;
+                    for (double f = centre * 0.92; f <= centre * 1.08; f += 4.0)
+                    {
+                        double re = 0, im = 0;
+                        for (size_t i = 0; i < y.size(); i += 2)   // decimated DFT probe (f << sr/4)
+                        {
+                            re += y[i] * std::cos (2.0 * 3.14159265358979 * f * (double) i / sr);
+                            im += y[i] * std::sin (2.0 * 3.14159265358979 * f * (double) i / sr);
+                        }
+                        e += re * re + im * im;
+                    }
+                    return e;
+                };
+                const double target = 220.0 * std::pow (2.0, st / 12.0);
+                const double atTarget = band (target), atOriginal = band (220.0);
+                if (! (atTarget > 4.0 * atOriginal))
+                    std::printf ("    pitch %s %+d st @ %.0f Hz: target %.3g original %.3g\n", PitchShiftNode::modeName (mode),
+                                 st, sr, atTarget, atOriginal);
+                CHECK (atTarget > 4.0 * atOriginal);
+            }
+}

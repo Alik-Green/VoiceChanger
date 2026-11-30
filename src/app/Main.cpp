@@ -10,7 +10,11 @@
 //   VoiceChanger.exe --engine-selftest
 //                                 device-handling scenarios against simulated Windows
 //                                 devices (no hardware, real settings untouched), exit 0 = pass
-//   VoiceChanger.exe --diagnostics
+//   VoiceChanger.exe --diagnostics [--json-out <file>]
+//                                 read-only device probe + the open plan for the saved
+//                                 preference, as text and JSON. No window, NO audio
+//                                 stream, writes nothing (except --json-out)
+//   VoiceChanger.exe --diagnostics-live
 //                                 opens the saved/default devices for ~4 s, then prints
 //                                 the device + microphone-health report (no window)
 //   VoiceChanger.exe --screenshot <dir>
@@ -113,7 +117,9 @@ public:
                             "  --selftest  run the offline self-test (no window, no audio device)\n"
                             "  --list-device-modes  list audio device modes in this build (opens no device)\n"
                             "  --engine-selftest    device-handling scenarios on simulated devices (~25 s)\n"
-                            "  --diagnostics        open the audio devices for ~4 s and print a device/mic report\n"
+                            "  --diagnostics        device probe + open plan as text and JSON (no window, no audio stream)\n"
+                            "  --json-out <file>    with --diagnostics: also write the JSON to <file>\n"
+                            "  --diagnostics-live   open the audio devices for ~4 s and print a device/mic report\n"
                             "  --screenshot <dir>   render the UI offscreen to PNG files (no audio device)\n");
             finishHeadless (0);
             return;
@@ -144,6 +150,28 @@ public:
         }
 
         if (args.contains ("--diagnostics"))
+        {
+            // No stream, no window, no settings writes: probe + plan only.
+            AudioEngine probeOnly;
+            const auto report = probeOnly.diagnoseWithoutOpening();
+            const auto json = juce::JSON::toString (latencyReportJson (report));
+            console::write (latencyReportText (report) + "\n-----BEGIN VOICECHANGER DIAGNOSTICS JSON-----\n"
+                            + json.toStdString() + "\n-----END VOICECHANGER DIAGNOSTICS JSON-----\n");
+            int code = 0;
+            if (const int i = args.indexOf ("--json-out"); i >= 0)
+            {
+                const auto file = juce::File::getCurrentWorkingDirectory().getChildFile (args[i + 1]);
+                if (args[i + 1].isEmpty() || ! file.replaceWithText (json))
+                {
+                    console::write ("Couldn't write the JSON file.\n");
+                    code = 1;
+                }
+            }
+            finishHeadless (code);
+            return;
+        }
+
+        if (args.contains ("--diagnostics-live"))
         {
             console::write ("Opening audio devices for 4 seconds - make some noise into the microphone...\n");
             engine = std::make_unique<AudioEngine>();

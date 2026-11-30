@@ -11,7 +11,10 @@ namespace vc {
 //==============================================================================
 void GranularShifter::prepare (double sr, double windowMs)
 {
-    window = std::max (64, (int) std::lround (sr * windowMs / 1000.0));
+    // Even, so the latency (window / 2) is a whole number of samples: an odd
+    // window (e.g. 2117 at 88.2 kHz) put the output half a sample off the
+    // reported latency, which breaks sample-accurate dry/wet alignment.
+    window = std::max (64, 2 * (int) std::lround (sr * windowMs / 2000.0));
     for (auto& l : lines)
         l.prepare (window + 8);
     clear();

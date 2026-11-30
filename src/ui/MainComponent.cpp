@@ -496,6 +496,7 @@ AudioEngine::Status MainComponent::currentStatus() const
     AudioEngine::Status s;
     s.deviceOpen = true;
     s.deviceType = "Windows Audio (Low Latency Mode)";
+    s.preferredMode = DeviceSettings::autoMode;
     s.inputDevice = "Microphone (USB Audio Device)";
     s.outputDevice = "CABLE Input (VB-Audio Virtual Cable)";
     s.inputChannels = 1;
@@ -558,7 +559,8 @@ void MainComponent::updateStatus (const AudioEngine::Status& s)
         statusLeft = s.deviceType + "  |  Mic: "
                    + (s.inputDevice.isNotEmpty() ? s.inputDevice + " (" + juce::String (s.inputChannels) + " ch)" : juce::String ("none"))
                    + "  |  " + juce::String ((int) s.sampleRate) + " Hz  |  buffer " + juce::String (s.bufferSize)
-                   + "  |  CPU " + juce::String (s.cpuLoad * 100.0, 1) + "%";
+                   + "  |  CPU " + juce::String (s.cpuLoad * 100.0, 1) + "%"
+                   + (s.fallback ? juce::String ("  |  FALLBACK (hover for why)") : juce::String());
         statusLatency = "Latency " + fmtMs (l.totalMs()) + " (" + juce::String (l.totalSamples()) + " smp): in "
                       + fmtMs (l.inputMs()) + " + app " + fmtMs (l.appMs()) + " + out " + fmtMs (l.outputMs())
                       + ", device values reported by the driver";
@@ -569,6 +571,19 @@ void MainComponent::updateStatus (const AudioEngine::Status& s)
         statusLeft = "No audio device open" + (s.message.isNotEmpty() ? ": " + s.message : juce::String());
         statusLatency = {};
         latencyChip.setText ("-- ms");
+    }
+    {
+        const auto pref = s.preferredMode == DeviceSettings::autoMode ? juce::String ("Auto (lowest latency)") : s.preferredMode;
+        statusTooltip = "Preferred: " + pref + ", "
+                        + (s.preferredRate <= 0.0 ? juce::String ("Auto rate") : juce::String ((int) s.preferredRate) + " Hz") + "\n"
+                        + (s.deviceOpen ? "Actual: " + s.deviceType + ", " + juce::String ((int) s.sampleRate) + " Hz, buffer "
+                                              + juce::String (s.bufferSize)
+                                        : juce::String ("Actual: no device open"));
+        if (s.fallback)
+            statusTooltip << "\n\nFallback (this session only; your preference is retried on every launch and device change):\n"
+                          << s.fallbackReason;
+        statusTooltip << "\n\nDetails: Settings > Audio > Why this latency?";
+        statusFallback = s.fallback;
     }
     statusTierZero = l.appSamples == 0;
     statusTier = statusTierZero ? "Zero app latency" : "+" + fmtMs (l.appMs()) + " from effect";
@@ -748,7 +763,7 @@ void MainComponent::paint (juce::Graphics& g)
     status.reduce (14, 0);
     g.setFont (t.small());
 
-    g.setColour (statusDeviceOpen ? col (Role::success) : col (Role::danger));
+    g.setColour (! statusDeviceOpen ? col (Role::danger) : statusFallback ? col (Role::warning) : col (Role::success));
     g.fillEllipse (status.removeFromLeft (8).toFloat().withSizeKeepingCentre (8.0f, 8.0f));
     status.removeFromLeft (8);
 
@@ -780,6 +795,11 @@ void MainComponent::paint (juce::Graphics& g)
     status.removeFromLeft (16);
     g.setColour (col (Role::text));
     g.drawFittedText (statusLatency, status, juce::Justification::centredLeft, 1, 1.0f);
+}
+
+juce::String MainComponent::getTooltip()
+{
+    return getMouseXYRelative().y >= getHeight() - statusBarHeight ? statusTooltip : juce::String();
 }
 
 void MainComponent::resized()

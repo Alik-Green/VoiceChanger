@@ -51,7 +51,8 @@ find a virtual cable, it **starts with the mic muted** to avoid speaker feedback
 | `--selftest` | Offline self-test: no window, no audio device. Exits 0 on pass, 1 on fail. Prints a report |
 | `--list-device-modes` | List the audio device modes compiled into this build (opens no device) |
 | `--engine-selftest` | Device-handling scenarios against simulated Windows devices (no hardware; your settings are untouched). Exits 0 on pass |
-| `--diagnostics` | Open the saved/default audio devices for ~4 s and print a device + microphone-health report (no window) |
+| `--diagnostics [--json-out <file>]` | Read-only device probe + the open plan for your saved preference, as text and JSON. **No window, no audio stream, writes no settings** |
+| `--diagnostics-live` | Open the saved/default audio devices for ~4 s and print a device + microphone-health report (no window) |
 | `--screenshot <dir>` | Render every workspace in each theme to PNGs offscreen, for UI review. Opens no device and writes no settings |
 
 `VoiceChanger.exe` is a GUI app. When piping its output in PowerShell, use
@@ -81,9 +82,10 @@ different one, except temporarily while a saved headset is unplugged or asleep. 
 when the headset returns.
 
 To report a problem, click **Copy diagnostics** (in the banner or in Settings → Audio) and paste the
-text. Or run `.\VoiceChanger.exe --diagnostics | Out-String`. It lists the device mode, the selected
+text. Or run `.\VoiceChanger.exe --diagnostics-live | Out-String`. It lists the device mode, the selected
 devices, input channels, callback count, input health, the last input peak, the mute state and
-every available device.
+every available device. For latency questions, use **Settings → Audio → Why this latency? → Copy
+report**, or `.\VoiceChanger.exe --diagnostics | Out-String` (no stream opened).
 
 ---
 
@@ -121,10 +123,58 @@ release build (CI checks this with `--list-device-modes`):
 | Windows Audio | Plain shared mode, the fallback. Uses the Windows engine period (~10 ms) and ignores the buffer size. Opens almost anything |
 | Windows Audio (Exclusive Mode) | Opt-in. Bypasses the Windows mixer, but **locks the device** so Discord, Sonar or games can't use it |
 
-On first launch the app tries **Low Latency → Shared → Exclusive** and keeps the first one that
-opens. Your choice is saved after that. Upgrading from `v0.1.0-alpha.4` or older switches a saved
-*Windows Audio* or *Exclusive* choice to Low Latency Mode once (settings schema v4); if that
-can't open your devices the app falls back to Windows Audio and remembers it.
+The default is **Auto (lowest latency)**: Low Latency Mode, then plain Windows Audio. Exclusive is
+never picked automatically. You can choose any mode explicitly.
+
+**Preference vs actual (since `v0.2.0-alpha.2`).** What you choose (mode, devices, sample rate) is
+saved as your *preference*. If it can't open, the next option is used **for this session only**;
+the fallback and its reason (including JUCE's error text) are shown in the status bar tooltip and
+in Settings → Audio → *Why this latency?*. The preference is retried on every launch, on every
+device / mode / rate change, when the Windows device list changes, and when a device's Windows
+format changes (re-checked every ~5 s while a rate fallback is active). `settings.json` keeps
+what opened last under `lastOpened`, for information only. Settings schema v5 resets an older
+saved mode and rate to Auto once, because older versions saved fallbacks as if you had chosen them.
+
+### Sample rate: Auto (device rate)
+
+**Auto (device rate)** is the default. Before opening, the app reads each selected device's
+Windows mix format (rate, channels, bit depth) with a read-only probe. It opens no stream.
+
+- **Both devices at the same rate** (and at or below *Max auto rate*): it opens at that rate, so
+  Low Latency Mode can work without any rate conversion.
+- **Different rates**: JUCE runs mic and output at one rate, and Low Latency Mode only opens at
+  each device's own Windows rate. So the app opens plain Windows Audio at one device's native
+  rate, and Windows converts the other one. The app does **no** resampling of its own. It names
+  the odd device, shows each device's rate, and tells you which Windows setting fixes it
+  (*Sound settings → device → Format*, or *Control Panel → Sound → Properties → Advanced → Default
+  Format*).
+- **Above Max auto rate** (48 / 96 / 192 kHz, default 96): treated like a mismatch.
+- **Probe unavailable**: 48 kHz, Low Latency tried first, and the reason is shown.
+
+The probe reads the following (anything it can't read is reported as unavailable, not guessed):
+
+- friendly name and endpoint ID;
+- the mix format;
+- the shared-mode engine periods (`IAudioClient3::GetSharedModeEnginePeriod`: default,
+  fundamental, min, max);
+- the device periods;
+- the exclusive-mode rates the driver accepts;
+- whether the device looks virtual (by name: Sonar, VB-Audio, Voicemeeter…).
+
+It uses only documented Windows SDK interfaces. It never changes Windows settings.
+
+The 48 vs 96 kHz difference seen on the HS80 + Sonar setup is still a **hypothesis**. The probe
+output (*Copy report* or `--diagnostics`) is how it gets checked.
+
+Every effect is tested at 44.1 / 48 / 88.2 / 96 / 192 kHz in CI (**measured in CI**). The tests
+check three things at each rate:
+
+- latency in ms is the same as at 48 kHz;
+- no NaN;
+- the Tier A chain is exactly 0 samples.
+
+They also check that time-based parameters (delay time, EQ frequency, compressor attack,
+bitcrusher rate) mean the same thing at every rate.
 
 ### Buffer size
 

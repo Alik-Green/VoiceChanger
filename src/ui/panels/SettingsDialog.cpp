@@ -19,7 +19,7 @@ SettingsDialog::SettingsDialog (AudioEngine& e, UiSettings initialUi, Tab initia
     tabs.onChange = [this] (int i) { showTab (i == 1 ? Tab::general : Tab::audio); };
     addAndMakeVisible (tabs);
     // Big enough for the larger tab (Audio) so switching tabs doesn't resize the dialog.
-    setSize (640, tabsHeight + tabsGap + 470);
+    setSize (640, tabsHeight + tabsGap + 600);
     showTab (initial);
 }
 

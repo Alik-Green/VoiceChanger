@@ -2,21 +2,65 @@
 
 #include "core/BufferSizeTuner.h"
 #include "core/DeviceModePolicy.h"
+#include "core/LatencyReport.h"
 #include "ui/theme/Theme.h"
 
 namespace vc::ui {
 
 namespace {
 juce::String fmtMs (double ms) { return juce::String (ms, ms < 10.0 ? 2 : 1) + " ms"; }
+juce::String fmtRate (double hz) { return juce::String (formatRate (hz)); }
+constexpr int panelHeight = 600;
 } // namespace
 
 DevicePanel::DevicePanel (AudioEngine& e) : engine (e)
 {
     for (auto* c : std::initializer_list<juce::Component*> { &modeLabel, &inputLabel, &outputLabel, &rateLabel, &bufferLabel,
-                                                             &modeBox, &inputBox, &outputBox, &rateBox, &bufferBox,
-                                                             &autoBuffer, &statusText, &healthText, &notesText,
-                                                             &copyDiagnostics })
+                                                             &maxRateLabel, &modeBox, &inputBox, &outputBox, &rateBox,
+                                                             &maxRateBox, &bufferBox, &autoBuffer, &statusText, &healthText,
+                                                             &notesText, &copyDiagnostics, &latencySummary, &whyButton,
+                                                             &copyReport, &retryButton })
         addAndMakeVisible (c);
+    addChildComponent (reportView);
+
+    reportView.setMultiLine (true, false);
+    reportView.setReadOnly (true);
+    reportView.setScrollbarsShown (true);
+    reportView.setCaretVisible (false);
+    reportView.setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 12.0f, juce::Font::plain));
+    reportView.setColour (juce::TextEditor::backgroundColourId, col (Role::window));
+    reportView.setColour (juce::TextEditor::textColourId, col (Role::text));
+    reportView.setColour (juce::TextEditor::outlineColourId, col (Role::divider));
+    latencySummary.setJustification (juce::Justification::topLeft);
+    whyButton.setTooltip ("Preferred vs actual device mode, rate and buffer, what Windows reports for each device, and "
+                          "why a fallback was used");
+    whyButton.onClick = [this]
+    {
+        showingReport = ! showingReport;
+        whyButton.setButtonText (showingReport ? "Hide details" : "Why this latency?");
+        layoutReport();
+    };
+    copyReport.setTooltip ("Copies the latency report (text) to the clipboard");
+    copyReport.onClick = [this]
+    {
+        juce::SystemClipboard::copyTextToClipboard (latencyReportText (engine.getLatencyReport()));
+        copyReport.setButtonText ("Copied");
+        if (onDiagnosticsCopied)
+            onDiagnosticsCopied();
+    };
+    retryButton.setTooltip ("Re-read the Windows device formats and open your preferred setup again "
+                            "(e.g. after changing a device's format in Windows)");
+    retryButton.onClick = [this] { deferDeviceChange ([this] { engine.retryPreference(); }); };
+
+    maxRateBox.setSearchable (false);
+    maxRateBox.setTooltip ("Auto never picks a rate above this. A device whose Windows rate is higher is treated "
+                           "like a mismatch (Windows converts it; Low Latency Mode is skipped).");
+    maxRateBox.setItems ({ { "48000", "48 kHz" }, { "96000", "96 kHz" }, { "192000", "192 kHz" } });
+    maxRateBox.onChange = [this] (const juce::String& id) { if (! refreshing) deferDeviceChange ([this, id] { engine.setMaxAutoRate (id.getDoubleValue()); }); };
+    rateBox.setTooltip ("Auto (device rate) reads each device's Windows format before opening: equal rates -> "
+                        "Low Latency Mode at that rate; different rates -> no Low Latency, and the reason is shown below");
+    modeBox.setTooltip ("Auto tries Low Latency Mode, then plain Windows Audio. A fallback is used for this session "
+                        "only; your choice is retried on every launch and device change.");
 
     rateBox.setSearchable (false);
     bufferBox.setSearchable (false);
@@ -34,8 +78,9 @@ DevicePanel::DevicePanel (AudioEngine& e) : engine (e)
     notesText.setText (
         (engine.getPowerThrottlingStatus().isNotEmpty() ? engine.getPowerThrottlingStatus() + ". " : juce::String())
         + "Audio thread: high priority + MMCSS \"Pro Audio\" (set by JUCE's WASAPI backend).\n"
-        "Low Latency Mode (the default) keeps devices shared and allows small buffers (IAudioClient3). Plain Windows "
-        "Audio is the fallback and uses the ~10 ms engine period. Exclusive locks the device away from other apps.\n"
+        "Auto tries Low Latency Mode first (devices stay shared, small buffers via IAudioClient3; needs both devices at the "
+        "same Windows rate), then plain Windows Audio (~10 ms engine period). Exclusive locks the device away from other apps.\n"
+        "Virtual devices (Sonar, VB-Cable) add buffering the driver doesn't report.\n"
         "If the meter stays empty: Windows Settings > Privacy & security > Microphone must allow desktop apps.\n"
         "Mic and output on different devices run on different clocks; the driver may add buffering this app cannot see.\n"
         "Discord/OBS: install VB-Cable, choose \"CABLE Input\" as the output here and \"CABLE Output\" as the mic there "
@@ -44,7 +89,7 @@ DevicePanel::DevicePanel (AudioEngine& e) : engine (e)
     modeBox.onChange = [this] (const juce::String& id) { if (! refreshing) deferDeviceChange ([this, id] { engine.setDeviceType (id); }); };
     inputBox.onChange = [this] (const juce::String& id) { if (! refreshing) deferDeviceChange ([this, id] { engine.setInputDevice (id); }); };
     outputBox.onChange = [this] (const juce::String& id) { if (! refreshing) deferDeviceChange ([this, id] { engine.setOutputDevice (id); }); };
-    rateBox.onChange = [this] (const juce::String& id) { if (! refreshing) engine.setSampleRate (id.getDoubleValue()); };
+    rateBox.onChange = [this] (const juce::String& id) { if (! refreshing) deferDeviceChange ([this, id] { engine.setSampleRate (id.getDoubleValue()); }); };
     bufferBox.onChange = [this] (const juce::String& id)
     {
         if (! refreshing)
@@ -57,7 +102,7 @@ DevicePanel::DevicePanel (AudioEngine& e) : engine (e)
 
     engine.getDeviceManager().addChangeListener (this);
     refresh();
-    setSize (620, 470);
+    setSize (620, panelHeight);
     timerCallback();   // fill the status/health lines immediately
     startTimerHz (4);
 }
@@ -101,6 +146,46 @@ void DevicePanel::timerCallback()
     healthText.setText (h);
     healthText.setColourRole (advice.isProblem ? (int) Role::danger
                               : s.inputHealth == InputHealth::State::ok ? (int) Role::success : (int) Role::textSecondary);
+    updateLatencySummary();
+}
+
+void DevicePanel::updateLatencySummary()
+{
+    const auto s = engine.getStatus();
+    juce::String t;
+    const auto& pref = engine.getChosenDevices();
+    t << "Preferred: " << (pref.isAutoMode() ? juce::String ("Auto (lowest latency)") : pref.mode) << ", "
+      << (pref.isAutoRate() ? "Auto rate (max " + fmtRate (pref.maxAutoRate) + ")" : fmtRate (pref.sampleRate)) << "\n";
+    if (s.deviceOpen)
+    {
+        t << "Actual: " << s.deviceType << ", " << fmtRate (s.sampleRate) << ", " << s.bufferSize << " samples ("
+          << fmtMs (1000.0 * s.bufferSize / s.sampleRate) << "). Driver-reported in/out: "
+          << fmtMs (s.latency.inputMs()) << " / " << fmtMs (s.latency.outputMs());
+        if (s.fallback)
+            t << "\nFallback: " << s.fallbackReason;
+    }
+    else
+    {
+        t << "Actual: no device open";
+    }
+    latencySummary.setText (t);
+    latencySummary.setColourRole (s.fallback || ! s.deviceOpen ? (int) Role::warning : (int) Role::textSecondary);
+    latencySummary.setTip (s.fallback ? s.fallbackReason : juce::String());
+
+    // Refresh the report text only when something changed (keeps the scroll position).
+    const juce::String key = t + "|" + juce::String (s.latency.appSamples) + "|" + juce::String ((int) showingReport);
+    if (showingReport && key != summaryKey)
+        reportView.setText (latencyReportText (engine.getLatencyReport()), false);
+    summaryKey = key;
+}
+
+void DevicePanel::layoutReport()
+{
+    reportView.setVisible (showingReport);
+    notesText.setVisible (! showingReport);
+    summaryKey = {};
+    updateLatencySummary();
+    repaint();
 }
 
 void DevicePanel::refresh()
@@ -111,7 +196,8 @@ void DevicePanel::refresh()
         auto& dmk = engine.getDeviceManager();
         const auto& chosen = engine.getChosenDevices();
         juce::String key = dmk.getCurrentAudioDeviceType() + "|" + chosen.inputDevice + "|" + chosen.outputDevice + "|"
-                         + juce::String ((int) engine.isAutoBufferSize());
+                         + juce::String ((int) engine.isAutoBufferSize()) + "|" + chosen.mode + "|"
+                         + juce::String (chosen.sampleRate) + "|" + juce::String (chosen.maxAutoRate);
         if (auto* d = dmk.getCurrentAudioDevice())
             key << "|" << d->getCurrentSampleRate() << "|" << d->getCurrentBufferSizeSamples() << "|" << (int) d->isOpen();
         if (auto* t = dmk.getCurrentDeviceTypeObject())
@@ -124,11 +210,16 @@ void DevicePanel::refresh()
     const juce::ScopedValueSetter<bool> svs (refreshing, true);
     auto& dm = engine.getDeviceManager();
 
-    std::vector<DropdownItem> modes;
+    const auto& pref = engine.getChosenDevices();
+    const auto status = engine.getStatus();
+    std::vector<DropdownItem> modes { { DeviceSettings::autoMode, "Auto (lowest latency)", {}, true,
+                                        status.deviceOpen && pref.isAutoMode() ? "now: " + status.deviceType : juce::String() } };
     for (auto* type : dm.getAvailableDeviceTypes())
         modes.push_back ({ type->getTypeName(), type->getTypeName() });
     modeBox.setItems (modes);
-    modeBox.setSelectedId (dm.getCurrentAudioDeviceType());
+    modeBox.setSelectedId (pref.isAutoMode() ? juce::String (DeviceSettings::autoMode) : pref.mode);
+    maxRateBox.setSelectedId (juce::String ((int) pref.maxAutoRate));
+    maxRateBox.setEnabled (pref.isAutoRate());
 
     const auto setup = dm.getAudioDeviceSetup();
     std::vector<DropdownItem> ins, outs;
@@ -150,19 +241,25 @@ void DevicePanel::refresh()
     if (auto* device = dm.getCurrentAudioDevice())
     {
         const double sr = device->getCurrentSampleRate();
+        rates.push_back ({ "0", "Auto (device rate)", {}, true, "now " + fmtRate (sr) });
         for (auto rate : device->getAvailableSampleRates())
             rates.push_back ({ juce::String ((int) rate), juce::String ((int) rate) + " Hz" });
         for (auto size : device->getAvailableBufferSizes())
             if (size >= BufferSizeTuner::minimumBufferSize)
                 buffers.push_back ({ juce::String (size), juce::String (size) + " samples", {}, true, fmtMs (1000.0 * size / sr) });
         rateBox.setItems (rates);
-        rateBox.setSelectedId (juce::String ((int) sr));
+        rateBox.setSelectedId (pref.isAutoRate() ? juce::String ("0") : juce::String ((int) pref.sampleRate));
         bufferBox.setItems (buffers);
         bufferBox.setSelectedId (juce::String (device->getCurrentBufferSizeSamples()));
     }
     else
     {
-        rateBox.setItems ({});
+        // No device open: the preference can still be changed (retries the open).
+        rates.push_back ({ "0", "Auto (device rate)" });
+        for (int rate : { 44100, 48000, 88200, 96000, 192000 })
+            rates.push_back ({ juce::String (rate), juce::String (rate) + " Hz" });
+        rateBox.setItems (rates);
+        rateBox.setSelectedId (pref.isAutoRate() ? juce::String ("0") : juce::String ((int) pref.sampleRate));
         bufferBox.setItems ({});
     }
     rateBox.setEnabled (! rates.empty());
@@ -190,7 +287,16 @@ void DevicePanel::resized()
     row (modeLabel, modeBox);
     row (inputLabel, inputBox);
     row (outputLabel, outputBox);
-    row (rateLabel, rateBox);
+    {
+        // Sample rate + max auto rate share a row.
+        auto x = r.removeFromTop (m.rowHeight + 4);
+        rateLabel.setBounds (x.removeFromLeft (120));
+        auto right = x.removeFromRight (juce::jmin (230, x.getWidth() / 2));
+        rateBox.setBounds (x.withTrimmedRight (m.space2));
+        maxRateLabel.setBounds (right.removeFromLeft (100));
+        maxRateBox.setBounds (right);
+        r.removeFromTop (m.space2);
+    }
     row (bufferLabel, bufferBox);
     autoBuffer.setBounds (r.removeFromTop (m.rowHeight).withTrimmedLeft (120));
     r.removeFromTop (m.space2);
@@ -198,9 +304,21 @@ void DevicePanel::resized()
     copyDiagnostics.setBounds (st.removeFromRight (copyDiagnostics.getIdealWidth()).withSizeKeepingCentre (copyDiagnostics.getIdealWidth(), 28));
     statusText.setBounds (st);
     r.removeFromTop (m.space1);
-    healthText.setBounds (r.removeFromTop (44));
-    r.removeFromTop (m.space4);
+    healthText.setBounds (r.removeFromTop (40));
+    r.removeFromTop (m.space2);
+    {
+        auto buttons = r.removeFromTop (28);
+        whyButton.setBounds (buttons.removeFromLeft (whyButton.getIdealWidth()));
+        buttons.removeFromLeft (m.space2);
+        copyReport.setBounds (buttons.removeFromLeft (copyReport.getIdealWidth()));
+        buttons.removeFromLeft (m.space2);
+        retryButton.setBounds (buttons.removeFromLeft (retryButton.getIdealWidth()));
+    }
+    r.removeFromTop (m.space2);
+    latencySummary.setBounds (r.removeFromTop (76));
+    r.removeFromTop (m.space3);
     notesText.setBounds (r);
+    reportView.setBounds (r);
 }
 
 } // namespace vc::ui

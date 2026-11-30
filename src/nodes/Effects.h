@@ -144,11 +144,11 @@ public:
     enum Param { bits, downsample, mix };
 protected:
     void prepareEffect (double, int) override {}
-    void clearState() noexcept override { held = {}; counter = 0; }
+    void clearState() noexcept override { held = {}; phase = 1.0; }
     void processEffect (float* const* ch, int nc, int n) noexcept override;
 private:
     std::array<float, 2> held {};
-    int counter = 0;
+    double phase = 1.0;   // >= 1 -> take a new sample
 };
 
 /** Robot: resonant comb at a fixed pitch (monotone, metallic) + ring modulation. */

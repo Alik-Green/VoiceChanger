@@ -8,9 +8,14 @@
 #include "core/LevelMeter.h"
 #include "graph/GraphRuntime.h"
 #include "core/SettingsStore.h"
+#include "core/DeviceOpenPlanner.h"
+#include "core/DeviceProbe.h"
+#include "core/LatencyReport.h"
 
 #include <atomic>
 #include <functional>
+#include <future>
+#include <memory>
 #include <vector>
 
 namespace vc {
@@ -42,6 +47,13 @@ public:
         juce::String message;         // last error / tuner state
         int inputChannels = 0;        // channels the callback actually receives
         InputHealth::State inputHealth = InputHealth::State::unknown;
+
+        // Preference vs actual (the preference is never overwritten by a fallback)
+        juce::String preferredMode;   // "auto" or a type name
+        double preferredRate = 0.0;   // 0 = Auto (device rate)
+        double requestedRate = 0.0;   // what the open plan asked for
+        bool fallback = false;        // what opened differs from the preference's first choice
+        juce::String fallbackReason;  // plain language, incl. JUCE's error strings and the Windows fix
     };
 
     /** Plain-text report of devices, setup and input health, for bug reports
@@ -55,7 +67,11 @@ public:
     /** Test hook: custom settings file and device types (instead of the
         platform's), used by --engine-selftest with simulated devices. */
     using DeviceTypeFactory = std::function<void (juce::OwnedArray<juce::AudioIODeviceType>&)>;
-    AudioEngine (juce::File graphFileToUse, juce::File settingsFileToUse, DeviceTypeFactory deviceTypes);
+    /** Creates a read-only device probe (may be called on a background thread;
+        each call must return a new, independent probe). Default = the platform's. */
+    using ProbeFactory = std::function<std::unique_ptr<IDeviceProbe>()>;
+    AudioEngine (juce::File graphFileToUse, juce::File settingsFileToUse, DeviceTypeFactory deviceTypes,
+                 ProbeFactory probes = {});
     ~AudioEngine() override;
 
     /** Loads settings and opens the lowest-latency device mode that works. */
@@ -68,16 +84,26 @@ public:
 
     juce::AudioDeviceManager& getDeviceManager() noexcept { return deviceManager; }
 
-    /** Device changes: each one is a single explicit, verified open of the
-        saved choice; if the chosen mode can't open the devices, "Windows Audio"
-        (shared) is tried next and the reason is reported in Status::message.
-        These block the message thread while Windows opens the device. */
-    void setDeviceType (const juce::String& typeName);
+    /** Device changes: each one re-plans and opens the PREFERENCE (probe ->
+        Auto rate -> ordered attempts, each verified). If the preferred mode can't
+        open, the next one is used for this session only and the reason is
+        reported (Status::fallback/fallbackReason, getLatencyReport()). The
+        preference is never replaced by what opened. These block the message
+        thread while Windows opens the device. */
+    void setDeviceType (const juce::String& typeNameOrAuto);   // "auto" = lowest-latency mode that opens
     void setInputDevice (const juce::String& name);
     void setOutputDevice (const juce::String& name);
-    /** The devices the user chose (what the app tries to open). */
+    /** The user's preference (what the app tries to open). */
     const DeviceSettings& getChosenDevices() const noexcept { return settings; }
-    void setSampleRate (double rate);
+    void setSampleRate (double rate);          // 0 = Auto (device rate)
+    void setMaxAutoRate (double rate);         // 48000 / 96000 / 192000
+    /** Re-probe and reopen the preference now (e.g. after changing the Windows format). */
+    void retryPreference();
+    /** Everything behind "Why this latency?". Message thread. */
+    LatencyReportData getLatencyReport() const;
+    /** --diagnostics: loads the saved preference, probes and plans, but opens
+        NO stream and writes nothing. Call instead of start(). */
+    LatencyReportData diagnoseWithoutOpening();
     void setBufferSize (int samples);   // disables auto-tuning
     void setAutoBufferSize (bool shouldAutoTune);
     bool isAutoBufferSize() const noexcept { return settings.autoBufferSize; }
@@ -142,9 +168,12 @@ private:
     /** The saved choice for `typeName`, with missing/unplugged devices replaced
         by sensible defaults (real mic, virtual cable or default output). */
     Choice resolveChoice (const juce::String& typeName);
-    /** Tries the modes in order (each followed by the shared fallback) until a
-        device really runs. Updates `settings` on success. Returns "" or the error. */
-    juce::String openWithFallback (const juce::StringArray& typeOrder, const juce::String& reason);
+    /** Probes, plans and opens the preference (see setDeviceType). Never
+        modifies `settings`. Returns "" or the error. */
+    juce::String openPreference (const juce::String& reason);
+    Choice planPreference();   // resolve devices + probe + plan (no open)
+    std::vector<std::string> availableTypeNames();
+    juce::String deviceListKey();
     /** Closes whatever is open and opens exactly this pair with explicit channel
         masks (never JUCE's remembered state), then verifies it really runs. */
     juce::String openExactly (const juce::String& type, const juce::String& input, const juce::String& output,
@@ -157,7 +186,7 @@ private:
     void logOpen (const juce::String& what, const juce::String& result, double ms);
     void applySmallestBufferAndStartTuner();
     void restartTuner();
-    void captureAndSaveSettings();
+    void savePreference();   // persists `settings` (the preference) only
 
     /** AudioDeviceManager whose device types can be replaced (tests). */
     class EngineDeviceManager final : public juce::AudioDeviceManager
@@ -175,7 +204,16 @@ private:
 
     EngineDeviceManager deviceManager;
     SettingsStore store;
-    DeviceSettings settings, savedSettings;
+    DeviceSettings settings, savedSettings;   // the PREFERENCE (never what opened)
+    ProbeFactory probeFactory;
+    ProbeReport lastProbe;
+    DevicePreference lastPref;
+    OpenPlan lastPlan;
+    OpenOutcome lastOutcome;
+    LastOpened lastOpenedSaved;
+    juce::String openedDeviceListKey;
+    std::future<ProbeReport> pendingProbe;    // background re-probe while running in a rate fallback
+    double nextReprobeAt = 0.0;
     BufferSizeTuner tuner;
     bool tunerPending = false;
     double tunerStartAt = 0.0;

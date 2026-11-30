@@ -180,6 +180,8 @@ add_library(vc_core STATIC
   src/core/PassthroughProcessor.cpp
   src/core/SelfTest.cpp
   src/core/SettingsStore.cpp
+  src/core/DeviceOpenPlanner.cpp
+  src/core/LatencyReport.cpp
   src/core/VersionedJson.cpp
   src/graph/NodeGraph.cpp
   src/graph/CompiledPlan.cpp
@@ -227,6 +229,7 @@ if(VC_BUILD_APP)
     src/app/EngineSelfTest.cpp
     src/app/ConsoleOutput.cpp
     src/app/PlatformTuning.cpp
+    src/app/DeviceProbePlatform.cpp
     src/ui/MainComponent.cpp
     src/ui/theme/Theme.cpp
     src/ui/theme/VcLookAndFeel.cpp

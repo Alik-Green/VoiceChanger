@@ -27,6 +27,7 @@ class VoicePanel;
     Message thread only. A 30 fps timer drives engine.tick(), meters and status.
 */
 class MainComponent final : public juce::Component,
+                            public juce::TooltipClient,
                             public OverlayRoot,
                             private juce::Timer,
                             private juce::ChangeListener
@@ -127,7 +128,10 @@ private:
     std::unique_ptr<GraphView> graphView;
 
     // Status bar text (painted)
-    juce::String statusLeft, statusLatency, statusTier, statusDropouts;
+    juce::String statusLeft, statusLatency, statusTier, statusDropouts, statusTooltip;
+    bool statusFallback = false;
+    /** Status bar tooltip: preferred vs actual mode/rate and any fallback reason. */
+    juce::String getTooltip() override;
     bool statusDeviceOpen = false, statusTierZero = true, statusDropoutsBad = false;
 
     // Overlays (last = on top)
