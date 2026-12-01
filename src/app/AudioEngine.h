@@ -258,9 +258,10 @@ public:
         double bridgeMs = 0.0;    // extra channels: the clock bridge's latency
         std::string graphId;      // the My Library graph it runs (D31; "" = an unsaved graph)
         juce::String graphName;   // its name ("" when unsaved or deleted)
-        juce::String app;         // input channels fed by an app (D32): its executable, e.g. "Spotify.exe"
-        bool muteApp = false;     // the app's own sound is muted (only this channel plays it)
         std::vector<std::string> sends;   // input channels: output channels it is mixed into
+        bool master = false;      // the Master channel (D35): apps that aren't on another channel
+        float gainDb = 0.0f;      // channel volume, after its graph
+        bool muted = false;       // in_1: the mic mute (setMuted); others: the channel is silent
     };
     std::vector<ChannelInfo> getChannels() const;
     const std::string& getEditChannel() const noexcept { return editId; }
@@ -283,11 +284,44 @@ public:
         its Game / Chat / Media channels into your headphones and stream). The
         main microphone is normally heard through the Microphone node instead. */
     bool setChannelSend (const std::string& inputId, const std::string& outputId, bool on);
-    /** Input channels fed by an app (D32): the app's own sound is muted while
-        this channel exists, so it is only heard where the channel sends it. */
-    bool setChannelMuteApp (const std::string& inputId, bool mute);
-    /** The input-channel source for an app ("app:<exe>"). */
-    static juce::String appSource (const juce::String& exe) { return "app:" + exe; }
+    /** Channel volume (-60..+12 dB, after the graph; persisted in channels.json). */
+    bool setChannelGain (const std::string& id, float db);
+    /** in_1: the mic mute (= setMuted). Other channels: silence the channel. */
+    bool setChannelMute (const std::string& id, bool mute);
+    /** The channel's level after its volume (audio thread writes, UI reads). */
+    StereoLevelMeter* getChannelMeter (const std::string& id);
+
+    //--- Apps on channels and the Master channel (D35) --------------------------
+    /** Like SteelSeries Sonar, every app plays through a channel. Sonar does it
+        with its own virtual sound cards; without a driver, an app on a channel
+        is RECORDED (WASAPI process loopback, Windows 10 2004+) into that
+        channel's graph input and muted in Windows, so it is only heard through
+        the channel. Apps that aren't on a channel belong to Master: they play
+        normally through Windows, unless "Take over all audio"
+        is on; then Master records them too and plays them on its
+        own device (its graph, volume and meter apply to them).
+        An app on a channel can also stay on Master ("also play normally"):
+        it then isn't muted (or, with take over, goes to Master too). */
+    static constexpr const char* masterId = "master";
+    struct AppInfo
+    {
+        juce::String exe, name;
+        std::string channel;      // "" = Master
+        bool alsoMaster = false;
+        bool playing = false;     // has an audio session right now
+        bool captured = false;    // recorded into a channel right now
+        juce::String status;      // capture state ("" = fine)
+    };
+    /** Apps playing now plus every app that is on a channel. */
+    std::vector<AppInfo> getApps() const;
+    /** Puts an app on a channel ("" or masterId = back to Master). */
+    bool assignApp (const juce::String& exe, const std::string& channelId);
+    bool setAppAlsoMaster (const juce::String& exe, bool also);
+    void setTakeOver (bool on);
+    bool isTakeOver() const noexcept { return takeOver; }
+    /** Re-reads the playing apps now (the engine does it every 2 s in tick()). */
+    void rescanApps();
+    std::uint64_t getAppsChangeCounter() const noexcept { return appsChange; }
 
     //--- Graphs (D31) -----------------------------------------------------------
     /** Graphs are standalone documents in My Library; every channel RUNS one.
@@ -457,9 +491,12 @@ private:
         std::string libraryVoice;                  // the My Library graph it runs (D31)
         juce::String autosaved;                    // edit target: its graph as last saved (JSON)
         juce::String followed;                     // the library entry (JSON) it last loaded
-        juce::String app;                          // input fed by an app ("Spotify.exe")
-        bool muteApp = false;
+        bool master = false;                       // the Master channel (out slot kMaxChannels - 1)
         std::atomic<std::uint32_t> sendMask { 0 }; // input channels: out slots it is mixed into
+        std::atomic<float> gainDb { 0.0f };        // channel volume (after the graph)
+        std::atomic<bool> mute { false };
+        float appliedGain = 1.0f;                  // audio thread: ramp state
+        StereoLevelMeter meter;                    // after the volume
         juce::String device;                       // extra channels
         std::unique_ptr<MonitorBridge> bridge;     // extra channels: clock bridge to/from the main device
         std::unique_ptr<MonitorOutput> output;     // extra outputs
@@ -504,8 +541,46 @@ private:
     int autosaveNotes = 0;
     std::uint64_t followedLibraryChange = ~std::uint64_t {};
     double lastAutosave = 0.0;
-    void applyAppMute (Channel& c, bool mute);
     DeviceTypeFactory channelDeviceTypes;
+    // Per-channel volume (audio thread)
+    const float* const* channelGain (Channel& c, const float* const* src, int numSrc, int n, int& numOut) noexcept;
+    void gainInPlace (Channel& c, float* const* d, int numD, int n) noexcept;
+    // Apps (D35)
+    static constexpr int kMaxTaps = 16;
+    static constexpr int masterSlot = kMaxChannels - 1;
+    struct AppTap
+    {
+        juce::String exe;
+        bool used = false;
+        bool muteInWindows = false;
+        std::unique_ptr<MonitorBridge> bridge;
+        std::unique_ptr<ChannelInput> input;          // "app:<exe>" (process loopback)
+        std::atomic<std::uint32_t> inMask { 0 }, outMask { 0 };   // channel slots it feeds
+        std::vector<float> l, r;
+        float* buf[2] {};
+        std::atomic<bool> active { false };
+        bool live = false;                            // audio thread: pulled this block
+    };
+    std::array<std::unique_ptr<AppTap>, kMaxTaps> taps;
+    struct AppRoute
+    {
+        juce::String exe;
+        std::string channel;
+        bool alsoMaster = false;
+    };
+    std::vector<AppRoute> appRoutes;
+    std::vector<apps::AudioApp> playingApps;
+    bool takeOver = false;
+    double lastAppScan = -100.0;
+    std::uint64_t appsChange = 0;
+    juce::File mutedAppsFile;
+    juce::StringArray mutedAppsSaved;
+    void updateTaps();
+    void prepareTap (AppTap& t);
+    void releaseTap (AppTap& t);
+    AppRoute* findRoute (const juce::String& exe);
+    void addTaps (bool input, int slot, float* const* dst, int n) noexcept;
+    void restoreMutedApps();
     InputChannelTable inputTable;                  // audio thread
     SoundboardMix sbMix;                           // audio thread
     std::vector<float> sbL, sbR;

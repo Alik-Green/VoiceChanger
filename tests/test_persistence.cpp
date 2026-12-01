@@ -111,7 +111,7 @@ TEST (settings_v3_file_from_alpha4_resets_the_mode_preference_to_auto)
     CHECK_NEAR (s.device.maxAutoRate, 96000.0, 0.0);
     CHECK (s.device.inputDevice == "Headset Microphone (CORSAIR HS80 RGB Wireless Gaming Headset)");
     CHECK (s.device.outputDevice.startsWith ("SteelSeries Sonar - Gaming"));
-    CHECK (s.ui.workspace == "voice");            // the EQ view is now the Equalizer effect in Voice
+    CHECK (s.ui.workspace == "mixer");            // EQ view -> Voice (v3 migration) -> gone in v0.6: Mixer
     CHECK (s.ui.windowState == "220 120 1280 800");
     CHECK (! s.device.muted);
 
@@ -158,6 +158,14 @@ TEST (settings_v2_round_trip_and_sanitising)
     CHECK (store.load().device.isAutoMode());
     CHECK (store.load().ui.workspace == "mixer");
     CHECK (! store.load().monitor.enabled);   // v5 file: monitoring off
+
+    // v0.6 restyle: a file without "style" moves the old default accent (blue) to studio red once.
+    CHECK (tmp.getFile().replaceWithText (R"({"schemaVersion":7,"ui":{"accent":"blue"}})"));
+    CHECK (store.load().ui.accent == "red" && store.load().ui.style == 1);
+    CHECK (tmp.getFile().replaceWithText (R"({"schemaVersion":7,"ui":{"accent":"blue","style":1}})"));
+    CHECK (store.load().ui.accent == "blue");
+    CHECK (tmp.getFile().replaceWithText (R"({"schemaVersion":7,"ui":{"accent":"teal","workspace":"voice"}})"));
+    CHECK (store.load().ui.accent == "teal" && store.load().ui.workspace == "mixer");
 
     CHECK (tmp.getFile().replaceWithText (R"({"schemaVersion":6,"monitor":{"enabled":true,"levelDb":1e9,"device":7}})"));
     CHECK (store.load().monitor.enabled);
@@ -392,18 +400,19 @@ TEST (theme_tokens_meet_contrast_rules)
     }
 
     // The specified dark palette.
-    const auto d = makeTokens (Mode::dark, "blue");
-    CHECK_EQ (d.colours.window, 0xFF17181Cu);
-    CHECK_EQ (d.colours.panel, 0xFF1F2127u);
-    CHECK_EQ (d.colours.raised, 0xFF272A31u);
-    CHECK_EQ (d.colours.hover, 0xFF30343Cu);
-    CHECK_EQ (d.colours.divider, 0xFF343842u);
-    CHECK_EQ (d.colours.text, 0xFFE8EAEFu);
-    CHECK_EQ (d.colours.textSecondary, 0xFF9AA0ACu);
-    CHECK_EQ (d.colours.accent, 0xFF5B8CFFu);
-    CHECK_EQ (d.colours.success, 0xFF3DD68Cu);
-    CHECK_EQ (d.colours.warning, 0xFFF5B73Bu);
-    CHECK_EQ (d.colours.danger, 0xFFFF5D5Du);
+    const auto d = makeTokens (Mode::dark, "red");
+    CHECK_EQ (d.colours.window, 0xFF141416u);
+    CHECK_EQ (d.colours.panel, 0xFF1C1C1Fu);
+    CHECK_EQ (d.colours.raised, 0xFF252529u);
+    CHECK_EQ (d.colours.hover, 0xFF2E2E33u);
+    CHECK_EQ (d.colours.divider, 0xFF2F2F35u);
+    CHECK_EQ (d.colours.text, 0xFFEDEDEFu);
+    CHECK_EQ (d.colours.textSecondary, 0xFF9C9CA4u);
+    CHECK_EQ (d.colours.accent, 0xFFE5484Du);
+    CHECK_EQ (d.colours.success, 0xFF34C759u);
+    CHECK_EQ (d.colours.warning, 0xFFF5B800u);
+    CHECK_EQ (d.colours.danger, 0xFFFF5A52u);
+    CHECK_EQ (makeTokens (Mode::dark, "blue").colours.accent, 0xFF5B8CFFu);
     CHECK_NEAR (d.metrics.radiusControl, 6.0, 0.0);
     CHECK_NEAR (d.metrics.radiusCard, 10.0, 0.0);
 
@@ -414,7 +423,7 @@ TEST (theme_tokens_meet_contrast_rules)
     CHECK (! parseHex ("zzzzzz", x));
     CHECK (modeFromId ("high_contrast") == Mode::highContrast);
     CHECK (modeFromId ("bogus") == Mode::dark);
-    CHECK (makeTokens (Mode::dark, "nonexistent").accentId == "blue");
+    CHECK (makeTokens (Mode::dark, "nonexistent").accentId == "red");
     CHECK (nodeHueFor ("Space") == NodeHue::space);
     CHECK (nodeHueFor ("Cleanup") == NodeHue::cleanup);
     CHECK (nodeHueFor ("Internal") == NodeHue::io);

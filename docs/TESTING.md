@@ -225,7 +225,27 @@ sounds, and how the UI looks on your monitor. All of these are checked only by t
 | E8.4 | Add a **Subtract** node: A = Pitch Shift output, B = the Microphone | Only what the pitch shift changed is heard (B gain 100 %) | |
 | E8.5 | Select a node, **Switch off** | Grey dashed box with an **OFF** badge; the sound passes through unchanged; the node menu has no Delete button (right-click > Delete still works) | Only a blue outline |
 | E8.6 | Keyword "hello": say it five times, also cough and say "yellow" | Each try appears under **Heard recently** with Fired / Not sure enough / Too short / Not voice-like / Cooldown | Nothing listed |
-| E8.7 | Play music in Spotify; Mixer > **Add channel** > Input from an app > Spotify | Spotify is muted in the Windows volume mixer and heard through the app's output(s) once; a Reverb in its graph is heard | Heard twice; silence |
-| E8.8 | Untick **Mute app in Windows**, remove the channel, quit | Spotify plays normally again each time | Stays muted |
+| E8.7 | (Replaced in v0.6 by E9.2) | | |
+| E8.8 | (Replaced in v0.6 by E9.4) | | |
 | E8.9 | Main output = CABLE Input: Mixer > Main output > **Name the mic...** "VoiceChanger Mic", accept the UAC prompt | Discord's input list shows "VoiceChanger Mic (VB-Audio Virtual Cable)"; the Mixer row says so | |
 | E8.10 | Close the window | The app stays in the tray (notice the first time), the voice keeps working; tray > Quit exits; Settings > General can turn it off | App quits |
+
+## v0.6.0: Mixer rows, apps on channels, take over, studio look, soundboard favorites
+
+| # | Do | Expect | Bad |
+|---|---|---|---|
+| E9.1 | Open the app (existing settings) | Studio look: charcoal, LED meters, red accent; Mixer rows Master / IN 01 Microphone / OUT 01 Main output; no Voice tab; Ctrl+1..3 switch views | Old blue look; Voice tab |
+| E9.2 | Play music in Spotify: it appears in **Master**. Drag it onto *Main output* | Spotify is muted in the Windows volume mixer and heard in the virtual mic once, through Main output's graph (a Reverb there is heard on it) | Heard twice; silence; no reverb |
+| E9.3 | Drag Spotify onto a *Headphones* output channel, then back to Master | Heard only on the headphones, then normally through Windows again | Stays muted |
+| E9.4 | Master row: **Take over all audio**, play YouTube in a browser | The browser appears in Master with a green LED, is muted in Windows and plays on Master's device; Master's fader changes its volume. Turn it off: plays normally | Silence; stays muted |
+| E9.5 | With take over on, kill VoiceChanger in Task Manager, start it again | The apps it muted play normally again | Stay muted |
+| E9.6 | Move the Microphone row's fader and **M** | Volume after the graph changes; M mutes the mic (also the top-bar Mute) | |
+| E9.7 | Click a row, then the Graph tab | The Graph view edits that row's graph (row outlined in red) | Other channel |
+| E9.8 | Restart | Apps stay on their channels, take over and volumes come back | |
+| E9.9 | Soundboard: star two pads; edit one: pick an icon and a studio colour | The pads appear in **Favorites** at the top; the icon and colour show on the pad and survive a restart; new pads get an icon from their name ("Air horn" = megaphone) | |
+| E9.10 | Graph view | One bar: Graph menu, graph picker, Undo, Redo, Use on, Save as, status | Two bars |
+
+Automated: engine self-test **8e** (`--engine-selftest`) runs the app routing with the built-in
+test app `vc-test-tone.exe` (signal through a channel's graph, moving it, take over, relaunch, the
+muted list cleared on quit); vc_tests cover the studio palette, the accent migration, pad
+favorites / icons persistence and the automatic icon choice.

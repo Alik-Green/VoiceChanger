@@ -1,14 +1,106 @@
 #include "SoundboardPanel.h"
 #include "HotkeysPanel.h"
 
+#include "sound/PadIcon.h"
+#include "ui/components/PadIcons.h"
 #include "ui/theme/Theme.h"
 
 namespace vc::ui {
 
 juce::Colour padColour (int index)
 {
-    return col (Role::trackSoundboard).withRotatedHue ((float) index * metrics().padHueStep);
+    if (index >= 0 && index < 6)   // the v0.5 hues (existing pads keep their look)
+        return col (Role::trackSoundboard).withRotatedHue ((float) index * metrics().padHueStep);
+    // Stronger studio colours: red, orange, amber, yellow, lime, green, teal, cyan, blue, indigo, magenta, grey.
+    static constexpr juce::uint32 studio[] = { 0xFFE5484D, 0xFFF76B15, 0xFFFFB224, 0xFFF5D90A, 0xFF99D52A, 0xFF30A46C,
+                                               0xFF12A594, 0xFF05A2C2, 0xFF3E63DD, 0xFF6E56CF, 0xFFD6409F, 0xFF8B8D98 };
+    return juce::Colour (studio[(size_t) juce::jlimit (0, 11, index - 6) % 12]);
 }
+
+//==============================================================================
+/** Pad icon grid: "Auto" (picked from the name) and every embedded icon. */
+class IconPicker final : public juce::Component,
+                         public juce::TooltipClient
+{
+public:
+    std::string selected;          // "" = auto
+    juce::String padName;
+    std::function<void()> onChange;
+    static constexpr int cell = 24;
+
+    int cellsPerRow() const { return juce::jmax (1, getWidth() / cell); }
+    int idealHeight (int width) const
+    {
+        const int cols = juce::jmax (1, width / cell);
+        return ((int) padIcons().size() + 1 + cols - 1) / cols * cell;
+    }
+    juce::Rectangle<int> cellRect (int i) const
+    {
+        const int cols = cellsPerRow();
+        return { (i % cols) * cell, (i / cols) * cell, cell, cell };
+    }
+    int cellAt (juce::Point<int> p) const
+    {
+        const int i = (p.y / cell) * cellsPerRow() + p.x / cell;
+        return p.x < cellsPerRow() * cell && i >= 0 && i <= (int) padIcons().size() ? i : -1;
+    }
+    void paint (juce::Graphics& g) override
+    {
+        const auto& icons = padIcons();
+        for (int i = 0; i <= (int) icons.size(); ++i)
+        {
+            auto r = cellRect (i).toFloat().reduced (1.0f);
+            const bool sel = i == 0 ? selected.empty() : icons[(size_t) i - 1].id == selected;
+            if (sel || i == hover)
+            {
+                g.setColour (sel ? col (Role::accent).withAlpha (0.25f) : col (Role::hover));
+                g.fillRoundedRectangle (r, 4.0f);
+                if (sel)
+                {
+                    g.setColour (col (Role::accent));
+                    g.drawRoundedRectangle (r, 4.0f, 1.5f);
+                }
+            }
+            const auto id = i == 0 ? autoPadIcon (padName) : icons[(size_t) i - 1].id;
+            drawPadIcon (g, id, r.reduced (4.0f), i == 0 ? col (Role::textSecondary) : col (Role::text));
+            if (i == 0)
+            {
+                g.setColour (col (Role::accent));
+                g.setFont (Theme::get().mono (8.0f, true));
+                g.drawText ("A", r.removeFromBottom (9.0f).removeFromRight (8.0f), juce::Justification::centred);
+            }
+        }
+    }
+    void mouseMove (const juce::MouseEvent& e) override { setHover (cellAt (e.getPosition())); }
+    void mouseExit (const juce::MouseEvent&) override { setHover (-1); }
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        const int i = cellAt (e.getPosition());
+        if (i < 0 || ! e.mouseWasClicked())
+            return;
+        selected = i == 0 ? std::string() : padIcons()[(size_t) i - 1].id;
+        repaint();
+        if (onChange)
+            onChange();
+    }
+    juce::String getTooltip() override
+    {
+        if (hover == 0)
+            return "Automatic: picked from the sound's name";
+        return hover > 0 ? padIcons()[(size_t) hover - 1].label : juce::String();
+    }
+
+private:
+    void setHover (int i)
+    {
+        if (i != hover)
+        {
+            hover = i;
+            repaint();
+        }
+    }
+    int hover = -1;
+};
 
 void drawPeaks (juce::Graphics& g, const std::vector<std::pair<float, float>>& peaks, juce::Rectangle<float> area,
                 juce::Colour colour, double fromFraction, double toFraction)
@@ -209,14 +301,24 @@ public:
         name.setText (settings.name, false);
         name.setTextToShowWhenEmpty ("Name", col (Role::textDisabled));
         styleTextField (name);
-        name.onTextChange = [this] { settings.name = name.getText().substring (0, 200); };
+        name.onTextChange = [this]
+        {
+            settings.name = name.getText().substring (0, 200);
+            icons.padName = settings.name;
+            icons.repaint();
+        };
         name.setTitle ("Pad name");
         addAndMakeVisible (name);
 
         trim.onChange = [this] { updateLabels(); };
         addAndMakeVisible (trim);
-        for (auto* l : { &trimLabel, &gainLabel, &fadeInLabel, &fadeOutLabel, &modeLabel, &colourLabel })
+        for (auto* l : { &trimLabel, &gainLabel, &fadeInLabel, &fadeOutLabel, &modeLabel, &colourLabel, &iconLabel })
             addAndMakeVisible (l);
+        icons.selected = isPadIcon (settings.icon) ? settings.icon : std::string();
+        icons.padName = settings.name;
+        icons.onChange = [this] { settings.icon = icons.selected; };
+        icons.setTitle ("Icon");
+        addAndMakeVisible (icons);
 
         auto setupFader = [this] (Fader& f, double value, std::function<void (double)> apply)
         {
@@ -238,7 +340,7 @@ public:
         loop.onClick = [this] { settings.loop = loop.getToggleState(); };
         addAndMakeVisible (loop);
 
-        for (int i = 0; i < 6; ++i)
+        for (int i = 0; i < kPadColours; ++i)
         {
             auto* s = swatches.add (new Swatch (padColour (i), "Colour " + juce::String (i + 1)));
             s->setClickingTogglesState (false);
@@ -280,7 +382,9 @@ public:
         };
         addChildComponent (hotkey);
         addChildComponent (hotkeyLabel);
-        setSize (m.padEditorWidth, m.padEditorWaveHeight + m.inputHeight * 6 + m.captionHeight * 4 + m.space4 * 4);
+        setSize (m.padEditorWidth, m.padEditorWaveHeight - 30 + m.inputHeight * 6 + m.captionHeight * 4 + m.space4 * 4
+                                       + swatchRows() * 26 - m.inputHeight + m.space3
+                                       + icons.idealHeight (m.padEditorWidth - m.labelColumn - m.space6));
     }
 
     /** Shows the Hotkey row (when the main window can set global hotkeys). */
@@ -308,7 +412,7 @@ public:
         name.setBounds (top);
         r.removeFromTop (m.space3);
         trimLabel.setBounds (r.removeFromTop (m.captionHeight));
-        trim.setBounds (r.removeFromTop (m.padEditorWaveHeight));
+        trim.setBounds (r.removeFromTop (m.padEditorWaveHeight - 30));
         r.removeFromTop (m.space3);
 
         auto row = [&] (TextLabel& label, juce::Component& c)
@@ -329,16 +433,20 @@ public:
         mode.setBounds (modeLine.removeFromLeft (std::min (modeLine.getWidth(), mode.getIdealWidth())));
         r.removeFromTop (m.space3);
 
-        auto colourLine = r.removeFromTop (m.inputHeight);
-        colourLabel.setBounds (colourLine.removeFromLeft (m.labelColumn + m.space6));
-        stop.setBounds (colourLine.removeFromRight (stop.getIdealWidth()));
-        colourLine.removeFromRight (m.space2);
-        preview.setBounds (colourLine.removeFromRight (preview.getIdealWidth()));
-        for (auto* s : swatches)
+        auto colourLine = r.removeFromTop (swatchRows() * 26);
+        colourLabel.setBounds (colourLine.removeFromLeft (m.labelColumn + m.space6).removeFromTop (m.inputHeight));
         {
-            s->setBounds (colourLine.removeFromLeft (m.inputHeight).reduced (m.space0));
-            colourLine.removeFromLeft (m.space1);
+            auto buttons = colourLine.removeFromRight (stop.getIdealWidth() + m.space2 + preview.getIdealWidth()).removeFromTop (m.inputHeight);
+            stop.setBounds (buttons.removeFromRight (stop.getIdealWidth()));
+            buttons.removeFromRight (m.space2);
+            preview.setBounds (buttons);
         }
+        for (int i = 0; i < swatches.size(); ++i)
+            swatches[i]->setBounds (colourLine.getX() + (i % swatchesPerRow) * 26, colourLine.getY() + (i / swatchesPerRow) * 26, 24, 24);
+        r.removeFromTop (m.space3);
+        auto iconArea = r.removeFromTop (icons.idealHeight (r.getWidth() - m.labelColumn - m.space6));
+        iconLabel.setBounds (iconArea.removeFromLeft (m.labelColumn + m.space6).removeFromTop (m.inputHeight));
+        icons.setBounds (iconArea);
         if (hotkey.isVisible())
         {
             r.removeFromTop (m.space3);
@@ -367,7 +475,11 @@ private:
     TrimView trim;
     TextLabel trimLabel { {}, TextLabel::Style::caps }, gainLabel { {}, TextLabel::Style::body },
         fadeInLabel { {}, TextLabel::Style::body }, fadeOutLabel { {}, TextLabel::Style::body },
-        modeLabel { "Pressing again", TextLabel::Style::body }, colourLabel { "Colour", TextLabel::Style::body };
+        modeLabel { "Pressing again", TextLabel::Style::body }, colourLabel { "Colour", TextLabel::Style::body },
+        iconLabel { "Icon", TextLabel::Style::body };
+    IconPicker icons;
+    static constexpr int swatchesPerRow = 6;
+    static int swatchRows() { return (kPadColours + swatchesPerRow - 1) / swatchesPerRow; }
     Fader gain { true, -60.0, 12.0, 0.0, 0.1 }, fadeIn { true, 0.0, 5000.0, 0.0, 1.0 }, fadeOut { true, 0.0, 5000.0, 0.0, 1.0 };
     SegmentedControl mode { { "Restarts", "Adds a copy", "Stops" } };
     ToggleChip loop { "Loop", Icon::loop };
@@ -386,6 +498,8 @@ PadTile::PadTile (int n) : number (n)
     setRepaintsOnMouseActivity (true);
     menuButton.onClick = [this] { if (onMenu) onMenu(); };
     addAndMakeVisible (menuButton);
+    starButton.onClick = [this] { if (onFavorite) onFavorite(); };
+    addAndMakeVisible (starButton);
 }
 
 void PadTile::setInfo (const SoundboardEngine::PadInfo& i)
@@ -397,6 +511,8 @@ void PadTile::setInfo (const SoundboardEngine::PadInfo& i)
     if (changed)
     {
         setTitle (info.settings.name);
+        starButton.setIcon (info.settings.favorite ? Icon::starFilled : Icon::star);
+        starButton.setTooltip (info.settings.favorite ? "Remove from Favorites" : "Add to Favorites (pinned at the top)");
         setTooltip (info.settings.name + (stateText (info).isNotEmpty() ? " - " + stateText (info) : juce::String())
                     + (number <= 10 ? "\nKey " + juce::String (number % 10) : juce::String())
                     + "\nClick to play. Right-click for options.");
@@ -407,8 +523,11 @@ void PadTile::setInfo (const SoundboardEngine::PadInfo& i)
 void PadTile::resized()
 {
     const auto& m = metrics();
-    menuButton.setBounds (getLocalBounds().removeFromTop (m.iconButton).removeFromRight (m.iconButton).reduced (m.space0));
+    auto top = getLocalBounds().removeFromTop (m.iconButton);
+    menuButton.setBounds (top.removeFromRight (m.iconButton).reduced (m.space0));
+    starButton.setBounds (top.removeFromRight (m.iconButton).reduced (m.space0));
     menuButton.setVisible (! compact);
+    starButton.setVisible (! compact);
 }
 
 void PadTile::paint (juce::Graphics& g)
@@ -442,6 +561,20 @@ void PadTile::paint (juce::Graphics& g)
     }
 
     auto content = r.reduced ((float) m.space3, (float) m.space2);
+    const auto iconId = effectivePadIcon (info.settings.icon, info.settings.name);
+    if (compact)
+    {
+        // Favorites: icon + name.
+        auto box = content.removeFromLeft (content.getHeight()).reduced (2.0f);
+        g.setColour (ink.withAlpha (0.16f));
+        g.fillRoundedRectangle (box, m.radiusControl);
+        drawPadIcon (g, iconId, box.reduced (box.getWidth() * 0.2f), ink);
+        content.removeFromLeft ((float) m.space2);
+        g.setColour (ink);
+        g.setFont (th.small (true));
+        g.drawFittedText (info.settings.name, content.toNearestInt(), juce::Justification::centredLeft, 2, 1.0f);
+        return;
+    }
     auto header = content.removeFromTop ((float) m.captionHeight + (float) m.space1);
     if (number <= 10 && ! compact)
     {
@@ -454,12 +587,19 @@ void PadTile::paint (juce::Graphics& g)
         header.removeFromLeft ((float) m.space2);
     }
     if (! compact)
-        header.removeFromRight ((float) m.iconButton);
+        header.removeFromRight ((float) m.iconButton * 2.0f);
     g.setColour (ink);
     g.setFont (th.small (true));
     g.drawFittedText (info.settings.name, header.toNearestInt(), juce::Justification::centredLeft, 1, 1.0f);
 
     auto footer = compact ? juce::Rectangle<float>() : content.removeFromBottom ((float) m.captionHeight);
+    {
+        auto box = content.removeFromLeft (juce::jmin (content.getHeight(), 44.0f)).withSizeKeepingCentre (juce::jmin (content.getHeight(), 44.0f), juce::jmin (content.getHeight(), 44.0f));
+        g.setColour (ink.withAlpha (0.16f));
+        g.fillRoundedRectangle (box, m.radiusControl);
+        drawPadIcon (g, iconId, box.reduced (box.getWidth() * 0.22f), ink);
+        content.removeFromLeft ((float) m.space2);
+    }
     const auto status = stateText (info);
     if (status.isNotEmpty())
     {
@@ -546,6 +686,11 @@ SoundboardPanel::SoundboardPanel (SoundboardEngine& e, DialogHost& d) : engine (
     card.addAndMakeVisible (addButton);
     card.addAndMakeVisible (stopButton);
     card.addAndMakeVisible (hint);
+    favCaption.setColourRole ((int) Role::textSecondary);
+    favHint.setColourRole ((int) Role::textSecondary);
+    favHint.setText ("Star a sound to pin it here.");
+    card.addAndMakeVisible (favCaption);
+    card.addAndMakeVisible (favHint);
     viewport.setViewedComponent (&grid, false);
     viewport.setScrollBarsShown (true, false);
     card.addAndMakeVisible (viewport);
@@ -655,6 +800,7 @@ void SoundboardPanel::rebuild()
             const auto id = pads[i].settings.id;
             t->onPlay = [this, id] { engine.play (id); };
             t->onMenu = [this, id] { showPadMenu (id); };
+            t->onFavorite = [this, id] { toggleFavorite (id); };
             grid.addAndMakeVisible (t);
         }
         shownIds = ids;
@@ -662,6 +808,34 @@ void SoundboardPanel::rebuild()
     }
     for (size_t i = 0; i < pads.size(); ++i)
         tiles[(int) i]->setInfo (pads[i]);
+
+    // Favorites row (in pad order).
+    std::vector<std::string> favs;
+    for (auto& p : pads)
+        if (p.settings.favorite)
+            favs.push_back (p.settings.id);
+    if (favs != favIds)
+    {
+        favTiles.clear();
+        for (const auto& id : favs)
+        {
+            int number = 99;
+            for (size_t i = 0; i < pads.size(); ++i)
+                if (pads[i].settings.id == id)
+                    number = (int) i + 1;
+            auto* t = favTiles.add (new PadTile (number));
+            t->setCompact (true);
+            t->onPlay = [this, id] { engine.play (id); };
+            t->onMenu = [this, id] { showPadMenu (id); };
+            card.addAndMakeVisible (t);
+        }
+        favIds = favs;
+        resized();
+    }
+    for (int i = 0; i < favTiles.size(); ++i)
+        for (auto& p : pads)
+            if (p.settings.id == favIds[(size_t) i])
+                favTiles[i]->setInfo (p);
 
     int ready = 0, playing = 0;
     for (auto& p : pads)
@@ -684,6 +858,17 @@ void SoundboardPanel::tick()
     rebuild();
 }
 
+void SoundboardPanel::toggleFavorite (const std::string& id)
+{
+    if (auto pad = engine.getPad (id))
+    {
+        auto s = pad->settings;
+        s.favorite = ! s.favorite;
+        engine.updatePad (s);
+        rebuild();
+    }
+}
+
 void SoundboardPanel::showPadMenu (const std::string& id)
 {
     const auto pad = engine.getPad (id);
@@ -691,6 +876,7 @@ void SoundboardPanel::showPadMenu (const std::string& id)
         return;
     juce::PopupMenu menu;
     menu.addItem (1, "Edit...");
+    menu.addItem (6, pad->settings.favorite ? "Remove from Favorites" : "Add to Favorites");
     menu.addItem (2, "Relink file...");
     menu.addSeparator();
     const auto pads = engine.getPads();
@@ -711,6 +897,7 @@ void SoundboardPanel::showPadMenu (const std::string& id)
         if (r == 2) safe->relink (id);
         if (r == 3) safe->engine.movePad (id, index - 1);
         if (r == 4) safe->engine.movePad (id, index + 1);
+        if (r == 6) safe->toggleFavorite (id);
         if (r == 5)
             safe->dialogs.confirm ("Remove this sound?", "The pad is removed from the soundboard. The audio file itself is not deleted.",
                                    "Remove", [safe, id] { if (safe != nullptr) { safe->engine.removePad (id); safe->rebuild(); } }, true);
@@ -780,6 +967,30 @@ void SoundboardPanel::resized()
     addButton.setBounds (titleRow.removeFromRight (addButton.getIdealWidth()).withSizeKeepingCentre (addButton.getIdealWidth(), m.rowHeight));
 
     auto content = card.getContentBounds();
+    // Favorites: pinned at the top.
+    const bool showFavs = ! tiles.isEmpty();
+    favCaption.setVisible (showFavs);
+    favHint.setVisible (showFavs && favTiles.isEmpty());
+    if (showFavs)
+    {
+        auto capLine = content.removeFromTop (m.captionHeight);
+        favCaption.setBounds (capLine.removeFromLeft (juce::GlyphArrangement::getStringWidthInt (Theme::get().mono (m.fontSmall, true), favCaption.getText()) + m.space4));
+        favHint.setBounds (capLine);
+        content.removeFromTop (m.space1);
+        if (! favTiles.isEmpty())
+        {
+            const int fw = 168, fh = 48;
+            const int perRow = juce::jmax (1, (content.getWidth() + m.space2) / (fw + m.space2));
+            const int favRows = juce::jmin (2, (favTiles.size() + perRow - 1) / perRow);
+            auto area = content.removeFromTop (favRows * (fh + m.space2));
+            for (int i = 0; i < favTiles.size(); ++i)
+            {
+                favTiles[i]->setVisible (i < perRow * favRows);
+                favTiles[i]->setBounds (area.getX() + (i % perRow) * (fw + m.space2), area.getY() + (i / perRow) * (fh + m.space2), fw, fh);
+            }
+        }
+        content.removeFromTop (m.space2);
+    }
     hint.setBounds (content.removeFromTop (tiles.isEmpty() ? m.inputHeight * 2 : 0));
     viewport.setBounds (content);
 

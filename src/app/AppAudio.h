@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace vc::apps {
@@ -52,6 +53,12 @@ juce::String setAppMuted (const juce::String& exe, bool mute);
 juce::String setAppOutputDevice (const juce::String& exe, const juce::String& outputDevice);
 /** "Spotify.exe" -> "Spotify". */
 juce::String displayName (const juce::String& exe);
+/** Screenshots / self-tests: list() returns these instead of asking Windows,
+    and setAppMuted() does nothing (nullopt = back to Windows). */
+void setPreviewApps (std::optional<std::vector<AudioApp>> apps);
+/** "vc-test-tone.exe" is a built-in fake app on every platform: capturing it
+    gives a 440 Hz tone (self-tests of the app routing). */
+inline bool isTestApp (const juce::String& exe) { return exe.startsWithIgnoreCase ("vc-test-tone"); }
 
 /**
     Records one app (with its child processes) as float stereo at a fixed
@@ -77,6 +84,12 @@ public:
 private:
     struct Impl;
     std::unique_ptr<Impl> impl;
+    struct Tone;
+    std::unique_ptr<Tone> tone;
+    juce::String startTone (double sampleRate, Sink sink);
+    void stopTone();
+    bool toneRunning() const noexcept;
+    std::uint32_t tonePackets() const noexcept;
 };
 
 } // namespace vc::apps

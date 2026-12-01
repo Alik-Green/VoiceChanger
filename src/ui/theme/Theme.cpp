@@ -10,7 +10,7 @@ Theme& Theme::get()
     return instance;
 }
 
-Theme::Theme() : current (theme::makeTokens (theme::Mode::dark, "blue")) {}
+Theme::Theme() : current (theme::makeTokens (theme::Mode::dark, "red")) {}
 
 void Theme::set (theme::Mode mode, const juce::String& accentId, theme::Argb customAccent)
 {
@@ -80,11 +80,11 @@ juce::Font Theme::font (float size, bool bold) const
                                           bold ? juce::Font::bold : juce::Font::plain));
 }
 
-juce::Font Theme::mono (float size) const
+juce::Font Theme::mono (float size, bool bold) const
 {
     const auto& family = current.metrics.fontFamilyMono;
     return juce::Font (juce::FontOptions (family.empty() ? juce::Font::getDefaultMonospacedFontName() : juce::String (family),
-                                          size, juce::Font::plain));
+                                          size, bold ? juce::Font::bold : juce::Font::plain));
 }
 
 juce::Colour Theme::hoverOf (juce::Colour base) const noexcept

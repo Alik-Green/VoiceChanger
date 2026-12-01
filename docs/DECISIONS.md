@@ -488,7 +488,7 @@ the taps' phase relation drifts, so the sum swelled and cancelled at the grain r
 - Hotkeys: voice hotkeys assign to `out_1`; the edited graph is autosaved first, so nothing is
   lost (it used to be kept as "<name> (unsaved)").
 
-## D32. Input sends and apps as input channels (like SteelSeries Sonar)
+## D32. Input sends and apps as input channels (like SteelSeries Sonar) (app channels superseded by D35)
 
 - **Sends.** An input channel can be mixed into any output channel after that output's graph
   (`Channel::sendMask`, one bit per output slot, read by the audio thread; summed before the
@@ -536,3 +536,69 @@ the taps' phase relation drifts, so the sum swelled and cancelled at the grain r
   (`juce::SystemTrayIconComponent`, icon drawn in code). Click = open; right-click = Open, Mute
   mic, Bypass effects, Quit. A notice explains it the first time. Settings > General >
   "Keep running in the system tray" turns it off (then closing quits).
+
+## D35. Apps are assigned to channels; Master; take over (replaces D32's app channels)
+
+- **Model (like SteelSeries Sonar).** Every app belongs to one channel. Apps that aren't on a
+  channel belong to **Master**, a real channel row: volume, meter, graph, playback device. The
+  v0.5 model (an app as its own input channel with sends) is gone: the Mixer's rows are channels,
+  each with an *apps* box, and apps are dragged between rows.
+- **How, without a driver.** Sonar installs virtual sound cards per category and lets Windows
+  route each app there (per-app default device). We can't create devices (see D33), so an app on
+  a channel is **recorded** with WASAPI process loopback (D32's `ProcessCapture`, Windows 10
+  2004+) and **muted in Windows** (`ISimpleAudioVolume`; loopback still records a muted app), so
+  it is only heard through VoiceChanger. Each recorded app is a *tap* (max 16): a `ChannelInput`
+  on `app:<exe>` feeding its own `MonitorBridge`, pulled once per device block.
+- **Through the channel's graph.** A tap is mixed into the graph *input* of its channel: for an
+  input channel before its graph (with its device), for an output channel together with the
+  microphone (in_1) its graph hears. So an app on *Main output* goes through your voice graph
+  into the virtual mic; on *Headphones* through that channel's graph.
+- **Master.** The last output slot (`id "master"`), always present, can't be removed or be a
+  send target; its graph's input is only its apps (default graph: pass-through). While take over
+  is off Master's apps play normally through Windows and nothing is recorded.
+- **Take over all audio** (Master row toggle). Every playing app that isn't on a channel is
+  recorded into Master and muted in Windows; Master plays on its own device (the first real
+  output: not the main output, not a virtual cable, unless chosen). An app on a channel with
+  "also play normally" also goes to Master then. Off: Master's taps close and the apps are
+  unmuted. Muted exes are listed in `muted-apps.json` (next to `graph.json`): deleted on a clean
+  exit (everything unmuted), and a start that finds it unmutes them first (crash safety).
+- **Per-channel volume** (-60..+12 dB, after the graph and the sends; ramped, bit-exact at 0 dB)
+  and meter (after the volume). For the microphone channel the strip's mute is the mic mute.
+- **Rescan** of playing apps every 2 s (`apps::list()`); an assigned app that isn't running is
+  shown dimmed on its channel and picked up when it starts.
+- **Persistence.** `channels.json` (schema still 1) gains per-channel `gainDb` / `muted` and a top
+  level `apps: [{exe, channel, alsoMaster}]` and `takeOver`. A v0.5 file's app input channel
+  becomes a route to its first send (default the main output) with `alsoMaster = !muteApp`.
+- **Tests.** `vc-test-tone*.exe` are built-in fake apps on every platform (a 440 Hz tone through
+  the real `ChannelInput` / bridge path, nothing muted in Windows): engine self-test 8e assigns
+  one to a channel, checks its signal arrives after the graph, moves it, turns take over on and
+  off, relaunches, and checks the muted list is cleared on quit.
+
+## D36. Studio theme and the Mixer layout
+
+- The look follows a hardware mixer (the user's reference): neutral charcoal greys
+  (`window #141416`, `panel #1C1C1F`, `raised #252529`), **segmented LED meters** (green below
+  -12 dB, amber to -3 dB, red above; unlit segments are a dim version of their zone), vertical
+  faders with a light **cap and a red (accent) line**, bold monospace caps labels ("IN 01"), and a
+  red default accent ("Studio red", `#E5484D`). The selected channel row has a red outline and a
+  faint red tint. All of it is tokens; the WCAG contrast tests still cover every mode and accent.
+- Settings files without `ui.style` switch the old default accent (blue) to red once, so existing
+  users see the new look; a deliberately chosen accent is kept.
+- The **Voice view is removed**: effects are graph nodes, edited in the Graph view (one place, one
+  inspector). Ctrl+1..3 switch Mixer / Soundboard / Graph; a saved "voice" workspace opens the
+  Mixer.
+- The Graph view has **one bar**: Graph menu, graph picker, Undo / Redo, Use on, Save as, where it
+  runs, saved state.
+
+## D37. Soundboard favorites and icons
+
+- `PadSettings` gains `favorite` and `icon` (soundboard.json stays schema 1; missing = not a
+  favorite, automatic icon). Starred pads are repeated as compact tiles in a **Favorites** row at
+  the top of the Soundboard (pad order; keys 1-0 keep following the grid).
+- **Icons are embedded**, not fetched: 60 Lucide icons (ISC licence; lucide-static 1.85.0 pinned by
+  sha256 in `scripts/gen-pad-icons.py`, which generates `PadIconData.h`) drawn with JUCE's SVG
+  parser and recoloured. A free icon API would need network access at runtime and break offline
+  use. With no icon chosen, `autoPadIcon()` picks one from words in the pad's name ("Air horn" ->
+  megaphone, "Applause" -> hand; whole words, word starts from 4 letters), else a sound icon.
+- **18 colours**: the six v0.5 hues (existing pads keep their look) plus twelve stronger studio
+  colours.

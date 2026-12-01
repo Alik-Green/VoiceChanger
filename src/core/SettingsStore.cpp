@@ -88,6 +88,7 @@ juce::var SettingsStore::toVar (const AppSettings& a)
     ui->setProperty ("windowState", a.ui.windowState);
     ui->setProperty ("closeToTray", a.ui.closeToTray);
     ui->setProperty ("trayHintShown", a.ui.trayHintShown);
+    ui->setProperty ("style", a.ui.style);
 
     const auto& l = a.lastOpened;
     auto* last = new juce::DynamicObject();
@@ -210,6 +211,16 @@ AppSettings SettingsStore::fromVar (const juce::var& v)
         u.windowState  = ui.getProperty ("windowState", u.windowState).toString();
         u.closeToTray  = (bool) ui.getProperty ("closeToTray", u.closeToTray);
         u.trayHintShown = (bool) ui.getProperty ("trayHintShown", u.trayHintShown);
+        u.style        = (int) ui.getProperty ("style", 0);
+        if (u.style < 1)
+        {
+            // v0.6 restyle: the old default accent (blue) becomes the new default (studio red), once.
+            if (u.accent == "blue")
+                u.accent = "red";
+            u.style = 1;
+        }
+        if (! juce::StringArray { "mixer", "soundboard", "graph" }.contains (u.workspace))
+            u.workspace = "mixer";   // the Voice workspace is gone (v0.6)
         if (! juce::StringArray { "mixer", "voice", "soundboard", "graph" }.contains (u.workspace))
             u.workspace = "mixer";
         if (auto* arr = ui.getProperty ("toolbar", {}).getArray())

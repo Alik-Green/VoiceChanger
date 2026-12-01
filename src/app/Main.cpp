@@ -43,10 +43,9 @@
 #include "nodes/ParametricEqNode.h"
 #include "ui/MainComponent.h"
 #include "ui/panels/SoundboardPanel.h"
-#include "ui/panels/VoicePanel.h"
 #include "ui/panels/EffectInspector.h"
 #include "ui/panels/GraphEditor.h"
-#include "ui/panels/ChannelsPanel.h"
+#include "ui/panels/MixerPanel.h"
 #include "ui/theme/Theme.h"
 #include "ui/theme/VcLookAndFeel.h"
 #include "version.h"
@@ -446,6 +445,19 @@ private:
                 previewEngine.getSoundboard().addPad (missing);
                 previewEngine.getSoundboard().waitUntilIdle (10000);
                 previewEngine.getSoundboard().tick();
+                // Favorites and studio colours (v0.6).
+                auto& sb = previewEngine.getSoundboard();
+                int k = 0;
+                for (const auto& pad : sb.getPads())
+                {
+                    auto ps = pad.settings;
+                    ps.favorite = k == 0 || k == 2 || k == 3;
+                    ps.colour = 6 + (k * 5) % 12;
+                    sb.updatePad (ps);
+                    ++k;
+                }
+                sb.waitUntilIdle (10000);
+                sb.tick();
             }
             // The library shows a starter voice that's been changed ("Modified").
             previewEngine.getLibrary().setActiveId ("starter:deep_voice");
@@ -459,6 +471,11 @@ private:
                 cable.recordingDesc = "VoiceChanger Mic";
                 cable.interfaceName = "VB-Audio Virtual Cable";
                 vmic::setPreview (cable);
+                // Apps playing sound (no Windows calls): Spotify on the virtual mic, the rest on Master.
+                apps::setPreviewApps (std::vector<apps::AudioApp> { { "Spotify.exe", "Spotify", 1, true }, { "Discord.exe", "Discord", 2, true },
+                                                                    { "chrome.exe", "Google Chrome", 3, true }, { "RocketLeague.exe", "Rocket League", 4, true } });
+                previewEngine.rescanApps();
+                previewEngine.assignApp ("Spotify.exe", "out_1");
             }
             ui::MainComponent mc (previewEngine);
             mc.setPreviewMode (true);
@@ -480,11 +497,11 @@ private:
             {
                 UiSettings s;
                 s.themeMode = mode;
-                s.accent = juce::String (mode) == "light" ? "violet" : "blue";
+                s.accent = juce::String (mode) == "light" ? "violet" : "red";
                 mc.applyUiSettings (s, false);
                 mc.setPreviewMode (true);
-                for (auto w : { ui::MainComponent::Workspace::mixer, ui::MainComponent::Workspace::voice,
-                                ui::MainComponent::Workspace::soundboard, ui::MainComponent::Workspace::graph })
+                for (auto w : { ui::MainComponent::Workspace::mixer, ui::MainComponent::Workspace::soundboard,
+                                ui::MainComponent::Workspace::graph })
                 {
                     mc.setWorkspace (w, false);
                     save (juce::String (mode) + "_" + ui::MainComponent::workspaceId (w));
@@ -503,7 +520,7 @@ private:
             for (const auto* fx : { "pitch_shift_1", "compressor_1", "delay_1" })
             {
                 mc.selectVoiceEffect (fx);
-                save (juce::String ("dark_voice_") + fx);
+                save (juce::String ("dark_graph_fx_") + fx);
             }
             mc.selectVoiceEffect ("eq_1");
             mc.showSettings (ui::MainComponent::SettingsTab::audio);
@@ -540,8 +557,6 @@ private:
                 mc.setWorkspace (ui::MainComponent::Workspace::mixer, false);
                 mc.setPreviewMode (true);   // refreshes the status with the monitor on
                 save ("dark_mixer_monitor");
-                mc.setWorkspace (ui::MainComponent::Workspace::voice, false);
-                mc.selectVoiceEffect ("eq_1");
             }
             {
                 // Settings > Hotkeys with a simulated Windows backend: one combination
@@ -569,10 +584,6 @@ private:
             mc.showAbout();
             save ("dark_about_dialog");
             mc.closeDialogs();
-            mc.setWorkspace (ui::MainComponent::Workspace::voice, false);
-            mc.getVoicePanel()->showCatalogue();
-            save ("dark_effect_catalogue");
-            mc.closeDialogs();
             mc.setWorkspace (ui::MainComponent::Workspace::soundboard, false);
             mc.getSoundboardPanel()->tick();
             mc.getSoundboardPanel()->editPad ("pad_1");
@@ -595,8 +606,8 @@ private:
                 save ("dark_graph_editor");
                 ge->selectNode ("blend_1");
                 save ("dark_graph_blend");
-                mc.setWorkspace (ui::MainComponent::Workspace::voice, false);
-                save ("dark_voice_custom_graph");
+                mc.setWorkspace (ui::MainComponent::Workspace::mixer, false);
+                save ("dark_mixer_custom_graph");
                 mc.setWorkspace (ui::MainComponent::Workspace::graph, false);
                 auto& d = ge->getDocument();
                 const auto id = d.addNode ("reverb", 240.0f, 260.0f);
@@ -779,19 +790,20 @@ private:
                     previewEngine.setEditChannel ("out_1");
                     ge->refresh();
 
-                    const auto app = previewEngine.addChannel (true, "Spotify");
-                    previewEngine.setChannelDevice (app, AudioEngine::appSource ("Spotify.exe"));
-                    previewEngine.setChannelSend (app, "out_1", true);
-                    previewEngine.setChannelMuteApp (app, true);
+                    // Mixer with an extra output: Discord on the headphones, Master taking over the rest.
                     const auto phones = previewEngine.addChannel (false, "Headphones");
-                    previewEngine.setChannelSend (app, phones, true);
-                    if (auto* cp = mc.getChannelsPanel())
-                        cp->setPreview ({ "Spotify.exe", "Discord.exe", "chrome.exe" }, vmic::find ({}));
+                    previewEngine.setChannelDevice (phones, "Headphones (USB Audio)");
+                    previewEngine.assignApp ("Discord.exe", phones);
+                    previewEngine.setChannelGain (phones, -6.0f);
                     mc.setWorkspace (ui::MainComponent::Workspace::mixer, false);
-                    if (auto* cp = mc.getChannelsPanel())
-                        cp->tick();
+                    mc.setPreviewMode (true);
                     save ("dark_mixer_channels");
-                    previewEngine.removeChannel (app);
+                    previewEngine.setChannelDevice (AudioEngine::masterId, "Speakers (Realtek(R) Audio)");
+                    previewEngine.setTakeOver (true);
+                    mc.setPreviewMode (true);
+                    save ("dark_mixer_take_over");
+                    previewEngine.setTakeOver (false);
+                    previewEngine.assignApp ("Discord.exe", {});
                     previewEngine.removeChannel (phones);
                     mc.setWorkspace (ui::MainComponent::Workspace::graph, false);
                 }

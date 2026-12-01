@@ -273,6 +273,7 @@ if(VC_BUILD_APP)
     src/ui/components/Catalogue.cpp
     src/ui/components/Tracks.cpp
     src/ui/components/Chrome.cpp
+    src/ui/components/PadIcons.cpp
     src/ui/panels/DevicePanel.cpp
     src/ui/panels/MonitorPanel.cpp
     src/ui/panels/HotkeysPanel.cpp
@@ -280,9 +281,8 @@ if(VC_BUILD_APP)
     src/ui/panels/GraphEditor.cpp
     src/ui/panels/SettingsPanel.cpp
     src/ui/panels/SettingsDialog.cpp
-    src/ui/panels/VoicePanel.cpp
     src/ui/panels/LibraryStrip.cpp
-    src/ui/panels/ChannelsPanel.cpp
+    src/ui/panels/MixerPanel.cpp
     src/ui/panels/SoundboardPanel.cpp
     src/ui/panels/EffectInspector.cpp
   )

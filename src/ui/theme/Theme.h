@@ -48,7 +48,7 @@ public:
     juce::Font display (bool bold = true) const { return font (current.metrics.fontDisplay, bold); }
     juce::Font tiny (bool bold = false) const { return font (current.metrics.fontTiny, bold); }
     /** Monospaced font (reports, logs). */
-    juce::Font mono (float size) const;
+    juce::Font mono (float size, bool bold = false) const;
     juce::Font mono() const { return mono (current.metrics.fontSmall); }
 
     /** Hue of a node category (NodeRegistry category name: "EQ", "Space", ...). */

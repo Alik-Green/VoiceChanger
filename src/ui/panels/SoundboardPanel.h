@@ -35,6 +35,7 @@ public:
 
     std::function<void()> onPlay;
     std::function<void()> onMenu;
+    std::function<void()> onFavorite;
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -50,6 +51,7 @@ private:
     int number;
     bool compact = false, pressed = false;
     IconButton menuButton { Icon::more, "Pad options" };
+    IconButton starButton { Icon::star, "Add to Favorites" };
 };
 
 /**
@@ -93,6 +95,7 @@ public:
 private:
     void rebuild();
     void showPadMenu (const std::string& id);
+    void toggleFavorite (const std::string& id);
     void chooseFiles();
     void relink (const std::string& id);
 
@@ -105,6 +108,9 @@ private:
     juce::Viewport viewport;
     juce::Component grid;
     juce::OwnedArray<PadTile> tiles;
+    TextLabel favCaption { "FAVORITES", TextLabel::Style::caps }, favHint { {}, TextLabel::Style::small };
+    juce::OwnedArray<PadTile> favTiles;   // compact copies of the starred pads
+    std::vector<std::string> favIds;
     std::vector<std::string> shownIds;
     bool dragOver = false;
     std::unique_ptr<juce::FileChooser> chooser;

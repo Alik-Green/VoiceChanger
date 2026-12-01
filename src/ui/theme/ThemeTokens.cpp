@@ -21,18 +21,19 @@ Argb pack (int a, int r, int g, int b) noexcept
 Palette darkPalette()
 {
     Palette p {};
-    p.window = rgb (0x17181C);
-    p.panel = rgb (0x1F2127);
-    p.raised = rgb (0x272A31);
-    p.hover = rgb (0x30343C);
-    p.divider = rgb (0x343842);
-    p.text = rgb (0xE8EAEF);
-    p.textSecondary = rgb (0x9AA0AC);
-    p.textDisabled = rgb (0x5C616C);
-    p.success = rgb (0x3DD68C);
-    p.warning = rgb (0xF5B73B);
-    p.danger = rgb (0xFF5D5D);
-    p.meterBackground = rgb (0x121317);
+    // "Studio" charcoal (v0.6): neutral greys like hardware, LED green / amber / red.
+    p.window = rgb (0x141416);
+    p.panel = rgb (0x1C1C1F);
+    p.raised = rgb (0x252529);
+    p.hover = rgb (0x2E2E33);
+    p.divider = rgb (0x2F2F35);
+    p.text = rgb (0xEDEDEF);
+    p.textSecondary = rgb (0x9C9CA4);
+    p.textDisabled = rgb (0x5A5A62);
+    p.success = rgb (0x34C759);
+    p.warning = rgb (0xF5B800);
+    p.danger = rgb (0xFF5A52);
+    p.meterBackground = rgb (0x0E0E10);
     return p;
 }
 
@@ -77,6 +78,7 @@ Palette highContrastPalette()
 const std::vector<AccentPreset>& accentPresets()
 {
     static const std::vector<AccentPreset> presets {
+        { "red", "Studio red", rgb (0xE5484D), rgb (0xC42B2B) },
         { "blue", "Blue", rgb (0x5B8CFF), rgb (0x2F6BEB) },
         { "violet", "Violet", rgb (0x9B7BFF), rgb (0x7048E8) },
         { "teal", "Teal", rgb (0x2EC4B6), rgb (0x0B7A70) },
@@ -100,7 +102,7 @@ Tokens makeTokens (Mode mode, const std::string& accentId, Argb customAccent)
 
     if (accent == 0 && accentId == "custom")
         accent = customAccent | 0xFF000000u;
-    t.accentId = accent != 0 ? accentId : "blue";
+    t.accentId = accent != 0 ? accentId : "red";
     if (accent == 0)
         accent = mode == Mode::light ? accentPresets()[0].light : accentPresets()[0].dark;
 

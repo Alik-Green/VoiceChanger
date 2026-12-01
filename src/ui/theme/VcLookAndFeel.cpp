@@ -200,7 +200,7 @@ void VcLookAndFeel::drawTickBox (juce::Graphics& g, juce::Component& c, float x,
 //==============================================================================
 int VcLookAndFeel::getSliderThumbRadius (juce::Slider& s)
 {
-    return s.isHorizontal() || s.isVertical() ? 7 : 0;
+    return s.isVertical() ? 10 : s.isHorizontal() ? 7 : 0;   // vertical: half the fader cap
 }
 
 juce::Label* VcLookAndFeel::createSliderTextBox (juce::Slider& s)
@@ -223,6 +223,43 @@ void VcLookAndFeel::drawLinearSlider (juce::Graphics& g, int x, int y, int width
 
     const bool horizontal = style == juce::Slider::LinearHorizontal;
     const auto accent = s.isEnabled() ? s.findColour (juce::Slider::trackColourId) : col (Role::textDisabled);
+    if (! horizontal)
+    {
+        // Hardware fader: a dark slot with dB ticks and a light cap with a red
+        // (accent) line, like a mixing desk.
+        juce::Rectangle<float> area ((float) x, (float) y, (float) width, (float) height);
+        const float capH = juce::jlimit (12.0f, 20.0f, area.getWidth() * 0.55f);
+        const float capW = juce::jmin (area.getWidth() - 2.0f, 30.0f);
+        auto slot = area.withSizeKeepingCentre (4.0f, area.getHeight());
+        g.setColour (col (Role::meterBackground));
+        g.fillRoundedRectangle (slot, 2.0f);
+        g.setColour (col (Role::divider));
+        for (double v : { 12.0, 0.0, -12.0, -24.0, -36.0, -48.0 })
+            if (v >= s.getMinimum() && v <= s.getMaximum())
+            {
+                const float ty = (float) s.getPositionOfValue (v);
+                const float w = v == 0.0 ? capW * 0.5f : capW * 0.32f;
+                g.fillRect (slot.getCentreX() - w, ty - 0.5f, w * 2.0f, 1.0f);
+            }
+        auto cap = juce::Rectangle<float> (capW, capH).withCentre ({ slot.getCentreX(), sliderPos });
+        g.setColour (juce::Colours::black.withAlpha (0.35f));
+        g.fillRoundedRectangle (cap.translated (0.0f, 1.5f), 3.0f);
+        const bool active = s.isMouseOverOrDragging() && s.isEnabled();
+        const auto light = Theme::get().mode() == theme::Mode::light ? juce::Colour (0xFFFFFFFF) : juce::Colour (0xFFDADADF);
+        const auto face = s.isEnabled() ? (active ? light.brighter (0.2f) : light) : col (Role::textDisabled);
+        g.setGradientFill (juce::ColourGradient (face, cap.getTopLeft(), face.darker (0.18f), cap.getBottomLeft(), false));
+        g.fillRoundedRectangle (cap, 3.0f);
+        g.setColour (juce::Colours::black.withAlpha (0.25f));
+        g.drawRoundedRectangle (cap.reduced (0.5f), 3.0f, 1.0f);
+        g.setColour (s.isEnabled() ? col (Role::accent) : col (Role::panel));
+        g.fillRect (cap.withSizeKeepingCentre (cap.getWidth() * 0.62f, 2.0f));
+        if (s.hasKeyboardFocus (false))
+        {
+            g.setColour (col (Role::focus));
+            g.drawRoundedRectangle (cap.expanded (2.5f), 4.0f, 1.5f);
+        }
+        return;
+    }
     const float thickness = 4.0f;
     juce::Rectangle<float> area ((float) x, (float) y, (float) width, (float) height);
 

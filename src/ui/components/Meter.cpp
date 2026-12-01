@@ -60,35 +60,31 @@ void Meter::mouseDown (const juce::MouseEvent&)
 
 void Meter::paintBar (juce::Graphics& g, juce::Rectangle<float> r, const Channel& ch) const
 {
-    const float rad = juce::jmin (2.0f, juce::jmin (r.getWidth(), r.getHeight()) * 0.5f);
-    g.setColour (col (Role::meterBackground));
-    g.fillRoundedRectangle (r, rad);
-
+    // Segmented LEDs (green to -12 dB, amber to -3 dB, red above), unlit
+    // segments a dim version of their zone colour, like a hardware meter.
     const bool vertical = orientation == Orientation::vertical;
-    const float p = proportion (ch.displayDb);
-    if (p > 0.0f)
+    g.setColour (col (Role::meterBackground));
+    g.fillRoundedRectangle (r, 1.5f);
+    const float length = vertical ? r.getHeight() : r.getWidth();
+    const float thick = vertical ? r.getWidth() : r.getHeight();
+    // Chunky, almost square blocks like a hardware LED ladder.
+    const float seg = thick < 5.0f ? 3.0f : juce::jlimit (3.0f, 9.0f, juce::jmin (thick * 0.75f, length / 14.0f));
+    const float gap = seg >= 6.0f ? 3.0f : seg >= 4.0f ? 2.0f : 1.0f;
+    const int count = juce::jmax (1, (int) ((length + gap) / (seg + gap)));
+    const float step = (length + gap) / (float) count;
+    const float lit = proportion (ch.displayDb) * (float) count;
+    const int holdSeg = ch.holdDb > floorDb ? juce::jlimit (0, count - 1, (int) (proportion (ch.holdDb) * (float) count)) : -1;
+    const bool hc = Theme::get().mode() == theme::Mode::highContrast;
+    for (int i = 0; i < count; ++i)
     {
-        auto lit = vertical ? r.withTop (r.getBottom() - r.getHeight() * p) : r.withWidth (r.getWidth() * p);
-        // Gradient across the three zones, positioned by dB so colours are stable.
-        const auto start = vertical ? r.getBottomLeft() : r.getTopLeft();
-        const auto end = vertical ? r.getTopLeft() : r.getTopRight();
-        juce::ColourGradient grad (col (Role::success), start, col (Role::danger), end, false);
-        grad.addColour (proportion (-12.0f), col (Role::success));
-        grad.addColour (proportion (-6.0f), col (Role::warning));
-        grad.addColour (proportion (-3.0f), col (Role::warning));
-        grad.addColour (proportion (-1.0f), col (Role::danger));
-        g.setGradientFill (grad);
-        g.fillRoundedRectangle (lit, rad);
-    }
-
-    if (ch.holdDb > floorDb)
-    {
-        const float hp = proportion (ch.holdDb);
-        g.setColour (ch.holdDb > -1.0f ? col (Role::danger) : col (Role::text).withAlpha (0.75f));
-        if (vertical)
-            g.fillRect (r.getX(), r.getBottom() - r.getHeight() * hp - 1.0f, r.getWidth(), 1.5f);
-        else
-            g.fillRect (r.getX() + r.getWidth() * hp - 1.0f, r.getY(), 1.5f, r.getHeight());
+        const float db = floorDb + (-floorDb) * ((float) i + 0.5f) / (float) count;
+        const auto zone = db > -3.0f ? col (Role::danger) : db > -12.0f ? col (Role::warning) : col (Role::success);
+        const bool on = (float) i < lit || i == holdSeg;
+        g.setColour (on ? zone : zone.withAlpha (hc ? 0.22f : 0.12f));
+        const float a = (float) i * step;
+        auto cell = vertical ? juce::Rectangle<float> (r.getX(), r.getBottom() - a - (step - gap), thick, step - gap)
+                             : juce::Rectangle<float> (r.getX() + a, r.getY(), step - gap, thick);
+        g.fillRoundedRectangle (cell, juce::jmin (1.0f, (step - gap) * 0.3f));
     }
 }
 
