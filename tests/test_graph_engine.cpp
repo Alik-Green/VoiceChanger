@@ -636,28 +636,29 @@ TEST (blend_and_offset_nodes_behave)
     for (int i = 0; i < 64; ++i)
         CHECK_NEAR (b.ol[(size_t) i], b.l[(size_t) i] * std::pow (10.0f, -6.0f / 20.0f), 1e-3);
 
-    // Time offset: creative delay, never latency, never compensated.
-    NodeGraph h;
-    h.addNode ("in", "input");
-    h.addNode ("offset_1", "offset");
-    h.findNode ("offset_1")->params["time_ms"] = 1.0f;   // 48 samples
-    h.addNode ("out", "output");
-    h.connect ("in", 0, "offset_1", 0);
-    h.connect ("offset_1", 0, "out", 0);
+    // The removed Time offset node loads as a Delay at Repeats 0 / Mix 100 %:
+    // the same plain delayed copy, creative delay, never latency.
+    const auto legacy = NodeGraph::fromJson (R"({"schemaVersion":3,"nodes":[
+        {"id":"in","type":"input"},{"id":"offset_1","type":"offset","params":{"time_ms":1.0}},
+        {"id":"out","type":"output"}],
+        "connections":[{"from":"in:out0","to":"offset_1:in0"},{"from":"offset_1:out0","to":"out:in0"}]})");
+    CHECK (legacy.has_value());
+    if (! legacy)
+        return;
+    const auto* migrated = legacy->findNode ("offset_1");
+    CHECK (migrated != nullptr && migrated->type == "delay");
+    CHECK_NEAR (migrated->params.at ("mix"), 100.0, 0.0);
+    CHECK_NEAR (migrated->params.at ("feedback"), 0.0, 0.0);
+    CHECK (builtinNodeRegistry().find ("offset") == nullptr);
     GraphRuntime rt2;
     rt2.prepare (48000.0, 64);
-    CHECK (rt2.setGraph (h).empty());
+    CHECK (rt2.setGraph (*legacy).empty());
     CHECK_EQ (rt2.getLatencySamples(), 0);
     CHECK_EQ (rt2.getNode ("offset_1")->getCreativeDelaySamples(), 48);
+    runImpulses (rt2, 40);   // settle (the first plan's start-up)
     const auto out = runImpulses (rt2, 3);
     for (int i = 64; i < 192; ++i)
-        CHECK_NEAR (out[(size_t) i], ((i - 48) % 64) == 8 ? 1.0f : 0.0f, 1e-6);
-
-    // Bypassed: skipped (bit-exact), and the line restarts empty afterwards.
-    rt2.getNode ("offset_1")->setBypassed (true);
-    std::fill (b.ol.begin(), b.ol.end(), 0.0f);
-    rt2.process (b.in, 2, b.out, 2, 64);
-    CHECK (b.ol == b.l);
+        CHECK_NEAR (out[(size_t) i], ((i - 48) % 64) == 8 ? 1.0f : 0.0f, 1e-4);
 }
 
 TEST (overload_policy_flags_sustained_load_and_recovers_with_hysteresis)

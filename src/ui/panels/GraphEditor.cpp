@@ -1376,6 +1376,9 @@ public:
                         }
                     sub.addSeparator();
                 }
+                sub.addItem (special ("newsub", Icon::plus, hue, "New empty subgraph...",
+                                      "Make your own: a box with its own nodes inside (opens it)"));
+                names.add ("New empty subgraph");
                 const auto& root = editor.doc.graph();
                 bool header = false;
                 for (const auto& d : root.subgraphs)
@@ -1439,6 +1442,8 @@ public:
                                     safe->showSearch (at);
                                 else if (choice == "paste")
                                     safe->pasteAt (at);
+                                else if (choice == "newsub")
+                                    ed.newEmptySubgraph (world);
                                 else if (choice.rfind ("node:", 0) == 0)
                                     ed.addNodeAt (choice.substr (5), world);
                                 else if (choice.rfind ("def:", 0) == 0 || choice.rfind ("tpl:", 0) == 0)
@@ -1603,10 +1608,10 @@ GraphEditor::GraphEditor (AudioEngine& e, DialogHost& d) : engine (e), dialogs (
     undoButton.setTooltip ("Undo (Ctrl+Z)");
     redoButton.setTooltip ("Redo (Ctrl+Y)");
     templatesButton.setTooltip ("Start from a ready-made graph (undoable)");
-    importButton.setTooltip ("Load a graph from a JSON file");
-    exportButton.setTooltip ("Save this graph as a JSON file");
-    arrangeButton.setTooltip ("Line the nodes up in columns by signal flow");
-    fitButton.setTooltip ("Show the whole graph (F)");
+    importButton.setTooltip ("Import: load a graph from a JSON file");
+    exportButton.setTooltip ("Export: save this graph as a JSON file");
+    arrangeButton.setTooltip ("Arrange: line the nodes up in columns by signal flow");
+    fitButton.setTooltip ("Fit: show the whole graph (F)");
     addButton.setTooltip ("Add a node (or right-click the canvas)");
     newButton.setTooltip ("Start over: clear the graph or begin from the simple chain (undoable)");
     addButton.onClick = [this]
@@ -1657,9 +1662,28 @@ GraphEditor::GraphEditor (AudioEngine& e, DialogHost& d) : engine (e), dialogs (
         updateToolbar();
     };
     deleteButton.onClick = [this] { canvas->deleteSelection(); };
+    subgraphButton.setTooltip ("Make your own subgraph: a new empty one, or from the selected nodes (Ctrl+G)");
+    subgraphButton.onClick = [this] { showSubgraphMenu(); };
     for (auto* b : std::initializer_list<juce::Component*> { &addButton, &newButton, &undoButton, &redoButton, &templatesButton,
-                                                            &importButton, &exportButton, &arrangeButton, &fitButton })
+                                                            &importButton, &exportButton, &arrangeButton, &fitButton, &subgraphButton })
         addAndMakeVisible (b);
+
+    // Channels (D30): one graph per input and output channel.
+    channelTabs.setTitle ("Channel");
+    channelTabs.onChange = [this] (int i)
+    {
+        if (i >= 0 && i < (int) channelIds.size())
+            switchChannel (channelIds[(size_t) i]);
+    };
+    addChannelButton.setTooltip ("Add an input channel (another microphone or line in) or an output channel (another device), each with its own graph");
+    addChannelButton.onClick = [this] { showAddChannelMenu(); };
+    channelMenuButton.setTooltip ("This channel's device, name, or remove it");
+    channelMenuButton.onClick = [this] { showChannelMenu(); };
+    channelStatus.setColourRole ((int) Role::textSecondary);
+    for (auto* c : std::initializer_list<juce::Component*> { &channelCaption, &channelTabs, &addChannelButton, &channelMenuButton, &channelStatus })
+        addAndMakeVisible (c);
+    channelShown = engine.getEditChannel();
+    updateChannels();
 
     const auto live = engine.getGraphSnapshot();
     doc.reset (live);
@@ -1717,6 +1741,7 @@ void GraphEditor::undoRedo (bool redo)
 
 void GraphEditor::enterSubgraph (const std::string& instanceId)
 {
+    flushTextSettings();
     if (! doc.enterSubgraph (instanceId))
         return;
     selection.clear();
@@ -1729,6 +1754,7 @@ void GraphEditor::enterSubgraph (const std::string& instanceId)
 
 void GraphEditor::leaveSubgraphTo (int level)
 {
+    flushTextSettings();
     bool any = false;
     while ((int) doc.scopePath().size() > juce::jmax (0, level) && doc.exitSubgraph())
         any = true;
@@ -1755,6 +1781,23 @@ std::string GraphEditor::runtimeId (const std::string& viewId) const
 
 void GraphEditor::refresh()
 {
+    if (engine.getEditChannel() != channelShown)
+    {
+        // Another channel's graph (picked here, or by a voice hotkey): start over on it.
+        channelShown = engine.getEditChannel();
+        const auto g = engine.getGraphSnapshot();
+        doc.reset (g);
+        lastApplied = g;
+        issues = GraphRules::check (g);
+        applyError.clear();
+        selection.clear();
+        canvas->selectedWire.reset();
+        canvas->userMovedView = false;
+        updateToolbar();
+        updateInspector();
+        canvas->fit();
+    }
+    updateChannels();
     const auto live = engine.getGraphSnapshot();
     if (! sameLayout (live, lastApplied))
     {
@@ -1916,7 +1959,9 @@ void GraphEditor::updateInspector()
                    "An input takes one wire (a new one replaces it); mix signals with Add or Blend. Dashed wires carry triggers "
                    "(\"when this happens\") to actions (\"do that\").\n\n"
                    "Right-click empty space, Add node or Ctrl+F (search) to add a node. Shift+drag selects several; Ctrl+C / Ctrl+V copy and paste, "
-                   "Ctrl+G makes a subgraph. Drag empty space to move around, mouse wheel to zoom, F to fit.";
+                   "Ctrl+G makes a subgraph. Drag empty space to move around, mouse wheel to zoom, F to fit.\n\n"
+                   "Your own subgraphs: Subgraph > New empty subgraph (or Ctrl+G on selected nodes). "
+                   "Each input and output channel has its own graph: pick it in the row at the top.";
         nodeInfo.setText (help);
         inspector->setNode (nullptr);
         inspector->setVisible (false);
@@ -1980,6 +2025,13 @@ void GraphEditor::buildNodeExtras (const NodeSpec* spec, const std::shared_ptr<I
 
     // Rebuilt only when the selection moves to another node, never from a
     // field's own callback (that would delete the field while it runs).
+    // Unsaved typing is saved first (the commit re-enters here and rebuilds).
+    if (! textSettings.empty() && ! flushingText)
+    {
+        flushTextSettings();
+        if (extrasFor == id)
+            return;
+    }
     textSettings.clear();
     fireButton.reset();
     recordButton.reset();
@@ -1995,6 +2047,7 @@ void GraphEditor::buildNodeExtras (const NodeSpec* spec, const std::shared_ptr<I
         { "trig_match", "sound", "Reference sound file", "a short WAV / MP3 / FLAC, or record one below", "Choose file..." },
         { "act_sound", "pad", "Soundboard pad", "name of a pad", "Pick pad..." },
         { "act_notify", "message", "Message", "shown as a notification", nullptr },
+        { "input", "channel", "Input channel", "empty = this graph's own input", "Pick channel..." },
         { "sub_in", "name", "Port name", "e.g. Voice, Sidechain, Trigger", nullptr },
         { "sub_out", "name", "Port name", "e.g. Wet, Trigger", nullptr },
     };
@@ -2003,6 +2056,7 @@ void GraphEditor::buildNodeExtras (const NodeSpec* spec, const std::shared_ptr<I
         if (spec->type != t.type)
             continue;
         auto ts = std::make_unique<TextSetting>();
+        ts->nodeId = id;
         ts->prop = t.prop;
         ts->caption = std::make_unique<TextLabel> (t.caption, TextLabel::Style::small);
         ts->caption->setColourRole ((int) Role::textSecondary);
@@ -2026,6 +2080,33 @@ void GraphEditor::buildNodeExtras (const NodeSpec* spec, const std::shared_ptr<I
             auto* pickRaw = ts->pick.get();
             if (spec->type == "act_sound")
                 ts->pick->onClick = [this, nodeId, pickRaw] { choosePad (pickRaw, nodeId); };
+            else if (spec->type == "input")
+                ts->pick->onClick = [this, nodeId, pickRaw]
+                {
+                    // Input channels (D30): "" = the graph's own input.
+                    juce::PopupMenu menu;
+                    std::vector<std::string> ids { std::string() };
+                    const auto* n = doc.view().findNode (nodeId);
+                    const auto current = n != nullptr && n->props.count ("channel") != 0 ? n->props.at ("channel") : std::string();
+                    menu.addItem (1, "This graph's own input", true, current.empty() || current == "in_1");
+                    for (const auto& c : engine.getChannels())
+                        if (c.input && ! c.main)
+                        {
+                            ids.push_back (c.id);
+                            menu.addItem ((int) ids.size(), c.name + "  (input channel " + juce::String (c.id.substr (3)) + ")",
+                                          true, current == c.id);
+                        }
+                    if (ids.size() == 1)
+                        menu.addItem (-1, "Add input channels with \"Add channel\" above", false, false);
+                    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (pickRaw),
+                                        [safe = juce::Component::SafePointer<GraphEditor> (this), ids, nodeId] (int r)
+                                        {
+                                            if (safe == nullptr || r <= 0 || r > (int) ids.size())
+                                                return;
+                                            if (safe->doc.setTextProperty (nodeId, "channel", ids[(size_t) r - 1]))
+                                                safe->commit();
+                                        });
+                };
             else
                 ts->pick->onClick = [this, nodeId] { chooseSoundFile (nodeId); };
             inspectorCard.addAndMakeVisible (*ts->pick);
@@ -2060,6 +2141,20 @@ void GraphEditor::buildNodeExtras (const NodeSpec* spec, const std::shared_ptr<I
         openSubgraphButton->onClick = [this, nodeId = id] { enterSubgraph (nodeId); };
         inspectorCard.addAndMakeVisible (*openSubgraphButton);
     }
+}
+
+void GraphEditor::flushTextSettings()
+{
+    if (flushingText)
+        return;
+    const juce::ScopedValueSetter<bool> guard (flushingText, true);
+    bool changed = false;
+    for (auto& t : textSettings)
+        if (doc.view().findNode (t->nodeId) != nullptr
+            && doc.setTextProperty (t->nodeId, t->prop, t->field->getText().trim().toStdString()))
+            changed = true;
+    if (changed)
+        commit();   // may rebuild textSettings (re-entrant updateInspector): nothing is touched after this
 }
 
 void GraphEditor::recordReference()
@@ -2443,11 +2538,44 @@ void GraphEditor::resized()
 {
     const auto& m = metrics();
     auto r = getLocalBounds();
+    {
+        // Channel row: which channel's graph this is.
+        auto row = r.removeFromTop (m.rowHeight);
+        r.removeFromTop (m.space2);
+        channelCaption.setBounds (row.removeFromLeft (juce::GlyphArrangement::getStringWidthInt (Theme::get().body(), channelCaption.getText()) + m.space2));
+        const int menuW = channelMenuButton.getIdealWidth(), addW = addChannelButton.getIdealWidth();
+        const int tabsW = juce::jmin (channelTabs.getIdealWidth(), juce::jmax (channelTabs.getMinimumWidth(), row.getWidth() - menuW - addW - m.space2 * 3 - 160));
+        channelTabs.setBounds (row.removeFromLeft (tabsW));
+        row.removeFromLeft (m.space2);
+        addChannelButton.setBounds (row.removeFromLeft (addW));
+        row.removeFromLeft (m.space1);
+        channelMenuButton.setBounds (row.removeFromLeft (menuW));
+        row.removeFromLeft (m.space3);
+        channelStatus.setBounds (row);
+    }
     auto bar = r.removeFromTop (m.rowHeight);
     r.removeFromTop (m.space2);
     saveButton.setBounds (bar.removeFromRight (saveButton.getIdealWidth()));
+    {
+        // Narrow window: the least-used buttons become icons (their tooltips keep the names).
+        const std::pair<PushButton*, const char*> shrinkable[] = { { &fitButton, "Fit" }, { &arrangeButton, "Arrange" },
+                                                                   { &exportButton, "Export" }, { &importButton, "Import" } };
+        for (auto& [b, label] : shrinkable)
+            b->setButtonText (label);
+        auto needed = [&]
+        {
+            int w = m.space3 * 5 + m.space1 * 5;
+            for (auto* b : { &addButton, &newButton, &undoButton, &redoButton, &templatesButton, &importButton, &exportButton,
+                             &arrangeButton, &fitButton, &subgraphButton })
+                w += b->getIdealWidth();
+            return w;
+        };
+        for (auto& [b, label] : shrinkable)
+            if (needed() > bar.getWidth())
+                b->setButtonText ({});
+    }
     for (auto* b : { &addButton, &newButton, &undoButton, &redoButton, &templatesButton, &importButton, &exportButton,
-                     &arrangeButton, &fitButton })
+                     &arrangeButton, &fitButton, &subgraphButton })
     {
         b->setBounds (bar.removeFromLeft (b->getIdealWidth()));
         bar.removeFromLeft (b == &newButton || b == &redoButton || b == &templatesButton || b == &exportButton ? m.space3 : m.space1);
@@ -2500,6 +2628,221 @@ void GraphEditor::resized()
             c.removeFromTop (m.space3);
         }
     inspector->setBounds (c);
+}
+
+//==============================================================================
+void GraphEditor::showSubgraphMenu()
+{
+    juce::PopupMenu menu;
+    const bool canGroup = ! selection.empty();
+    const auto* one = selection.size() == 1 ? doc.view().findNode (*selection.begin()) : nullptr;
+    const bool isSub = one != nullptr && one->type == "subgraph";
+    menu.addSectionHeader ("Your own subgraphs");
+    menu.addItem (1, "New empty subgraph...");
+    menu.addItem (2, canGroup ? "Make subgraph from the " + juce::String ((int) selection.size()) + " selected node" + (selection.size() == 1 ? "" : "s") + "   Ctrl+G"
+                              : juce::String ("Make subgraph from selected nodes   Ctrl+G  (select some first)"),
+                  canGroup);
+    menu.addItem (3, "Open the selected subgraph   Enter", isSub);
+    menu.addItem (4, "Ungroup the selected subgraph   Ctrl+Shift+G", isSub);
+    menu.addSeparator();
+    menu.addItem (-1, "Ready-made ones: Add node > Subgraphs", false, false);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&subgraphButton),
+                        [safe = juce::Component::SafePointer<GraphEditor> (this)] (int r)
+                        {
+                            if (safe == nullptr)
+                                return;
+                            if (r == 1)
+                                safe->newEmptySubgraph();
+                            else if (r == 2)
+                                safe->canvas->makeSubgraph();
+                            else if (r == 3 && safe->selection.size() == 1)
+                                safe->enterSubgraph (*safe->selection.begin());
+                            else if (r == 4)
+                                safe->canvas->expandSelected();
+                        });
+}
+
+void GraphEditor::newEmptySubgraph (std::optional<juce::Point<float>> world)
+{
+    const auto& m = metrics();
+    const auto at = world.value_or (canvas->toWorld (canvas->getLocalBounds().getCentre().toFloat())
+                                    - juce::Point<float> (m.graphNodeWidth * 0.5f, m.graphNodeHeight * 0.5f));
+    auto safe = juce::Component::SafePointer<GraphEditor> (this);
+    dialogs.prompt ("New subgraph", "Name", "My subgraph", "Create",
+                    [safe, at] (const juce::String& name)
+                    {
+                        if (safe == nullptr)
+                            return;
+                        const auto& mm = metrics();
+                        SubgraphDef d;
+                        d.id = "sg_new";
+                        d.name = name.trim().isEmpty() ? std::string ("My subgraph") : name.trim().toStdString();
+                        const float w = mm.graphNodeWidth + mm.graphGrid * 6.0f;
+                        d.nodes.push_back ({ "sub_in_1", "sub_in", {}, { { "name", "In" } }, 0.0f, 0.0f });
+                        d.nodes.push_back ({ "sub_out_1", "sub_out", {}, { { "name", "Out" } }, w * 2.0f, 0.0f });
+                        d.connections.push_back ({ { "sub_in_1", 0 }, { "sub_out_1", 0 } });
+                        const float grid = mm.graphGrid;
+                        std::string why;
+                        const auto id = safe->doc.insertSubgraph (d, std::round (at.x / grid) * grid, std::round (at.y / grid) * grid, &why);
+                        if (id.empty())
+                        {
+                            safe->dialogs.message ("Can't add the subgraph", juce::String (why));
+                            return;
+                        }
+                        safe->selection = { id };
+                        safe->commit();
+                        safe->enterSubgraph (id);   // straight inside, to add its nodes
+                    });
+}
+
+void GraphEditor::updateChannels()
+{
+    const auto list = engine.getChannels();
+    juce::String statusKey;
+    const AudioEngine::ChannelInfo* shown = nullptr;
+    for (const auto& c : list)
+    {
+        statusKey << c.status << "|";
+        if (c.id == engine.getEditChannel())
+            shown = &c;
+    }
+    if (engine.getChannelsChangeCounter() == channelsKey && statusKey == channelsStatusKey)
+        return;
+    channelsKey = engine.getChannelsChangeCounter();
+    channelsStatusKey = statusKey;
+
+    juce::StringArray items, tips;
+    channelIds.clear();
+    int selected = 0;
+    for (const auto& c : list)
+    {
+        if (c.id == engine.getEditChannel())
+            selected = (int) channelIds.size();
+        channelIds.push_back (c.id);
+        items.add ((c.input ? "In: " : "Out: ") + c.name);
+        tips.add ((c.input ? "Input channel " : "Output channel ") + juce::String (c.id.substr (c.input ? 3 : 4)) + ": "
+                  + (c.device.isNotEmpty() ? c.device : juce::String ("no device chosen")) + ". " + c.status);
+    }
+    channelTabs.setItems (items);
+    channelTabs.setItemTooltips (tips);
+    channelTabs.setSelectedIndex (selected, juce::dontSendNotification);
+
+    juce::String text;
+    if (shown != nullptr)
+    {
+        if (shown->input)
+            text = shown->main ? "Cleans up your microphone before every output graph hears it. "
+                               : "Its own device. Output graphs hear it through a Microphone node set to this channel. ";
+        else
+            text = shown->main ? "Your voice: what goes to the main output. "
+                               : "Its Microphone node hears your mic (or the input channel picked in its settings); it plays on its own device. ";
+        text << (shown->device.isNotEmpty() ? shown->device + ": " : juce::String()) << shown->status;
+    }
+    channelStatus.setText (text);
+    channelStatus.setTip (text);
+    channelMenuButton.setButtonText (shown != nullptr && shown->main ? "About" : "Channel");
+    resized();
+}
+
+void GraphEditor::switchChannel (const std::string& id)
+{
+    if (id == channelShown)
+        return;
+    flushTextSettings();   // a half-typed field belongs to the graph being left
+    if (doc.inGesture())
+        doc.endGesture();
+    if (engine.setEditChannel (id))
+        refresh();
+}
+
+void GraphEditor::showAddChannelMenu()
+{
+    int ins = 0, outs = 0;
+    for (const auto& c : engine.getChannels())
+        (c.input ? ins : outs) += 1;
+    juce::PopupMenu menu;
+    menu.addSectionHeader ("Each channel has its own graph");
+    menu.addItem (1, "Input channel: another microphone, line in or virtual cable", ins < AudioEngine::kMaxChannels);
+    menu.addItem (2, "Output channel: another device (headphones, a second virtual cable...)", outs < AudioEngine::kMaxChannels);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&addChannelButton),
+                        [safe = juce::Component::SafePointer<GraphEditor> (this)] (int r)
+                        {
+                            if (safe == nullptr || r <= 0)
+                                return;
+                            const bool input = r == 1;
+                            safe->dialogs.prompt (input ? "New input channel" : "New output channel", "Name",
+                                                  input ? "Second mic" : "Headphones", "Add",
+                                                  [safe, input] (const juce::String& name)
+                                                  {
+                                                      if (safe == nullptr)
+                                                          return;
+                                                      const auto id = safe->engine.addChannel (input, name);
+                                                      if (id.empty())
+                                                      {
+                                                          safe->dialogs.message ("Can't add a channel", "All channel slots are in use.");
+                                                          return;
+                                                      }
+                                                      safe->switchChannel (id);
+                                                      safe->showChannelMenu();   // next: its device
+                                                  });
+                        });
+}
+
+void GraphEditor::showChannelMenu()
+{
+    const auto id = engine.getEditChannel();
+    std::optional<AudioEngine::ChannelInfo> info;
+    for (const auto& c : engine.getChannels())
+        if (c.id == id)
+            info = c;
+    if (! info)
+        return;
+    juce::PopupMenu menu;
+    menu.addSectionHeader (info->name + (info->input ? "  (input channel " : "  (output channel ") + juce::String (id.substr (info->input ? 3 : 4)) + ")");
+    const auto devices = info->main ? juce::StringArray() : engine.getChannelDevices (info->input);
+    if (info->main)
+    {
+        menu.addItem (-1, info->input ? "Its device is the microphone in Settings > Audio" : "Its device is the output in Settings > Audio", false, false);
+        menu.addItem (-1, "The main channels can't be removed", false, false);
+    }
+    else
+    {
+        juce::PopupMenu dev;
+        for (int i = 0; i < devices.size(); ++i)
+            dev.addItem (100 + i, devices[i], true, devices[i] == info->device);
+        if (devices.isEmpty())
+            dev.addItem (-1, "No devices found", false, false);
+        menu.addSubMenu ("Device" + (info->device.isNotEmpty() ? ": " + info->device : juce::String (" (choose one)")), dev);
+        menu.addItem (2, "Rename...");
+        menu.addSeparator();
+        menu.addItem (3, "Remove this channel...");
+    }
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&channelMenuButton),
+                        [safe = juce::Component::SafePointer<GraphEditor> (this), id, devices, name = info->name] (int r)
+                        {
+                            if (safe == nullptr || r <= 0 || safe->engine.getEditChannel() != id)
+                                return;
+                            auto& ed = *safe;
+                            if (r >= 100 && r - 100 < devices.size())
+                                ed.engine.setChannelDevice (id, devices[r - 100]);
+                            else if (r == 2)
+                                ed.dialogs.prompt ("Rename channel", "Name", name, "Rename",
+                                                   [safe, id] (const juce::String& n)
+                                                   {
+                                                       if (safe != nullptr)
+                                                           safe->engine.renameChannel (id, n);
+                                                   });
+                            else if (r == 3)
+                                ed.dialogs.confirm ("Remove \"" + name + "\"?", "Its graph and device setting are removed. Undo can't bring it back.",
+                                                    "Remove",
+                                                    [safe, id]
+                                                    {
+                                                        if (safe != nullptr && safe->engine.removeChannel (id))
+                                                            safe->refresh();
+                                                    },
+                                                    true);
+                            ed.updateChannels();
+                        });
 }
 
 } // namespace vc::ui

@@ -568,6 +568,29 @@ private:
                 save ("dark_graph_minimap");
                 ge->clearGraph();
 
+                // v0.4.0: a graph per input / output channel (D30); a second
+                // mic heard by a headphones output.
+                {
+                    const auto in2 = previewEngine.addChannel (true, "Second mic");
+                    const auto out2 = previewEngine.addChannel (false, "Headphones");
+                    previewEngine.setEditChannel (out2);
+                    NodeGraph cg;
+                    cg.addNode (chain::mic, "input", 0.0f, 0.0f).props["channel"] = in2;
+                    cg.addNode ("reverb_1", "reverb", 220.0f, 0.0f);
+                    cg.addNode (chain::out, "output", 440.0f, 0.0f);
+                    cg.connect (chain::mic, 0, "reverb_1", 0);
+                    cg.connect ("reverb_1", 0, chain::out, 0);
+                    previewEngine.setCustomGraph (cg);
+                    previewEngine.renderPreviewBlock();
+                    ge->refresh();
+                    ge->fitToView();
+                    ge->selectNode (chain::mic);
+                    save ("dark_graph_channels");
+                    previewEngine.removeChannel (out2);
+                    previewEngine.removeChannel (in2);
+                    ge->refresh();
+                }
+
                 // Tooltips, drawn the way the tooltip window draws them.
                 {
                     const juce::StringArray tips {

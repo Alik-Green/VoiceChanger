@@ -144,6 +144,11 @@ public:
     /** Whether the user can bypass this node. */
     virtual bool isBypassable() const noexcept { return false; }
 
+    /** Message thread: which output ports have at least one wire (bit i =
+        port i), told by GraphRuntime whenever a graph is applied. The node may
+        still be running in the previous plan, so store it atomically. */
+    virtual void setConnectedOutputs (std::uint32_t /*mask*/) noexcept {}
+
     /** True when the node is a no-op for this block and the executor should
         SKIP it entirely (no processing, no latency). Default: bypassed.
         Nodes override this to also report e.g. "all EQ bands disabled". */

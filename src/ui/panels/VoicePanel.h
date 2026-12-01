@@ -89,6 +89,7 @@ private:
     std::unique_ptr<Endpoint> micEnd, outEnd;
     juce::OwnedArray<EffectRow> rows;
     TextLabel chainNote { {}, TextLabel::Style::small };
+    juce::String shownChannel;   // " - <name>" while another channel than the main output is edited
 
     std::unique_ptr<EqPanel> eqPanel;
     std::unique_ptr<EffectInspector> inspector;

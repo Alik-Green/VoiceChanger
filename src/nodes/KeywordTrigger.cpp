@@ -1,4 +1,5 @@
 #include "KeywordTrigger.h"
+#include "KeywordVerify.h"
 
 #if VC_HAVE_POCKETSPHINX
  #include <pocketsphinx.h>
@@ -11,6 +12,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 
 namespace vc {
 
@@ -191,7 +193,9 @@ std::string KeywordTriggerNode::getReadout() const
         case Status::listening:
         {
             std::lock_guard<std::mutex> l (textLock);
-            return "Listening for \"" + speech::normalisePhrase (keyword) + "\" (heard " + std::to_string (getDetections()) + ")";
+            const int ignored = getRejected();
+            return "Listening for \"" + speech::normalisePhrase (keyword) + "\" (heard " + std::to_string (getDetections())
+                 + (ignored > 0 ? ", ignored " + std::to_string (ignored) + " noise" : std::string()) + ")";
         }
         case Status::modelMissing: return "The speech model is missing (reinstall the app)";
         case Status::unknownWord:
@@ -221,8 +225,17 @@ juce::File findAcousticModel (const juce::File& dir)
 
 double thresholdFor (float sensitivity)
 {
-    // 0 % -> 1e-5 (only very clear matches) ... 100 % -> 1e-50 (fires easily).
-    return std::pow (10.0, -5.0 - 0.45 * (double) sensitivity);
+    // log10 (keyword / phone loop): 0 % -> 1e+20 (only very clear matches),
+    // 50 % -> 1e-5, 100 % -> 1e-30. (Before 0.4.0: 1e-5 ... 1e-50, which let
+    // short words such as "hello" match breaths and noise.)
+    return std::pow (10.0, speech::KeywordVerify::log10ThresholdFor ((double) sensitivity));
+}
+
+/** The keyword search's score units (see kws_search.c): log-ratio in logmath
+    units >> SENSCR_SHIFT, offset by KWS_MAX. */
+double scoreToLog10 (ps_decoder_t* d, int32 prob)
+{
+    return (prob + 1500.0) * 1024.0 * std::log10 (logmath_get_base (ps_get_logmath (d)));
 }
 } // namespace
 #endif
@@ -239,6 +252,12 @@ void KeywordTriggerNode::workerLoop()
     bool searching = false;
     long long samplesInUtterance = 0;
     std::vector<std::int16_t> chunk (1600);
+    // Recent audio for the second check (KeywordVerify), by absolute position.
+    constexpr int historySize = 1 << 16;   // ~4 s
+    std::vector<std::int16_t> history ((size_t) historySize), segment ((size_t) historySize);
+    long long total = 0, utteranceStart = 0;
+    int phones = 1;
+    speech::KeywordVerify::Floor floor;
 
     auto setStatus = [this] (Status s) { status.store ((int) s, std::memory_order_release); };
 
@@ -295,6 +314,7 @@ void KeywordTriggerNode::workerLoop()
                     else
                     {
                         std::string unknown;
+                        phones = 0;
                         for (auto word : juce::StringArray::fromTokens (juce::String (phrase), " ", ""))
                         {
                             char* pron = ps_lookup_word (decoder.get(), word.toRawUTF8());
@@ -303,8 +323,10 @@ void KeywordTriggerNode::workerLoop()
                                 unknown = word.toStdString();
                                 break;
                             }
+                            phones += juce::StringArray::fromTokens (juce::String (pron), " ", "").size();
                             std::free (pron);
                         }
+                        phones = std::max (1, phones);
                         if (! unknown.empty())
                         {
                             {
@@ -327,6 +349,7 @@ void KeywordTriggerNode::workerLoop()
                             {
                                 searching = true;
                                 samplesInUtterance = 0;
+                                utteranceStart = total;
                                 setStatus (Status::listening);
                             }
                         }
@@ -352,20 +375,56 @@ void KeywordTriggerNode::workerLoop()
                 chunk[(size_t) i] = ring.data[(tail + (std::uint32_t) i) & (Ring::capacity - 1)];
             tail += (std::uint32_t) count;
             ring.tail.store (tail, std::memory_order_release);
+            for (int i = 0; i < count; ++i)
+                history[(size_t) ((total + i) & (historySize - 1))] = chunk[(size_t) i];
+            total += count;
+            floor.push (chunk.data(), count);
             if (! searching || decoder == nullptr)
                 continue;
             ps_process_raw (decoder.get(), chunk.data(), (size_t) count, 0, 0);
             samplesInUtterance += count;
             int32 score = 0;
             const bool heard = ps_get_hyp (decoder.get(), &score) != nullptr;
-            // Restart after a detection (clears it) and every 20 s (bounds memory).
+            bool accepted = false;
+            if (heard)
+            {
+                // The best match's stretch of audio gets a second check.
+                int bestStart = 0, bestEnd = -1;
+                int32 bestProb = std::numeric_limits<int32>::min();
+                for (ps_seg_t* seg = ps_seg_iter (decoder.get()); seg != nullptr; seg = ps_seg_next (seg))
+                {
+                    int sf = 0, ef = 0;
+                    ps_seg_frames (seg, &sf, &ef);
+                    int32 a = 0, l = 0, b = 0;
+                    const int32 prob = ps_seg_prob (seg, &a, &l, &b);
+                    if (prob > bestProb)
+                    {
+                        bestProb = prob;
+                        bestStart = sf;
+                        bestEnd = ef;
+                    }
+                }
+                const long long s0 = std::max ({ utteranceStart + bestStart * 160LL, total - historySize, 0LL });
+                const long long s1 = std::min (utteranceStart + (bestEnd + 1) * 160LL, total);
+                if (s1 > s0)
+                {
+                    const int len = (int) (s1 - s0);
+                    for (int i = 0; i < len; ++i)
+                        segment[(size_t) i] = history[(size_t) ((s0 + i) & (historySize - 1))];
+                    accepted = speech::KeywordVerify::check (segment.data(), len, phones, floor.db(),
+                                                             scoreToLog10 (decoder.get(), bestProb))
+                            == speech::KeywordVerify::Verdict::accepted;
+                }
+            }
+            // Restart after a match (clears it) and every 20 s (bounds memory).
             if (heard || samplesInUtterance > 16000LL * 20)
             {
                 ps_end_utt (decoder.get());
                 ps_start_utt (decoder.get());
                 samplesInUtterance = 0;
+                utteranceStart = total;
                 if (heard)
-                    detections.fetch_add (1, std::memory_order_release);
+                    (accepted ? detections : rejected).fetch_add (1, std::memory_order_release);
             }
         }
         if (ring.head.load (std::memory_order_acquire) == tail)

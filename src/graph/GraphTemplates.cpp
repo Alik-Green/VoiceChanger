@@ -90,12 +90,12 @@ std::vector<GraphTemplate> makeTemplates (const NodeRegistry& r)
     t.push_back ({ "slapback", "Slapback double", "Your voice plus a quieter copy 90 ms later, like an old radio studio.",
                    build (r, 3, [] (NodeGraph& g)
                    {
-                       node (g, "offset_1", "offset", 1.0f, 0.9f, { { "time_ms", 90.0f } });
+                       node (g, "delay_1", "delay", 1.0f, 0.9f, { { "time_ms", 90.0f }, { "feedback", 0.0f }, { "mix", 100.0f } });
                        node (g, "gain_1", "gain", 2.0f, 0.9f, { { "gain_db", -8.0f } });
                        node (g, "add_1", "add", 3.0f, 0.0f);
                        g.connect (chain::mic, 0, "add_1", 0);
-                       g.connect (chain::mic, 0, "offset_1", 0);
-                       g.connect ("offset_1", 0, "gain_1", 0);
+                       g.connect (chain::mic, 0, "delay_1", 0);
+                       g.connect ("delay_1", 0, "gain_1", 0);
                        g.connect ("gain_1", 0, "add_1", 1);
                        return std::string ("add_1");
                    }) });

@@ -247,9 +247,13 @@ void VoicePanel::refresh()
     {
         effects = engine.getVoiceEffects();
     }
-    if (wasCustom != customMode || addButton.getButtonText().isEmpty())
+    // Another channel's graph is being edited (picked in the Graph view): say whose.
+    const auto channel = engine.getEditChannel();
+    const juce::String whose = channel == "out_1" ? juce::String() : " - " + engine.getChannelName (channel);
+    if (wasCustom != customMode || addButton.getButtonText().isEmpty() || whose != shownChannel)
     {
-        chainCard.setTitle (customMode ? "Custom graph" : "Voice chain");
+        shownChannel = whose;
+        chainCard.setTitle ((customMode ? "Custom graph" : "Voice chain") + whose);
         chainCard.setSubtitle (customMode ? "Signal order" : "Runs top to bottom");
         addButton.setButtonText (customMode ? "Edit in Graph" : "Add effect");
         addButton.setTooltip (customMode ? "This voice has branches: change its wiring in the Graph workspace (Ctrl+4)"

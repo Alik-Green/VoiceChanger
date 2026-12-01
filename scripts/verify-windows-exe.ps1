@@ -47,6 +47,20 @@ function Invoke-Headless([string] $Arguments, [int] $TimeoutSeconds = 300) {
     }
 }
 
+function Fail([string] $Message, [string] $Output) {
+    # Annotations survive when the job log can't be downloaded: the failing
+    # checks plus the last lines of the report.
+    $all = @($Output -split "`r?`n")
+    $lines = @()
+    for ($i = 0; $i -lt $all.Count; $i++) {
+        if ($all[$i] -match "\[FAIL\]") { $lines += $all[$i..([Math]::Min($i + 3, $all.Count - 1))] }
+    }
+    $lines += @($all | Select-Object -Last 8)
+    $text = ($lines -join "%0A") -replace "::", ": :"
+    Write-Host "::error title=${Message}::${text}"
+    throw $Message
+}
+
 Write-Host "== $Exe --version"
 $v = Invoke-Headless "--version" 60
 Write-Host $v.Output
@@ -58,13 +72,13 @@ if ($ExpectedVersion -and ($v.Output.Trim() -ne "VoiceChanger $ExpectedVersion")
 Write-Host "== $Exe --selftest"
 $s = Invoke-Headless "--selftest" 600
 Write-Host $s.Output
-if ($s.ExitCode -ne 0) { throw "--selftest FAILED with exit code $($s.ExitCode)" }
+if ($s.ExitCode -ne 0) { Fail "--selftest FAILED with exit code $($s.ExitCode)" $s.Output }
 if ($s.Output -notmatch "-> PASS") { throw "--selftest exited 0 but report does not say PASS" }
 
 Write-Host "== $Exe --engine-selftest"
 $e = Invoke-Headless "--engine-selftest" 300
 Write-Host $e.Output
-if ($e.ExitCode -ne 0) { throw "--engine-selftest FAILED with exit code $($e.ExitCode)" }
+if ($e.ExitCode -ne 0) { Fail "--engine-selftest FAILED with exit code $($e.ExitCode)" $e.Output }
 if ($e.Output -notmatch "ENGINE SELFTEST -> PASS") { throw "--engine-selftest exited 0 but report does not say PASS" }
 
 Write-Host "== $Exe --list-device-modes"
@@ -79,7 +93,7 @@ Write-Host "== $Exe --diagnostics --json-out <temp>"
 $jsonFile = Join-Path ([System.IO.Path]::GetTempPath()) ("vc-diagnostics-{0}.json" -f [guid]::NewGuid())
 $d = Invoke-Headless ("--diagnostics --json-out `"$jsonFile`"") 120
 Write-Host $d.Output
-if ($d.ExitCode -ne 0) { throw "--diagnostics exited with $($d.ExitCode)" }
+if ($d.ExitCode -ne 0) { Fail "--diagnostics exited with $($d.ExitCode)" $d.Output }
 if (-not (Test-Path $jsonFile)) { throw "--diagnostics did not write $jsonFile" }
 try { $diag = Get-Content -Raw $jsonFile | ConvertFrom-Json } catch { throw "--diagnostics wrote invalid JSON: $_" }
 if ($null -eq $diag.schemaVersion -or $null -eq $diag.probe) { throw "--diagnostics JSON lacks schemaVersion/probe" }

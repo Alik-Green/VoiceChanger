@@ -153,7 +153,7 @@ Some things still need explicit approval and stay **off** until then:
   samples. The applied delays are published per connection (`getAppliedAlignment`) and shown on
   the wires in the Graph editor ("+20 ms aligned").
 - **Never aligned:** inputs that don't share a source (microphone vs soundboard are independent;
-  delaying the soundboard would only add latency) and creative delay (Delay, Time offset are
+  delaying the soundboard would only add latency) and creative delay (Delay is
   intentional, `getCreativeDelaySamples`).
 - **Why per block instead of per compile:** latencies change without a new plan (bypass, mode,
   flat EQ). Recomputing is a few integer operations per node.
@@ -260,13 +260,13 @@ Some things still need explicit approval and stay **off** until then:
 
 - **Decision:** `ParamDescriptor::withCentre (v)` puts `v` at the middle of the knob's travel, so a
   wide range stays usable: Gain −60…+36 dB with 0 dB at the centre; Delay up to **10 s** with
-  500 ms at the centre; Time offset up to 2 s. Other ranges widened: reverb pre-delay 500 ms,
+  500 ms at the centre. Other ranges widened: reverb pre-delay 500 ms,
   chorus rate 0.05–10 Hz, bitcrusher down-sampling 1/64, robot pitch 800 Hz, compressor make-up
   +36 dB, distortion output −36 dB, mixer levels +24 dB.
 - Old saved values are inside the new ranges; values outside a range are clamped on load (tested).
 - **Real-time cost:** a 10 s delay line is allocated in `prepare()` (not on the audio thread). Its
   clear is O(1) (`DelayLine::clearFast`: a "valid samples" counter instead of zeroing ~1.9 M
-  floats on the audio thread); the Time offset node does the same.
+  floats on the audio thread).
 
 ## D20. Noise Reduction: STFT Wiener filter, ~11 ms, latency reported
 
@@ -423,3 +423,43 @@ the taps' phase relation drifts, so the sum swelled and cancelled at the grain r
   0.2 dB and 6.1 -> 0.2 dB; -5 st 5.4 -> 1.5 dB and 6.7 -> 0.7 dB; +12 st 1.3 -> 0.6 dB and
   1.7 -> 0.2 dB. The test fails 4 of 6 cases with the old code. Listening on real voices is
   still to do.
+
+## D29. Keyword trigger: a second check on every detection
+
+- PocketSphinx keyword spotting compares the keyword's score with a phone loop. The old default
+  threshold (1e-27.5 at sensitivity 50) let almost any noise through: breathing, clicks, hum and
+  room rumble all fired "hello".
+- Sensitivity now maps to `threshold = 10^(20 - 0.5 x pct)` (1e-5 at 50 %), and every detection is
+  checked again on the audio it matched (`src/nodes/KeywordVerify.h`): at least 4.5 frames per
+  phone (spurious matches run ~3), voiced (autocorrelation with a local-peak requirement on
+  mean-removed audio; speech 0.4-0.9, noise 0-0.2), at least 12 dB above the tracked noise floor
+  (10th percentile) and above -55 dBFS. Rejections are counted in the node's readout ("heard N,
+  ignored M noise").
+- Tested on recorded speech (the word fires, other words don't) and on six synthetic noises
+  (white, brown rumble, breathing, clicks, 50 Hz hum, hiss): 0 false triggers.
+
+## D30. Channels: a graph per input / output channel; soundboard buses
+
+- **Channels.** `in_1` / `out_1` are the main devices (Settings > Audio); up to 8 of each. Each
+  has its own `GraphRuntime`. Extra channels own a shared-mode device (`ChannelInput` /
+  `MonitorOutput`) on its own clock, joined to the main callback through a `MonitorBridge` (PI
+  drift control, resampling). The main callback stays the clock master: per block it runs the
+  input graphs in order (a Microphone -> Output input graph is skipped, bit-exact), renders the
+  soundboard, runs `out_1` into the device and pushes every other output graph into its bridge.
+  Extra channels add their bridge latency (shown per channel); the main path adds nothing.
+- **Who hears what.** Every output graph's Microphone node hears `in_1` after its input graph; a
+  Microphone node's `channel` property (`in_2`...) reads another input channel's processed audio
+  for the same block (`InputChannelTable`). A missing / stopped channel reads silence, never
+  another input.
+- **Soundboard buses.** `SoundboardEngine::renderBus` renders only the voices of one bus. Bus 0
+  is the soundboard mix: the engine renders it once per block (`SoundboardMix`) and every
+  Soundboard node copies it (rendering per node would advance the voices once per graph). If no
+  output graph has a Soundboard node, the mix is added to the main output, so pads, the pad
+  editor preview and an unwired Play Sound are always heard. A Play Sound node gets a private bus;
+  with its **Sound** output wired, the pads it starts play only out of that port (a per-graph
+  send). Voices on a bus nobody renders for 64 blocks (the node was removed) are freed.
+- Voice hotkeys and App Action triggers change `out_1`'s voice; the Voice view, My Library and the
+  graph editor work on the channel picked in the Graph view. Channels persist in
+  `channels.json` (schema 1) next to `graph.json`, which stays `out_1`'s graph (older versions
+  keep working).
+- **Not done (owner's decision):** assigning running apps to channels.

@@ -253,6 +253,7 @@ if(VC_BUILD_APP)
     src/app/Main.cpp
     src/app/AudioEngine.cpp
     src/app/MonitorOutput.cpp
+    src/app/ChannelInput.cpp
     src/app/HotkeyBackendPlatform.cpp
     src/app/EngineSelfTest.cpp
     src/app/ConsoleOutput.cpp

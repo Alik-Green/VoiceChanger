@@ -139,7 +139,6 @@ DelayEffect::DelayEffect()
     // each repeat is that much quieter (35 % = about 4 audible repeats).
     addParameter (ParamDescriptor::number ("feedback", "Repeats", 0.0f, 95.0f, 0.0f, 1.0f, "%"));
     addParameter (ParamDescriptor::number ("tone_hz", "Tone", 500.0f, 20000.0f, 6000.0f, 1.0f, "Hz").withLog());
-    addParameter (ParamDescriptor::toggle ("ping_pong", "Ping-pong", false));
     addParameter (ParamDescriptor::number ("mix", "Mix", 0.0f, 100.0f, 35.0f, 1.0f, "%"));
 }
 
@@ -171,7 +170,6 @@ void DelayEffect::processEffect (float* const* ch, int nc, int n) noexcept
     const float glide = 1.0f - dsp::envCoeff (60.0f, sampleRate);
     const float fb = std::min (0.95f, pct (param (feedback)));
     const float wet = wetFor (pct (param (mix)));
-    const bool pp = param (pingPong) >= 0.5f && nc == 2;
     for (auto& t : tones)
         t.setCutoff (param (tone), sampleRate);
 
@@ -181,17 +179,8 @@ void DelayEffect::processEffect (float* const* ch, int nc, int n) noexcept
         float y[2] = { 0.0f, 0.0f };
         for (int c = 0; c < nc; ++c)
             y[c] = lines[(size_t) c].readFrac (smoothedDelay);
-        if (pp)
-        {
-            const float mono = 0.5f * (ch[0][i] + ch[1][i]);
-            lines[0].push (flushDenormal (mono + softClip (fb * tones[0].process (y[1]))));
-            lines[1].push (flushDenormal (softClip (fb * tones[1].process (y[0]))));
-        }
-        else
-        {
-            for (int c = 0; c < nc; ++c)
-                lines[(size_t) c].push (flushDenormal (ch[c][i] + softClip (fb * tones[(size_t) c].process (y[c]))));
-        }
+        for (int c = 0; c < nc; ++c)
+            lines[(size_t) c].push (flushDenormal (ch[c][i] + softClip (fb * tones[(size_t) c].process (y[c]))));
         for (int c = 0; c < nc; ++c)
             ch[c][i] = y[c] * wet;
     }

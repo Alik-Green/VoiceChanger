@@ -3,17 +3,31 @@
 #include "dsp/GainSmoother.h"
 #include "graph/DeviceIONodes.h"
 #include "graph/IAudioNode.h"
+#include "graph/SharedBlock.h"
+
+#include <atomic>
+#include <string>
 
 #include <vector>
 
 namespace vc {
 
 /** Mic input. 0 inputs, 1 output. Copies the device input (mono duplicated to
-    stereo). Zero latency. */
+    stereo). Zero latency. Text property "channel": "" / "in_1" = the graph's
+    own input (the main input channel's audio, or the input channel's device
+    in an input channel graph); "in_2".."in_8" = that input channel's
+    processed audio (D30), silence while it isn't running. */
 class InputNode final : public IAudioNode, public IDeviceInputNode
 {
 public:
+    explicit InputNode (const InputChannelTable* table = nullptr) : inputs (table) {}
     const char* getTypeId() const noexcept override { return "input"; }
+    std::vector<std::string> getTextPropertyIds() const override { return { "channel" }; }
+    void setTextProperty (const std::string& id, const std::string& value) override;
+    std::string getTextProperty (const std::string& id) const override;
+    std::string getReadout() const override;
+    /** "in_3" -> 2; "" / anything else -> 0 (the graph's own input). */
+    static int channelIndexOf (const std::string& id) noexcept;
     int getNumInputPorts() const noexcept override { return 0; }
     int getNumOutputPorts() const noexcept override { return 1; }
     void prepare (double, int) override {}
@@ -21,6 +35,8 @@ public:
     void process (const std::vector<AudioView>&, std::vector<AudioView>& outputs, int n) noexcept override;
 
 private:
+    const InputChannelTable* inputs;
+    std::atomic<int> channel { 0 };
     const float* const* device = nullptr;
     int numDevice = 0;
 };
@@ -98,50 +114,6 @@ public:
 private:
     float target (bool b) const noexcept;
     dsp::GainSmoother gainA, gainB;
-};
-
-/**
-    Time offset: a plain delay of 0-2000 ms with no feedback (doubling, slapback,
-    manual alignment). The delay is CREATIVE (getCreativeDelaySamples), so it is
-    never counted as latency and never compensated. Changing the time crossfades
-    between the old and new read positions (no clicks, also to and from 0 ms).
-    Bypassable; after a bypass the delay line starts empty (no stale audio):
-    "empty" is O(1) - samples older than the restart read as silence - because
-    zeroing a 2 s line on the audio thread would cost MBs of writes.
-*/
-class OffsetNode final : public IAudioNode
-{
-public:
-    OffsetNode();
-    const char* getTypeId() const noexcept override { return "offset"; }
-    int getNumInputPorts() const noexcept override { return 1; }
-    int getNumOutputPorts() const noexcept override { return 1; }
-    void prepare (double sampleRate, int maxBlockSize) override;
-    void reset() noexcept override;
-    bool isBypassable() const noexcept override { return true; }
-    bool canSkip() const noexcept override
-    {
-        const bool skip = isBypassActive();
-        if (skip)
-            skipped.store (true, std::memory_order_relaxed);
-        return skip;
-    }
-    int getCreativeDelaySamples() const noexcept override { return canSkip() ? 0 : targetSamples(); }
-    void process (const std::vector<AudioView>& inputs, std::vector<AudioView>& outputs, int n) noexcept override;
-
-    enum Param { timeMs };
-    static constexpr float kMaxMs = 2000.0f;
-
-private:
-    int targetSamples() const noexcept;
-    double sr = 48000.0;
-    std::vector<float> line;    // kGraphChannels * capacity
-    int capacity = 0, writePos = 0;
-    int valid = 0;              // samples written since the last (O(1)) clear, <= capacity
-    int delay = 0, prevDelay = 0, fadePos = 0;
-    long long silentAge = 1LL << 40;
-    mutable std::atomic<bool> skipped { false };
-    static constexpr int fadeLen = 256;
 };
 
 /**

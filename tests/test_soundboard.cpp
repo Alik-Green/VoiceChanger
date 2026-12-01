@@ -6,6 +6,10 @@
 #include "dsp/OfflineResampler.h"
 #include "graph/GraphRuntime.h"
 #include "graph/VoiceChain.h"
+#include "graph/SharedBlock.h"
+#include "nodes/ActionNodes.h"
+#include "nodes/BasicNodes.h"
+#include "nodes/TriggerNodes.h"
 #include "sound/SoundboardEngine.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -494,4 +498,197 @@ TEST (soundboard_mixes_into_the_voice_graph_and_stays_bit_exact_when_silent)
     auto g = rt.getGraph();
     g.addNode ("sb2", "soundboard_source");
     CHECK (! g.validate (builtinNodeRegistry()).empty());
+}
+
+namespace {
+
+/** Runs `blocks` blocks of 64 silent samples through `rt`; returns the last left output block. */
+std::vector<float> runBlocks (GraphRuntime& rt, int blocks)
+{
+    std::vector<float> inL (64, 0.0f), inR (64, 0.0f), outL (64), outR (64);
+    const float* in[] = { inL.data(), inR.data() };
+    float* out[] = { outL.data(), outR.data() };
+    for (int b = 0; b < blocks; ++b)
+        rt.process (in, 2, out, 2, 64);
+    return outL;
+}
+
+std::string writeDcPad (SoundboardEngine& sb, const juce::File& dir)
+{
+    juce::WavAudioFormat wav;
+    juce::AudioBuffer<float> dc (2, 48000);
+    for (int c = 0; c < 2; ++c)
+        juce::FloatVectorOperations::fill (dc.getWritePointer (c), 0.25f, 48000);
+    if (! writeFile (dir.getChildFile ("dc.wav"), wav, dc, 48000.0, 32))
+        return {};
+    return loadPad (sb, dir.getChildFile ("dc.wav"));
+}
+
+bool padPlaying (SoundboardEngine& sb, const std::string& id)
+{
+    sb.tick();
+    for (const auto& p : sb.getPads())
+        if (p.settings.id == id)
+            return p.playing;
+    return false;
+}
+
+} // namespace
+
+TEST (play_sound_node_plays_through_its_own_output_without_a_soundboard_node)
+{
+    TempDir tmp;
+    SoundboardEngine sb;
+    AppActionQueue queue;
+    GraphRuntime rt (builtinNodeRegistry(), NodeContext { &sb, &queue });
+    sb.prepare (48000.0, 512);
+    rt.prepare (48000.0, 64);
+    const auto id = writeDcPad (sb, tmp.dir);
+    CHECK (! id.empty());
+
+    // Button -> Play Sound -> Output. No Soundboard node anywhere.
+    NodeGraph g;
+    g.addNode ("btn", "trig_button");
+    g.addNode ("snd", "act_sound").props["pad"] = id;
+    g.addNode ("out", "output");
+    g.connect ("btn", 0, "snd", 0);
+    g.connect ("snd", 0, "out", 0);
+    CHECK (g.validate (builtinNodeRegistry()).empty());
+    CHECK (rt.setGraph (g).empty());
+    runBlocks (rt, 8);
+    CHECK_NEAR (runBlocks (rt, 1)[10], 0.0f, 1e-7);
+
+    rt.getNodeAs<ButtonTriggerNode> ("btn")->press();
+    runBlocks (rt, 1);
+    AppAction a;
+    CHECK (queue.pop (a));
+    CHECK (a.type == AppAction::Type::playPad);
+    CHECK (a.bus != 0u);   // its own bus: only this node renders it
+    sb.play (id, a.bus);   // what the app does on the message thread
+    runBlocks (rt, 2);
+    const auto y = runBlocks (rt, 1);
+    CHECK_NEAR (y[32], 0.25f, 1e-4);
+
+    // The same sound played on bus 0 doesn't come out of this node.
+    sb.stopAll();
+    runBlocks (rt, 20);
+    sb.play (id, 0);
+    runBlocks (rt, 2);
+    CHECK_NEAR (runBlocks (rt, 1)[32], 0.0f, 1e-7);
+}
+
+TEST (unwired_play_sound_uses_the_soundboard_mix_and_orphaned_buses_are_freed)
+{
+    TempDir tmp;
+    SoundboardEngine sb;
+    AppActionQueue queue;
+    GraphRuntime rt (builtinNodeRegistry(), NodeContext { &sb, &queue });
+    sb.prepare (48000.0, 512);
+    rt.prepare (48000.0, 64);
+    const auto id = writeDcPad (sb, tmp.dir);
+
+    // Play Sound with its output unconnected: the sound goes to the soundboard mix (bus 0).
+    NodeGraph g = voice::buildGraph ({});
+    g.addNode ("btn", "trig_button");
+    g.addNode ("snd", "act_sound").props["pad"] = id;
+    g.connect ("btn", 0, "snd", 0);
+    CHECK (rt.setGraph (g).empty());
+    runBlocks (rt, 8);
+    rt.getNodeAs<ButtonTriggerNode> ("btn")->press();
+    runBlocks (rt, 1);
+    AppAction a;
+    CHECK (queue.pop (a));
+    CHECK (a.bus == 0u);
+    sb.play (id, a.bus);
+    runBlocks (rt, 2);
+    CHECK_NEAR (runBlocks (rt, 1)[32], 0.25f, 1e-3);   // through the Soundboard node
+    sb.stopAll();
+    runBlocks (rt, 20);
+    CHECK (! padPlaying (sb, id));
+
+    // A voice on a bus nobody renders (its node was removed) is freed.
+    sb.play (id, SoundboardEngine::newBusId());
+    std::vector<float> l (64), r (64);
+    sb.render (l.data(), r.data(), 64);
+    CHECK (padPlaying (sb, id));
+    for (int b = 0; b < SoundboardEngine::kStarveBlocks + 4; ++b)
+        sb.render (l.data(), r.data(), 64);
+    CHECK (! padPlaying (sb, id));
+}
+
+TEST (soundboard_nodes_share_the_engines_once_per_block_mix)
+{
+    TempDir tmp;
+    SoundboardEngine sb;
+    SoundboardMix mix;
+    GraphRuntime a (builtinNodeRegistry(), NodeContext { &sb, nullptr, &mix });
+    GraphRuntime b (builtinNodeRegistry(), NodeContext { &sb, nullptr, &mix });
+    sb.prepare (48000.0, 512);
+    a.prepare (48000.0, 64);
+    b.prepare (48000.0, 64);
+    const auto id = writeDcPad (sb, tmp.dir);
+    CHECK (a.setGraph (voice::buildGraph ({})).empty());
+    CHECK (b.setGraph (voice::buildGraph ({})).empty());
+
+    std::vector<float> l (64), r (64), inL (64, 0.0f), inR (64, 0.0f), oa (64), oa2 (64), ob (64), ob2 (64);
+    const float* in[] = { inL.data(), inR.data() };
+    float* outA[] = { oa.data(), oa2.data() };
+    float* outB[] = { ob.data(), ob2.data() };
+    sb.play (id);
+    // Two graphs, one engine block: both hear the same samples, the voice advances once.
+    for (int block = 0; block < 6; ++block)
+    {
+        mix.silent = ! sb.render (l.data(), r.data(), 64);
+        mix.left = l.data();
+        mix.right = r.data();
+        mix.numSamples = 64;
+        mix.valid = true;
+        a.process (in, 2, outA, 2, 64);
+        b.process (in, 2, outB, 2, 64);
+        mix.valid = false;
+    }
+    CHECK (oa == ob);
+    CHECK_NEAR (oa[32], 0.25f, 1e-4);
+}
+
+TEST (microphone_node_reads_another_input_channel)
+{
+    CHECK_EQ (InputNode::channelIndexOf (""), 0);
+    CHECK_EQ (InputNode::channelIndexOf ("in_1"), 0);
+    CHECK_EQ (InputNode::channelIndexOf ("in_3"), 2);
+    CHECK_EQ (InputNode::channelIndexOf ("in_8"), 7);
+    CHECK_EQ (InputNode::channelIndexOf ("in_9"), 0);
+    CHECK_EQ (InputNode::channelIndexOf ("out_2"), 0);
+    CHECK_EQ (InputNode::channelIndexOf ("in_x"), 0);
+
+    InputChannelTable table;
+    GraphRuntime rt (builtinNodeRegistry(), NodeContext { nullptr, nullptr, nullptr, &table });
+    rt.prepare (48000.0, 64);
+    NodeGraph g;
+    g.addNode ("mic", "input").props["channel"] = "in_2";
+    g.addNode ("out", "output");
+    g.connect ("mic", 0, "out", 0);
+    CHECK (rt.setGraph (g).empty());
+
+    std::vector<float> own (64, 0.1f), other (64, 0.5f), oL (64), oR (64);
+    const float* in[] = { own.data(), own.data() };
+    const float* otherCh[] = { other.data(), other.data() };
+    float* out[] = { oL.data(), oR.data() };
+    table.slots[1] = { otherCh, 2, 64, true };
+    for (int i = 0; i < 8; ++i)
+        rt.process (in, 2, out, 2, 64);
+    CHECK_NEAR (oL[10], 0.5f, 1e-6);
+    CHECK_NEAR (oR[60], 0.5f, 1e-6);
+
+    // That channel isn't running: silence, never the wrong input.
+    table.slots[1].valid = false;
+    rt.process (in, 2, out, 2, 64);
+    CHECK_NEAR (oL[10], 0.0f, 1e-7);
+
+    // Back to its own input.
+    g.findNode ("mic")->props["channel"] = "";
+    CHECK (rt.setGraph (g).empty());
+    for (int i = 0; i < 8; ++i)
+        rt.process (in, 2, out, 2, 64);
+    CHECK_NEAR (oL[10], 0.1f, 1e-6);
 }

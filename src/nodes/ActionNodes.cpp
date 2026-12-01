@@ -1,6 +1,7 @@
 #include "ActionNodes.h"
 
 #include "dsp/GainSmoother.h"
+#include "sound/SoundboardEngine.h"
 
 #include <algorithm>
 #include <cmath>
@@ -54,7 +55,7 @@ void AppActionNodeBase::process (const std::vector<AudioView>&, std::vector<Audi
 {
     // REAL-TIME CRITICAL
     const auto* in = eventInput (0);
-    if (in == nullptr)
+    if (in == nullptr || isBypassActive())
         return;
     for (int e = 0; e < in->count; ++e)
     {
@@ -74,7 +75,8 @@ std::string AppActionNodeBase::getReadout() const
 }
 
 //==============================================================================
-PlaySoundActionNode::PlaySoundActionNode (AppActionQueue* q) : AppActionNodeBase (q)
+PlaySoundActionNode::PlaySoundActionNode (AppActionQueue* q, SoundboardEngine* sb)
+    : AppActionNodeBase (q), soundboard (sb), bus (SoundboardEngine::newBusId())
 {
     addParameter (ParamDescriptor::choice ("action", "Action", { "Play", "Stop", "Play while on", "Stop all sounds" }, 0));
 }
@@ -90,6 +92,21 @@ std::string PlaySoundActionNode::getTextProperty (const std::string& id) const
     return id == "pad" ? pad.get() : std::string();
 }
 
+void PlaySoundActionNode::process (const std::vector<AudioView>& inputs, std::vector<AudioView>& outputs, int n) noexcept
+{
+    // REAL-TIME CRITICAL
+    AppActionNodeBase::process (inputs, outputs, n);
+    if (outputs.empty())
+        return;
+    auto& out = outputs[0];
+    if (soundboard == nullptr || out.numChannels < 2 || ! wired.load (std::memory_order_relaxed))
+    {
+        out.clear (n);
+        return;
+    }
+    out.silent = ! soundboard->renderBus (bus, out.channels[0], out.channels[1], n);
+}
+
 bool PlaySoundActionNode::onEvent (const TriggerEvent& e, AppAction& a) noexcept
 {
     const int act = (int) std::lround (param (action));
@@ -101,6 +118,7 @@ bool PlaySoundActionNode::onEvent (const TriggerEvent& e, AppAction& a) noexcept
     pad.read (a.text);
     if (a.text[0] == 0)
         return false;
+    a.bus = wired.load (std::memory_order_relaxed) ? bus : 0u;
     if (act == 2)
     {
         a.type = e.isOn() ? AppAction::Type::playPad : AppAction::Type::stopPad;

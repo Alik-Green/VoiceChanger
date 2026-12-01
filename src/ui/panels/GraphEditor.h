@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "app/AudioEngine.h"
@@ -89,6 +91,15 @@ private:
     void updateInspector();
     void updateToolbar();
     void showTemplatesMenu();
+    void showSubgraphMenu();
+    /** Asks for a name, adds an empty subgraph (Input -> Output) at `world`
+        (or the middle of the view) and opens it. */
+    void newEmptySubgraph (std::optional<juce::Point<float>> world = std::nullopt);
+    // Channels (D30): one graph per input and output channel.
+    void updateChannels();
+    void switchChannel (const std::string& id);
+    void showAddChannelMenu();
+    void showChannelMenu();
     void importGraph();
     void exportGraph();
     void addNodeAt (const std::string& type, juce::Point<float> world);
@@ -122,6 +133,16 @@ private:
     PushButton arrangeButton { "Arrange", PushButton::Kind::ghost, Icon::grid };
     PushButton fitButton { "Fit", PushButton::Kind::ghost, Icon::search };
     PushButton saveButton { "Save voice", PushButton::Kind::primary, Icon::star };
+    PushButton subgraphButton { "Subgraph", PushButton::Kind::ghost, Icon::subgraph };
+    TextLabel channelCaption { "Graph for", TextLabel::Style::secondary };
+    SegmentedControl channelTabs;
+    PushButton addChannelButton { "Add channel", PushButton::Kind::ghost, Icon::plus };
+    PushButton channelMenuButton { "Channel", PushButton::Kind::ghost, Icon::gear };
+    TextLabel channelStatus { {}, TextLabel::Style::small };
+    std::vector<std::string> channelIds;   // channelTabs order
+    std::string channelShown;              // the channel the document belongs to
+    std::uint64_t channelsKey = ~std::uint64_t {};
+    juce::String channelsStatusKey;
     TextLabel nodeTitle { {}, TextLabel::Style::body };
     TextLabel nodeInfo { {}, TextLabel::Style::small };
     PushButton bypassButton { "Switch off", PushButton::Kind::neutral, Icon::power };
@@ -137,12 +158,18 @@ private:
     // message, port name) and action buttons (Fire, Record reference).
     struct TextSetting
     {
-        std::string prop;
+        std::string nodeId, prop;
         std::unique_ptr<TextLabel> caption;
         std::unique_ptr<juce::TextEditor> field;
         std::unique_ptr<PushButton> pick;   // "Pick pad" / "Choose file"
     };
     std::vector<std::unique_ptr<TextSetting>> textSettings;
+    /** Saves every text field whose text differs from the graph (a field being
+        edited when the user clicks elsewhere). JUCE delivers a TextEditor's
+        focus loss ASYNCHRONOUSLY, so a field deleted by a selection change in
+        the same click would otherwise lose the edit. */
+    void flushTextSettings();
+    bool flushingText = false;
     std::unique_ptr<PushButton> fireButton, recordButton, openSubgraphButton;
     std::string extrasFor;         // node id the extras were built for
     int extrasHeight = 0;

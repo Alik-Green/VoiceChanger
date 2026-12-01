@@ -20,8 +20,8 @@ void registerBuiltinNodes (NodeRegistry& r)
 {
     auto simple = [] (auto factory) { return [factory] (const NodeContext&) -> std::unique_ptr<IAudioNode> { return factory(); }; };
 
-    r.add ({ "input", "Microphone", "IO", "Audio from the selected input device.", false, true,
-             simple ([] { return std::make_unique<InputNode>(); }) });
+    r.add ({ "input", "Microphone", "IO", "Audio from the selected input device, or from another input channel (inspector).", false, true,
+             [] (const NodeContext& ctx) -> std::unique_ptr<IAudioNode> { return std::make_unique<InputNode> (ctx.inputChannels); } });
     r.add ({ "output", "Output", "IO", "Audio to the selected output device.", false, true,
              simple ([] { return std::make_unique<OutputNode>(); }) });
     r.add ({ "eq", "Equalizer", "EQ", "High-pass, low shelf, 3 peaks, high shelf. Zero latency.", true, true,
@@ -32,10 +32,8 @@ void registerBuiltinNodes (NodeRegistry& r)
              simple ([] { return std::make_unique<AddNode>(); }) });
     r.add ({ "blend", "Blend", "Mix", "Crossfades input A into input B (wet/dry). Zero latency.", false, true,
              simple ([] { return std::make_unique<BlendNode>(); }) });
-    r.add ({ "offset", "Time offset", "Mix", "Plain delay, up to 2 s, no feedback (doubling, slapback). Intentional, not latency.", false, true,
-             simple ([] { return std::make_unique<OffsetNode>(); }) });
     r.add ({ "soundboard_source", "Soundboard", "Source", "The soundboard's sounds (one per graph). Zero latency.", false, true,
-             [] (const NodeContext& ctx) -> std::unique_ptr<IAudioNode> { return std::make_unique<SoundboardSourceNode> (ctx.soundboard); } });
+             [] (const NodeContext& ctx) -> std::unique_ptr<IAudioNode> { return std::make_unique<SoundboardSourceNode> (ctx.soundboard, ctx.soundboardMix); } });
     r.add ({ "limiter", "Limiter", "Dynamics", "Peak limiter without lookahead. Zero latency.", false, true,
              simple ([] { return std::make_unique<LimiterNode>(); }) });
 
@@ -52,7 +50,7 @@ void registerBuiltinNodes (NodeRegistry& r)
         [] { return std::make_unique<NoiseReductionNode>(); });
     fx ("compressor", "Compressor", "Dynamics", "Evens out loud and quiet speech. Zero latency.",
         [] { return std::make_unique<CompressorEffect>(); });
-    fx ("delay", "Delay", "Space", "One echo after Time (Repeats adds more, fading). Ping-pong. Zero latency (the echo is the effect).",
+    fx ("delay", "Delay", "Space", "One echo after Time (Repeats adds more, fading). Mix 100 % = only the delayed copy (slapback, doubling). Zero latency (the echo is the effect).",
         [] { return std::make_unique<DelayEffect>(); });
     fx ("reverb", "Reverb", "Space", "Room, hall or cave ambience. Zero latency.", [] { return std::make_unique<ReverbEffect>(); });
     fx ("chorus", "Chorus / Flanger", "Modulation", "Thickening or jet-plane sweep. Zero latency.",
@@ -125,8 +123,9 @@ void registerBuiltinNodes (NodeRegistry& r)
            [] { return std::make_unique<LogicTriggerNode>(); });
 
     // Actions: what a trigger does.
-    node ("act_sound", "Play Sound", "Action", "Plays or stops a soundboard sound when triggered.",
-          [] (const NodeContext& ctx) -> std::unique_ptr<IAudioNode> { return std::make_unique<PlaySoundActionNode> (ctx.actions); });
+    node ("act_sound", "Play Sound", "Action",
+          "Plays or stops a soundboard sound when triggered. Wire its Sound output anywhere; unwired, the sound goes straight to the output.",
+          [] (const NodeContext& ctx) -> std::unique_ptr<IAudioNode> { return std::make_unique<PlaySoundActionNode> (ctx.actions, ctx.soundboard); });
     node ("act_app", "App Action", "Action", "Mutes the mic, bypasses effects or changes voice when triggered.",
           [] (const NodeContext& ctx) -> std::unique_ptr<IAudioNode> { return std::make_unique<AppActionNode> (ctx.actions); });
     node ("act_notify", "Show Message", "Action", "Shows a message in the app when triggered.",

@@ -26,7 +26,7 @@ struct GraphTemplate
       harmony      Dry voice + a fifth above, blended (dry path auto-aligned)
       monster      Two pitch shifts (-5 and -12 st) summed: thick, low voice
       robot_blend  Robot and a slightly lowered voice, blended
-      slapback     Voice + a 90 ms slapback copy (Time offset)
+      slapback     Voice + a 90 ms slapback copy (Delay at Mix 100 %)
       reverb_send  Dry voice + 100 % wet reverb, blended
       clap_sound / keyword_sound / high_pitch_robot   trigger examples (D23)
       clean_voice  Hum remover, voice isolation, de-esser, compressor
