@@ -587,7 +587,7 @@ EngineSelfTestResult runEngineSelfTest()
             why << " " << c.id << "=" << c.name << "/" << c.device;
         why << "; mic channel=" << (mic != nullptr && mic->props.count ("channel") != 0 ? juce::String (mic->props.at ("channel")) : juce::String ("none"));
         if (! restored)
-            why << "\n" << channelsFile.loadFileAsString().substring (0, 600);
+            why << " | " << channelsFile.loadFileAsString().removeCharacters ("\r\n").substring (0, 1500);
         r.check (restored, "channels, devices and graphs come back after a relaunch", why);
         r.check (find (out2).running && find (in2).running, "both channel devices reopened after the relaunch");
         r.check (! rig.engine->removeChannel ("out_1") && rig.engine->removeChannel (in2) && rig.engine->getEditChannel() == out2,
