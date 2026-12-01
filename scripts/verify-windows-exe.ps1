@@ -50,7 +50,12 @@ function Invoke-Headless([string] $Arguments, [int] $TimeoutSeconds = 300) {
 function Fail([string] $Message, [string] $Output) {
     # Annotations survive when the job log can't be downloaded: the failing
     # checks plus the last lines of the report.
-    $lines = @($Output -split "`r?`n" | Where-Object { $_ -match "FAIL" }) + @($Output -split "`r?`n" | Select-Object -Last 15)
+    $all = @($Output -split "`r?`n")
+    $lines = @()
+    for ($i = 0; $i -lt $all.Count; $i++) {
+        if ($all[$i] -match "\[FAIL\]") { $lines += $all[$i..([Math]::Min($i + 3, $all.Count - 1))] }
+    }
+    $lines += @($all | Select-Object -Last 8)
     $text = ($lines -join "%0A") -replace "::", ": :"
     Write-Host "::error title=${Message}::${text}"
     throw $Message

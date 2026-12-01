@@ -582,7 +582,13 @@ EngineSelfTestResult runEngineSelfTest()
         rig.engine->setEditChannel (out2);
         const auto* mic = rig.engine->getGraphSnapshot().findNode (chain::mic);
         restored = restored && mic != nullptr && mic->props.count ("channel") != 0 && mic->props.at ("channel") == in2;
-        r.check (restored, "channels, devices and graphs come back after a relaunch");
+        juce::String why = "file " + juce::String (channelsFile.existsAsFile() ? "exists" : "MISSING") + ";";
+        for (const auto& c : rig.engine->getChannels())
+            why << " " << c.id << "=" << c.name << "/" << c.device;
+        why << "; mic channel=" << (mic != nullptr && mic->props.count ("channel") != 0 ? juce::String (mic->props.at ("channel")) : juce::String ("none"));
+        if (! restored)
+            why << "\n" << channelsFile.loadFileAsString().substring (0, 600);
+        r.check (restored, "channels, devices and graphs come back after a relaunch", why);
         r.check (find (out2).running && find (in2).running, "both channel devices reopened after the relaunch");
         r.check (! rig.engine->removeChannel ("out_1") && rig.engine->removeChannel (in2) && rig.engine->getEditChannel() == out2,
                  "main channels can't be removed; an extra one can");
