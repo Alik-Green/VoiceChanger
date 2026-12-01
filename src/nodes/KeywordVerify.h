@@ -42,7 +42,18 @@ struct KeywordVerify
     static constexpr double kMinLevelDb = -55.0;
     static constexpr int kFrame = 320;   // 20 ms at 16 kHz
 
-    enum class Verdict { accepted, tooShort, notVoiced, tooQuiet };
+    /** lowScore: the decoder's score was under the Sensitivity threshold (a
+        near miss; the decoder itself listens a little more leniently so these
+        can be shown). */
+    enum class Verdict { accepted, tooShort, notVoiced, tooQuiet, lowScore };
+
+    /** What check() measured (shown to the user for each match). */
+    struct Details
+    {
+        double seconds = 0.0, minSeconds = 0.0;   // length of the matched stretch, required
+        double voiced = 0.0, minVoiced = 0.0;     // voiced fraction, required
+        double loudestDb = -120.0, floorDb = -120.0;
+    };
 
     /** Log10 score threshold for a Sensitivity of 0..100 %: 0 % -> +20 (only
         clear matches), 50 % -> -5 (default), 100 % -> -30 (fires easily). */
@@ -119,18 +130,25 @@ struct KeywordVerify
 
     /** Checks a detected stretch `x` (n samples) of a keyword with `phones`
         phones, given the recent noise floor in dBFS and the decoder's log10 score. */
-    static Verdict check (const std::int16_t* x, int n, int phones, double noiseFloorDb, double score = 0.0)
+    static Verdict check (const std::int16_t* x, int n, int phones, double noiseFloorDb, double score = 0.0,
+                          Details* details = nullptr)
     {
-        const double frames10 = n / 160.0;
-        if (frames10 < kMinFramesPerPhone * std::max (1, phones))
-            return Verdict::tooShort;
-        double loudest = -120.0;
-        const double voiced = voicedFraction (x, n, &loudest);
-        if (loudest < kMinLevelDb || loudest < noiseFloorDb + kMinAboveFloorDb)
-            return Verdict::tooQuiet;
-        if (voiced < (score >= kConfidentScore ? kMinVoicedFractionConfident : kMinVoicedFraction))
-            return Verdict::notVoiced;
-        return Verdict::accepted;
+        Details d;
+        d.seconds = n / 16000.0;
+        d.minSeconds = kMinFramesPerPhone * std::max (1, phones) * 0.01;
+        d.floorDb = noiseFloorDb;
+        d.minVoiced = score >= kConfidentScore ? kMinVoicedFractionConfident : kMinVoicedFraction;
+        Verdict v = Verdict::accepted;
+        if (d.seconds < d.minSeconds)
+            v = Verdict::tooShort;
+        d.voiced = voicedFraction (x, n, &d.loudestDb);
+        if (v == Verdict::accepted && (d.loudestDb < kMinLevelDb || d.loudestDb < noiseFloorDb + kMinAboveFloorDb))
+            v = Verdict::tooQuiet;
+        if (v == Verdict::accepted && d.voiced < d.minVoiced)
+            v = Verdict::notVoiced;
+        if (details != nullptr)
+            *details = d;
+        return v;
     }
 
     /**

@@ -598,6 +598,77 @@ EngineSelfTestResult runEngineSelfTest()
     }
 
     {
+        r.section ("8d. Standalone graphs (D31): autosave, one graph on two channels, offline editing; input sends (D32)");
+        Rig rig (savedPreference (DeviceModePolicy::shared, sonarMic, sonarGaming));
+        const auto channelsFile = rig.graphFile.getFile().getSiblingFile (rig.graphFile.getFile().getFileNameWithoutExtension() + ".channels.json");
+        rig.engine->start();
+        rig.run (0.3);
+        auto& lib = rig.engine->getLibrary();
+        auto hasNode = [] (const NodeGraph& g, const char* type)
+        {
+            return std::any_of (g.nodes.begin(), g.nodes.end(), [type] (const NodeSpec& n) { return n.type == type; });
+        };
+        const auto out2 = rig.engine->addChannel (false, "Headphones");
+        const auto in2 = rig.engine->addChannel (true, "Headset mic");
+        rig.engine->setChannelDevice (out2, headsetOut);
+        rig.engine->setChannelDevice (in2, headsetMic);
+        rig.engine->setEditChannel ("out_1");
+        rig.engine->setVoiceEffects ({ { "pitch_shift_1", "pitch_shift", {} } });
+        rig.run (1.3);
+        const auto mine = rig.engine->getEditGraph();
+        const auto* saved = lib.find (mine);
+        r.check (saved != nullptr && ! saved->builtin && ! rig.engine->isVoiceModified(),
+                 "an edit is saved into My Library within a second (a starter becomes a copy)",
+                 saved != nullptr ? saved->name : juce::String ("nothing saved"));
+        r.check (rig.engine->assignGraph (out2, mine).isEmpty() && rig.engine->getChannelsUsing (mine).size() == 2,
+                 "the same graph runs on the headphones channel too");
+        rig.engine->setVoiceEffects ({ { "pitch_shift_1", "pitch_shift", {} }, { "reverb_1", "reverb", {} } });
+        rig.run (1.3);
+        rig.engine->setEditChannel (out2);
+        r.check (hasNode (rig.engine->getGraphSnapshot(), "reverb"), "editing it on one channel changes it on the other");
+        NodeGraph offline;
+        offline.addNode (chain::mic, "input");
+        offline.addNode ("echo_1", "delay");
+        offline.addNode (chain::out, "output");
+        offline.connect (chain::mic, 0, "echo_1", 0);
+        offline.connect ("echo_1", 0, chain::out, 0);
+        const auto fresh = rig.engine->createGraph ("Offline test", offline);
+        r.check (! fresh.empty() && rig.engine->isEditingOffline() && rig.engine->getChannelsUsing (fresh).empty(),
+                 "a new graph is edited offline (no channel runs it)");
+        offline.addNode ("reverb_1", "reverb");
+        offline.connections.clear();
+        offline.connect (chain::mic, 0, "echo_1", 0);
+        offline.connect ("echo_1", 0, "reverb_1", 0);
+        offline.connect ("reverb_1", 0, chain::out, 0);
+        r.check (rig.engine->setCustomGraph (offline).isEmpty(), "an offline edit is accepted");
+        rig.run (1.3);
+        const auto* f = lib.find (fresh);
+        r.check (f != nullptr && f->graph && hasNode (*f->graph, "reverb"), "offline edits are autosaved too");
+        r.check (rig.engine->assignGraph (out2, fresh).isEmpty() && ! rig.engine->isEditingOffline() && rig.engine->getEditChannel() == out2,
+                 "Use on: the offline graph runs on a channel and is then edited live there");
+        r.check (rig.engine->setChannelSend (in2, "out_1", true) && ! rig.engine->setChannelSend ("out_1", in2, true),
+                 "an input channel can be sent to an output channel (not the other way round)");
+        rig.run (0.5);
+        r.check (rig.engine->getStatus().mutedBlocks == 0, "no blocks muted with a send");
+        rig.relaunch();
+        rig.run (1.2);
+        bool sent = false;
+        std::string runs;
+        for (const auto& c : rig.engine->getChannels())
+        {
+            if (c.id == in2)
+                sent = std::find (c.sends.begin(), c.sends.end(), std::string ("out_1")) != c.sends.end();
+            if (c.id == out2)
+                runs = c.graphId;
+        }
+        r.check (sent && runs == fresh, "sends and each channel's graph come back after a relaunch", juce::String (runs));
+        rig.engine->removeChannel (in2);
+        rig.engine->removeChannel (out2);
+        rig.engine = nullptr;
+        channelsFile.deleteFile();
+    }
+
+    {
         r.section ("9. Graph voices on a running device: live swaps, alignment, persistence, fail-safe");
         Rig rig (savedPreference (DeviceModePolicy::shared, sonarMic, sonarGaming));
         rig.engine->start();
@@ -741,21 +812,33 @@ EngineSelfTestResult runEngineSelfTest()
         keys->pressRegistered ({ ctrl | shift, vk::f9 });
         r.check (mutedNow && ! rig.engine->isMuted(), "Ctrl+Shift+F9 toggles Mute mic");
 
-        // Next voice with unsaved changes: the changes are kept as a new voice, never lost.
+        // Next voice after an edit (D31): the edit was autosaved as a user
+        // graph ("My <starter>" / "My voice"), never lost, then out_1 runs the next one.
         auto& lib = rig.engine->getLibrary();
         rig.engine->setVoiceEffects ({ { "pitch_shift_1", "pitch_shift", {} } });
         const auto before = lib.all().size();
         keys->pressRegistered ({ ctrl | shift, vk::f8 });
         const auto* active = lib.find (lib.getActiveId());
         bool kept = false;
+        juce::String names;
         for (const auto* v : lib.all())
-            kept = kept || (v->name.contains ("(unsaved)") && v->effects.size() == 1);
-        r.check (active != nullptr && lib.all().size() == before + 1 && kept && ! rig.engine->isVoiceModified(),
-                 "Ctrl+Shift+F8 loads the next voice; the unsaved one is kept in My Library",
-                 active != nullptr ? active->name : juce::String ("no active voice"));
+        {
+            names << v->name << (v->builtin ? "" : "*") << ", ";
+            const bool hasPitch = v->effects.size() == 1
+                                  || (v->graph && std::any_of (v->graph->nodes.begin(), v->graph->nodes.end(),
+                                                               [] (const NodeSpec& n) { return n.type == "pitch_shift"; }));
+            kept = kept || (! v->builtin && hasPitch);
+        }
+        // A user graph is updated in place; a starter's edit becomes one new entry.
+        const auto after = lib.all().size();
+        r.check (active != nullptr && (after == before || after == before + 1) && kept && ! rig.engine->isVoiceModified()
+                     && ! active->name.startsWith ("My "),
+                 "Ctrl+Shift+F8 loads the next voice; the edited one was autosaved to My Library",
+                 (active != nullptr ? active->name : juce::String ("no active voice")) + " | " + names
+                     + juce::String ((int) before) + " -> " + juce::String ((int) lib.all().size()));
         const auto firstId = lib.getActiveId();
         keys->pressRegistered ({ ctrl | shift, vk::f8 });
-        r.check (lib.getActiveId() != firstId && lib.all().size() == before + 1, "next again: no extra copy for an unchanged voice");
+        r.check (lib.getActiveId() != firstId && lib.all().size() == after, "next again: no extra copy for an unchanged voice");
 
         // Paused while the Settings field captures keys: nothing fires, the mic stays closed.
         rig.engine->pauseHotkeys (true);

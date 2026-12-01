@@ -636,6 +636,39 @@ TEST (blend_and_offset_nodes_behave)
     for (int i = 0; i < 64; ++i)
         CHECK_NEAR (b.ol[(size_t) i], b.l[(size_t) i] * std::pow (10.0f, -6.0f / 20.0f), 1e-3);
 
+    // Subtract: effects on A minus the dry voice on B leaves only what the
+    // effects changed. A = the voice through Gain 0 dB, B = the voice: silence.
+    {
+        NodeGraph d;
+        d.addNode ("in", "input");
+        d.addNode ("gain_1", "gain");
+        d.findNode ("gain_1")->params["gain_db"] = 0.0f;
+        d.addNode ("subtract_1", "subtract");
+        d.addNode ("out", "output");
+        d.connect ("in", 0, "gain_1", 0);
+        d.connect ("gain_1", 0, "subtract_1", 0);
+        d.connect ("in", 0, "subtract_1", 1);
+        d.connect ("subtract_1", 0, "out", 0);
+        CHECK (rt.setGraph (d).empty());
+        for (int k = 0; k < 40; ++k)
+            rt.process (b.in, 2, b.out, 2, 64);
+        for (int i = 0; i < 64; ++i)
+            CHECK_NEAR (b.ol[(size_t) i], 0.0f, 1e-4);
+        // Gain -6 dB on A: what is left is the difference (A - B).
+        rt.getNode ("gain_1")->setParameter ("gain_db", -6.0f);
+        for (int k = 0; k < 40; ++k)
+            rt.process (b.in, 2, b.out, 2, 64);
+        for (int i = 0; i < 64; ++i)
+            CHECK_NEAR (b.ol[(size_t) i], b.l[(size_t) i] * (std::pow (10.0f, -6.0f / 20.0f) - 1.0f), 1e-3);
+        // B gain 0 %: A passes untouched.
+        rt.getNode ("subtract_1")->setParameter ("amount", 0.0f);
+        for (int k = 0; k < 40; ++k)
+            rt.process (b.in, 2, b.out, 2, 64);
+        for (int i = 0; i < 64; ++i)
+            CHECK_NEAR (b.ol[(size_t) i], b.l[(size_t) i] * std::pow (10.0f, -6.0f / 20.0f), 1e-4);
+        CHECK (GraphDocument::inputPortName ("subtract", 1) == "B");
+    }
+
     // The removed Time offset node loads as a Delay at Repeats 0 / Mix 100 %:
     // the same plain delayed copy, creative delay, never latency.
     const auto legacy = NodeGraph::fromJson (R"({"schemaVersion":3,"nodes":[

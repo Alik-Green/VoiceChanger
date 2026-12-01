@@ -13,13 +13,32 @@ ChannelInput::ChannelInput (MonitorBridge& b, DeviceTypeFactory types) : bridge 
 ChannelInput::~ChannelInput()
 {
     close();
+    if (mutedApp.isNotEmpty())
+        apps::setAppMuted (mutedApp, false);
+}
+
+void ChannelInput::setMuteApp (bool mute)
+{
+    muteApp = mute;
+    nextMuteCheck = 0.0;
+    if (! mute && mutedApp.isNotEmpty())
+    {
+        apps::setAppMuted (mutedApp, false);
+        mutedApp = {};
+    }
 }
 
 void ChannelInput::setDevice (const juce::String& name)
 {
     if (name == device)
         return;
+    if (mutedApp.isNotEmpty() && name != device)
+    {
+        apps::setAppMuted (mutedApp, false);   // the previous app plays normally again
+        mutedApp = {};
+    }
     device = name;
+    nextMuteCheck = 0.0;
     failures = 0;
     nextAttemptAt = 0.0;   // try right away on the next tick
 }
@@ -46,6 +65,8 @@ juce::StringArray ChannelInput::getAvailableDevices()
 
 void ChannelInput::close()
 {
+    appCapture.stop();
+    appOpen = {};
     if (attachedCallback)
     {
         manager.removeAudioCallback (this);
@@ -119,8 +140,81 @@ juce::String ChannelInput::open (const juce::String& typeName, const juce::Strin
     return {};
 }
 
+void ChannelInput::tickApp (double now, double mainRate)
+{
+    const auto exe = appExe();
+    if (muteApp && now >= nextMuteCheck)
+    {
+        // New sessions (the app restarted, a new stream) start unmuted.
+        nextMuteCheck = now + 2.0;
+        apps::setAppMuted (exe, true);
+        mutedApp = exe;
+    }
+    if (appOpen.isNotEmpty())
+    {
+        const auto packets = appCapture.getPackets();
+        if (packets != lastPackets)
+        {
+            lastPackets = packets;
+            lastPacketAt = now;
+        }
+        if (appOpen != exe || ! appCapture.isRunning() || (mainRate > 0.0 && mainRate != openedForRate))
+        {
+            const auto why = appCapture.getError();
+            close();
+            if (why.isNotEmpty())
+            {
+                ++failures;
+                state = State::missing;
+                message = why + " Retrying...";
+                nextAttemptAt = now + MonitorPolicy::retryDelaySeconds (failures);
+            }
+            return;
+        }
+        state = State::running;
+        failures = 0;
+        // A silent app sends no packets at all: that is normal, not a stall.
+        message = now - lastPacketAt > 2.0 ? apps::displayName (exe) + " is quiet right now." : juce::String();
+        return;
+    }
+    if (now < nextAttemptAt)
+        return;
+    const double rate = mainRate > 0.0 ? mainRate : 48000.0;
+    bridge.setProducerFormat (rate, (int) (rate / 100.0));
+    const auto error = appCapture.start (exe, rate, [this] (const float* const* ch, int numCh, int n)
+    {
+        callbacks.fetch_add (1, std::memory_order_relaxed);
+        bridge.push (ch, numCh, n);
+    });
+    if (error.isEmpty())
+    {
+        appOpen = exe;
+        openedForRate = mainRate;
+        state = State::running;
+        message = {};
+        lastPacketAt = now;
+        lastPackets = appCapture.getPackets();
+    }
+    else
+    {
+        ++failures;
+        state = State::missing;
+        message = error;
+        nextAttemptAt = now + std::min (5.0, MonitorPolicy::retryDelaySeconds (failures));
+    }
+}
+
 void ChannelInput::tick (double now, const juce::String& mainInput, double mainRate)
 {
+    if (isAppSource())
+    {
+        if (openDevice.isNotEmpty())
+            close();
+        tickApp (now, mainRate);
+        return;
+    }
+    if (appOpen.isNotEmpty())
+        close();
     if (openDevice.isNotEmpty())
     {
         auto* d = manager.getCurrentAudioDevice();
@@ -207,6 +301,13 @@ ChannelInput::Status ChannelInput::getStatus() const
     s.message = message;
     s.reopens = reopens;
     s.bridge = bridge.getStats();
+    if (appOpen.isNotEmpty())
+    {
+        s.deviceType = "App capture";
+        s.sampleRate = openedForRate > 0.0 ? openedForRate : 48000.0;
+        s.bridgeMs = bridge.getTargetLatencySeconds() * 1000.0;
+        return s;
+    }
     if (auto* d = const_cast<Manager&> (manager).getCurrentAudioDevice(); d != nullptr && openDevice.isNotEmpty())
     {
         s.deviceType = openType;

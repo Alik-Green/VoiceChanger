@@ -10,14 +10,14 @@
 namespace vc::ui {
 
 /**
-    "My Library" strip above the Voice view: pick a voice (starter presets and
-    the user's own), see whether the live chain differs from it ("Modified"),
-    Save / Save as / Rename / Duplicate / Delete / Revert.
+    "My Library" strip above the Voice view: which graph the channel being
+    edited runs, and Save as / Rename / Duplicate / Delete.
 
-    Starter presets are read-only: "Save" on a changed starter becomes
-    "Save as new voice" (duplicate to edit). Applying a voice replaces the
-    voice chain through AudioEngine::setVoiceEffects (crossfaded, state
-    preserved for unchanged effects). Message thread only.
+    Every edit is saved automatically (D31, AudioEngine::autosaveEdited):
+    there is no Modified state and no Save. Editing a starter saves a copy
+    ("My <name>") the first time; Save as makes a copy under a new name and
+    switches to it. Picking a voice runs it on the channel being edited (the
+    current one is already saved). Message thread only.
 */
 class LibraryStrip final : public juce::Component
 {
@@ -27,18 +27,17 @@ public:
     /** After a voice was applied (the panel refreshes its rows). */
     std::function<void()> onApplied;
 
-    /** UI timer: refreshes the list and the "Modified" state. */
+    /** UI timer: refreshes the list and the autosave state. */
     void tick();
-    /** Ctrl+S: Save (user voice) or Save as (starter / unsaved). */
+    /** Ctrl+S: saves now (autosave does it within a second anyway). */
     void save();
+    /** Asks for a name and saves a copy that the channel then runs. */
     void saveAs();
     void apply (const std::string& id);
 
     void paint (juce::Graphics&) override;
     void resized() override;
 
-    /** For tests / screenshots. */
-    bool isModified() const noexcept { return modified; }
 
 private:
     void rebuildItems();
@@ -50,11 +49,9 @@ private:
     TextLabel caption { "MY LIBRARY", TextLabel::Style::caps };
     Dropdown voiceBox;
     StatusChip state;
-    PushButton saveButton { "Save", PushButton::Kind::neutral, Icon::star };
-    PushButton saveAsButton { "Save as...", PushButton::Kind::ghost, Icon::plus };
+    PushButton saveAsButton { "Save as...", PushButton::Kind::neutral, Icon::star };
     PushButton menuButton { {}, PushButton::Kind::ghost, Icon::more };
     std::uint64_t seenChange = ~std::uint64_t (0);
-    bool modified = false;
     juce::String lastState;
 };
 

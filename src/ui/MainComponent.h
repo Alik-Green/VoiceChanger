@@ -14,6 +14,7 @@
 
 namespace vc::ui {
 
+class ChannelsPanel;
 class GraphEditor;
 class SoundboardPanel;
 class VoicePanel;
@@ -75,6 +76,7 @@ public:
     SoundboardPanel* getSoundboardPanel() noexcept { return soundboardPanel.get(); }
     VoicePanel* getVoicePanel() noexcept { return voicePanel.get(); }
     GraphEditor* getGraphEditor() noexcept { return graphView.get(); }
+    ChannelsPanel* getChannelsPanel() noexcept { return channelsPanel.get(); }
 
     static juce::String workspaceId (Workspace w);
     static Workspace workspaceFromId (const juce::String& id);
@@ -137,14 +139,15 @@ private:
     juce::Component mixerPage, voicePage, soundboardPage, graphPage;
 
     // Mixer: track rows
-    RowHeader micHeader, sbHeader, outHeader;
+    // (No soundboard row: sounds are mixed per channel by its graph, D31.)
+    RowHeader micHeader, outHeader;
     class MicContent;
-    class SoundboardContent;
     class OutputContent;
     std::unique_ptr<MicContent> micContent;
-    std::unique_ptr<SoundboardContent> sbContent;
     std::unique_ptr<OutputContent> outContent;
-    std::unique_ptr<TrackRow> micRow, sbRow, outRow;
+    std::unique_ptr<TrackRow> micRow, outRow;
+    std::unique_ptr<ChannelsPanel> channelsPanel;
+    int seenAutosaveNotes = 0;
 
     // Voice: effect chain + inspector (the Equalizer's inspector is the EQ editor)
     std::unique_ptr<VoicePanel> voicePanel;

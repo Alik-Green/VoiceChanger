@@ -106,7 +106,6 @@ void KeywordTriggerNode::resetDetector() noexcept
 {
     resampler.reset();
     pulse.reset();
-    samplesSinceFire = 1 << 30;
     seenDetections = detections.load (std::memory_order_relaxed);
 }
 
@@ -155,18 +154,60 @@ void KeywordTriggerNode::detect (const float* x, int n, EventBuffer* out) noexce
         dropped.fetch_add ((std::uint32_t) (m - take), std::memory_order_relaxed);
 
     pulse.begin (n);
-    samplesSinceFire = std::min (samplesSinceFire + n, 1 << 30);
+    // Cooldown is applied by the worker (it knows where each word ended).
     const int d = detections.load (std::memory_order_acquire);
     if (d != seenDetections)
     {
         seenDetections = d;
-        if (samplesSinceFire >= msToSamples (param (cooldown)))
-        {
-            pulse.fire (0, n, std::max (1, msToSamples (10.0f)), out);
-            samplesSinceFire = 0;
-        }
+        pulse.fire (0, n, std::max (1, msToSamples (10.0f)), out);
     }
     pulse.end (out);
+}
+
+void KeywordTriggerNode::addMatch (const Match& m)
+{
+    std::lock_guard<std::mutex> l (matchLock);
+    if ((int) matches.size() >= kMaxMatches)
+        matches.erase (matches.begin());
+    matches.push_back (m);
+}
+
+std::vector<KeywordTriggerNode::Match> KeywordTriggerNode::getRecentMatches() const
+{
+    std::lock_guard<std::mutex> l (matchLock);
+    return matches;
+}
+
+std::string KeywordTriggerNode::describe (const Match& m)
+{
+    using V = speech::KeywordVerify::Verdict;
+    const auto& d = m.details;
+    auto num = [] (double v, int decimals) { return juce::String (v, decimals).toStdString(); };
+    auto score = [&] { return "score " + std::string (m.score >= 0.0 ? "+" : "") + num (m.score, 0); };
+    switch (m.verdict)
+    {
+        case V::accepted:
+            if (m.cooldown)
+                return "Ignored: heard again within the Cooldown (" + score() + ")";
+            return "Fired: " + score() + ", " + num (d.seconds, 2) + " s, " + num (d.voiced * 100.0, 0) + " % voiced, "
+                 + num (d.loudestDb - d.floorDb, 0) + " dB above the background";
+        case V::lowScore:
+            return "Not sure enough: " + score() + ", needs " + std::string (m.threshold >= 0.0 ? "+" : "")
+                 + num (m.threshold, 0) + " (raise Sensitivity, or say it more clearly)";
+        case V::tooShort:
+            return "Too short: " + num (d.seconds, 2) + " s, the word takes at least " + num (d.minSeconds, 2)
+                 + " s (a click or the start of a word)";
+        case V::tooQuiet:
+            if (d.loudestDb < speech::KeywordVerify::kMinLevelDb)
+                return "Too quiet: " + num (d.loudestDb, 0) + " dB (needs " + num (speech::KeywordVerify::kMinLevelDb, 0)
+                     + " dB; check the mic level)";
+            return "Not louder than the background: " + num (d.loudestDb - d.floorDb, 0) + " dB above it, needs "
+                 + num (speech::KeywordVerify::kMinAboveFloorDb, 0) + " dB (noise, music or a fan behind you?)";
+        case V::notVoiced:
+            return "Not voice-like: " + num (d.voiced * 100.0, 0) + " % voiced, needs " + num (d.minVoiced * 100.0, 0)
+                 + " % (breath, rustle or keys)";
+    }
+    return {};
 }
 
 bool KeywordTriggerNode::waitUntilIdle (int timeoutMs) const
@@ -195,7 +236,7 @@ std::string KeywordTriggerNode::getReadout() const
             std::lock_guard<std::mutex> l (textLock);
             const int ignored = getRejected();
             return "Listening for \"" + speech::normalisePhrase (keyword) + "\" (heard " + std::to_string (getDetections())
-                 + (ignored > 0 ? ", ignored " + std::to_string (ignored) + " noise" : std::string()) + ")";
+                 + (ignored > 0 ? ", turned down " + std::to_string (ignored) : std::string()) + ")";
         }
         case Status::modelMissing: return "The speech model is missing (reinstall the app)";
         case Status::unknownWord:
@@ -222,6 +263,9 @@ juce::File findAcousticModel (const juce::File& dir)
             return dir.getChildFile (name);
     return {};
 }
+
+/** How far (log10) under the Sensitivity threshold a match is still shown as a near miss. */
+constexpr double kNearMiss = 8.0;
 
 double thresholdFor (float sensitivity)
 {
@@ -258,6 +302,10 @@ void KeywordTriggerNode::workerLoop()
     long long total = 0, utteranceStart = 0;
     int phones = 1;
     speech::KeywordVerify::Floor floor;
+    struct Checked { int sf, ef; int32 prob; };
+    std::vector<Checked> checked;
+    checked.reserve (256);
+    long long lastFireAt = -1;   // 16 kHz position of the last accepted word's end
 
     auto setStatus = [this] (Status s) { status.store ((int) s, std::memory_order_release); };
 
@@ -337,8 +385,11 @@ void KeywordTriggerNode::workerLoop()
                         }
                         else
                         {
+                            // The decoder listens kNearMiss (log10) more leniently than
+                            // Sensitivity; the worker applies the real threshold, so near
+                            // misses can be shown ("not sure enough").
                             ps_config_set_float (ps_get_config (decoder.get()), "kws_threshold",
-                                                 thresholdFor (getParameter ("sensitivity")));
+                                                 thresholdFor (getParameter ("sensitivity")) * std::pow (10.0, -kNearMiss));
                             if (ps_add_keyphrase (decoder.get(), "kw", phrase.c_str()) < 0
                                 || ps_activate_search (decoder.get(), "kw") < 0
                                 || ps_start_utt (decoder.get()) < 0)
@@ -350,6 +401,7 @@ void KeywordTriggerNode::workerLoop()
                                 searching = true;
                                 samplesInUtterance = 0;
                                 utteranceStart = total;
+                                checked.clear();
                                 setStatus (Status::listening);
                             }
                         }
@@ -388,43 +440,76 @@ void KeywordTriggerNode::workerLoop()
             bool accepted = false;
             if (heard)
             {
-                // The best match's stretch of audio gets a second check.
-                int bestStart = 0, bestEnd = -1;
-                int32 bestProb = std::numeric_limits<int32>::min();
+                // Every match the decoder reports (it listens a little more
+                // leniently than Sensitivity, so near misses can be shown) gets
+                // the score and the second check. A match that is turned down
+                // does NOT restart the decoder: an early, too-short match of
+                // the start of the word is replaced by the full word a moment
+                // later (the decoder keeps the better of overlapping matches),
+                // and that one is checked again. (Before 0.5.0 the decoder
+                // restarted after every match, so a rejected early match could
+                // swallow the word itself: "worked once, then not".)
+                const double threshold = speech::KeywordVerify::log10ThresholdFor ((double) getParameter ("sensitivity"));
                 for (ps_seg_t* seg = ps_seg_iter (decoder.get()); seg != nullptr; seg = ps_seg_next (seg))
                 {
                     int sf = 0, ef = 0;
                     ps_seg_frames (seg, &sf, &ef);
                     int32 a = 0, l = 0, b = 0;
                     const int32 prob = ps_seg_prob (seg, &a, &l, &b);
-                    if (prob > bestProb)
-                    {
-                        bestProb = prob;
-                        bestStart = sf;
-                        bestEnd = ef;
-                    }
-                }
-                const long long s0 = std::max ({ utteranceStart + bestStart * 160LL, total - historySize, 0LL });
-                const long long s1 = std::min (utteranceStart + (bestEnd + 1) * 160LL, total);
-                if (s1 > s0)
-                {
+                    const bool seen = std::any_of (checked.begin(), checked.end(), [&] (const Checked& c)
+                                                   { return c.sf == sf && c.ef == ef && c.prob == prob; });
+                    if (seen || accepted)
+                        continue;
+                    if (checked.size() < 256)
+                        checked.push_back ({ sf, ef, prob });
+                    Match m;
+                    m.timeMs = juce::Time::currentTimeMillis();
+                    m.score = scoreToLog10 (decoder.get(), prob);
+                    m.threshold = threshold;
+                    const long long s0 = std::max ({ utteranceStart + sf * 160LL, total - historySize, 0LL });
+                    const long long s1 = std::min (utteranceStart + (ef + 1) * 160LL, total);
+                    if (s1 <= s0)
+                        continue;
                     const int len = (int) (s1 - s0);
                     for (int i = 0; i < len; ++i)
                         segment[(size_t) i] = history[(size_t) ((s0 + i) & (historySize - 1))];
-                    accepted = speech::KeywordVerify::check (segment.data(), len, phones, floor.db(),
-                                                             scoreToLog10 (decoder.get(), bestProb))
-                            == speech::KeywordVerify::Verdict::accepted;
+                    m.verdict = speech::KeywordVerify::check (segment.data(), len, phones, floor.db(), m.score, &m.details);
+                    if (m.score < threshold)
+                    {
+                        m.verdict = speech::KeywordVerify::Verdict::lowScore;
+                        if (m.score < threshold - kNearMiss)
+                            continue;   // not even close: not worth showing
+                    }
+                    if (m.verdict == speech::KeywordVerify::Verdict::accepted)
+                    {
+                        const auto cooldownSamples = (long long) (getParameter ("cooldown_ms") * 16.0f);
+                        if (lastFireAt >= 0 && s1 - lastFireAt < cooldownSamples)
+                        {
+                            m.cooldown = true;   // the same word again, too soon
+                        }
+                        else
+                        {
+                            accepted = true;
+                            lastFireAt = s1;
+                        }
+                    }
+                    else
+                    {
+                        rejected.fetch_add (1, std::memory_order_release);
+                    }
+                    addMatch (m);
                 }
             }
-            // Restart after a match (clears it) and every 20 s (bounds memory).
-            if (heard || samplesInUtterance > 16000LL * 20)
+            if (accepted)
+                detections.fetch_add (1, std::memory_order_release);
+            // Restart after an accepted word (clears it) and every 20 s (bounds memory).
+            if (accepted || samplesInUtterance > 16000LL * 20)
             {
                 ps_end_utt (decoder.get());
                 ps_start_utt (decoder.get());
                 samplesInUtterance = 0;
                 utteranceStart = total;
-                if (heard)
-                    (accepted ? detections : rejected).fetch_add (1, std::memory_order_release);
+                checked.clear();
             }
         }
         if (ring.head.load (std::memory_order_acquire) == tail)

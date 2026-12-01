@@ -42,9 +42,17 @@ Still open:
 - [ ] Mixer rows per channel (level / mute per channel).
 - [ ] Push-to-talk gate for the extra input channels (today it gates the main mic only).
 
-### Several input channels with per-app assignment — not wanted
+### Apps as input channels — done (`v0.5.0`, D32)
 
-The owner decided against assigning running apps to channels (2026-11-28). Not planned.
+Wanted after all (2026-11-28, "like SteelSeries Sonar"): an app is captured with WASAPI process
+loopback into an input channel, its graph processes it and its sends mix it into outputs; the
+app's own sound can be muted in Windows, or the app moved to another device.
+
+Still open:
+- [ ] Per-channel level / mute faders in the Mixer's channel list.
+- [ ] Our own signed virtual audio driver (a device named "VoiceChanger Mic" without VB-CABLE).
+      Needs an EV certificate and Microsoft attestation signing (D33); today the cable's recording
+      side is renamed instead.
 
 ## Smaller TODOs
 

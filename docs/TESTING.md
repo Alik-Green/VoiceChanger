@@ -214,3 +214,18 @@ Labels used below:
 
 **Still unverified until you run it:** real device latency on your hardware, how each effect
 sounds, and how the UI looks on your monitor. All of these are checked only by the steps above.
+
+## v0.5.0: standalone graphs, apps as inputs, virtual-mic name, tray
+
+| # | Do | Expect | Bad |
+|---|---|---|---|
+| E8.1 | Graph view: pick the starter **Deep Voice** in the Graph row, move a knob | Within a second the row says **Saved**, a toast says it was saved as "My Deep Voice", the row now shows "My Deep Voice" | Change lost after a restart |
+| E8.2 | **Graph** menu > **New graph** > Empty, name it | Row says "Not running on any channel"; **Use on...** > Output: Main output makes it heard | Heard before Use on |
+| E8.3 | Mixer: set Headphones' graph to the same graph as Main output; edit it in the Graph view | Both outputs change within a second | Only one changes |
+| E8.4 | Add a **Subtract** node: A = Pitch Shift output, B = the Microphone | Only what the pitch shift changed is heard (B gain 100 %) | |
+| E8.5 | Select a node, **Switch off** | Grey dashed box with an **OFF** badge; the sound passes through unchanged; the node menu has no Delete button (right-click > Delete still works) | Only a blue outline |
+| E8.6 | Keyword "hello": say it five times, also cough and say "yellow" | Each try appears under **Heard recently** with Fired / Not sure enough / Too short / Not voice-like / Cooldown | Nothing listed |
+| E8.7 | Play music in Spotify; Mixer > **Add channel** > Input from an app > Spotify | Spotify is muted in the Windows volume mixer and heard through the app's output(s) once; a Reverb in its graph is heard | Heard twice; silence |
+| E8.8 | Untick **Mute app in Windows**, remove the channel, quit | Spotify plays normally again each time | Stays muted |
+| E8.9 | Main output = CABLE Input: Mixer > Main output > **Name the mic...** "VoiceChanger Mic", accept the UAC prompt | Discord's input list shows "VoiceChanger Mic (VB-Audio Virtual Cable)"; the Mixer row says so | |
+| E8.10 | Close the window | The app stays in the tray (notice the first time), the voice keeps working; tray > Quit exits; Settings > General can turn it off | App quits |

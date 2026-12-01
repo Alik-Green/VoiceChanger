@@ -256,6 +256,11 @@ public:
         bool custom = false;      // its graph isn't a plain voice chain
         int latencySamples = 0;   // its graph's latency
         double bridgeMs = 0.0;    // extra channels: the clock bridge's latency
+        std::string graphId;      // the My Library graph it runs (D31; "" = an unsaved graph)
+        juce::String graphName;   // its name ("" when unsaved or deleted)
+        juce::String app;         // input channels fed by an app (D32): its executable, e.g. "Spotify.exe"
+        bool muteApp = false;     // the app's own sound is muted (only this channel plays it)
+        std::vector<std::string> sends;   // input channels: output channels it is mixed into
     };
     std::vector<ChannelInfo> getChannels() const;
     const std::string& getEditChannel() const noexcept { return editId; }
@@ -272,6 +277,49 @@ public:
     juce::StringArray getChannelDevices (bool input);
     /** Changes whenever channels are added, removed, renamed or rewired. */
     std::uint64_t getChannelsChangeCounter() const noexcept { return channelsChange; }
+
+    /** Input channels (D32): mix this input channel's processed audio into an
+        output channel, after that output's graph (like SteelSeries Sonar mixes
+        its Game / Chat / Media channels into your headphones and stream). The
+        main microphone is normally heard through the Microphone node instead. */
+    bool setChannelSend (const std::string& inputId, const std::string& outputId, bool on);
+    /** Input channels fed by an app (D32): the app's own sound is muted while
+        this channel exists, so it is only heard where the channel sends it. */
+    bool setChannelMuteApp (const std::string& inputId, bool mute);
+    /** The input-channel source for an app ("app:<exe>"). */
+    static juce::String appSource (const juce::String& exe) { return "app:" + exe; }
+
+    //--- Graphs (D31) -----------------------------------------------------------
+    /** Graphs are standalone documents in My Library; every channel RUNS one.
+        Editing a graph changes it everywhere it runs, and every edit is saved
+        into My Library automatically (within a second, and at once before
+        switching graph or channel). Starter graphs are read-only templates:
+        the first edit saves a copy ("My <name>") and the channel switches to
+        it. A graph that runs on no channel is edited offline (not heard). */
+    std::string getEditGraph() const { return editChannel().libraryVoice; }
+    /** Edits a My Library graph: live on a channel that runs it (the channel
+        being edited if it does), else offline. Returns "" or an error. */
+    juce::String editGraph (const std::string& graphId);
+    /** True while the edited graph runs on no channel (edits aren't heard). */
+    bool isEditingOffline() const noexcept { return editId == scratchId; }
+    /** The channel whose graph is being edited ("" when offline). */
+    std::string getEditChannelOrEmpty() const { return editId == scratchId ? std::string() : editId; }
+    std::vector<std::string> getChannelsUsing (const std::string& graphId) const;
+    /** Runs a My Library graph on a channel (keeps its mixer / limiter values). */
+    juce::String assignGraph (const std::string& channelId, const std::string& graphId);
+    /** Saves the edited graph now (autosave does it within a second). Returns
+        the id it is stored under (a starter or unsaved graph becomes a new
+        user graph), "" if there is nothing to save. */
+    std::string saveEditedGraph();
+    /** "Save as": a copy of the edited graph under a new name; the editor and
+        the channel being edited switch to the copy. Returns its id or "". */
+    std::string saveEditedGraphAs (const juce::String& name);
+    /** A new user graph (New, Import, templates) that is then edited. */
+    std::string createGraph (const juce::String& name, const NodeGraph& g);
+    /** The last thing autosave did that the user should know about
+        ("Saved your changes as My Deep Voice"), with a counter. */
+    const juce::String& getAutosaveNote() const noexcept { return autosaveNote; }
+    int getAutosaveNoteCount() const noexcept { return autosaveNotes; }
 
     const juce::String& getPowerThrottlingStatus() const noexcept { return powerStatus; }
     void setPowerThrottlingStatus (juce::String s) { powerStatus = std::move (s); }
@@ -406,7 +454,12 @@ private:
         std::unique_ptr<GraphRuntime> own;         // null for out_1 (uses `graph`)
         GraphRuntime* rt = nullptr;
         bool custom = false;
-        std::string libraryVoice;                  // the My Library voice last applied while editing it
+        std::string libraryVoice;                  // the My Library graph it runs (D31)
+        juce::String autosaved;                    // edit target: its graph as last saved (JSON)
+        juce::String followed;                     // the library entry (JSON) it last loaded
+        juce::String app;                          // input fed by an app ("Spotify.exe")
+        bool muteApp = false;
+        std::atomic<std::uint32_t> sendMask { 0 }; // input channels: out slots it is mixed into
         juce::String device;                       // extra channels
         std::unique_ptr<MonitorBridge> bridge;     // extra channels: clock bridge to/from the main device
         std::unique_ptr<MonitorOutput> output;     // extra outputs
@@ -433,6 +486,25 @@ private:
     void saveChannelsIfChanged (bool force);
     void tickChannels (double now);
     static NodeGraph defaultChannelGraph (bool input);
+    // Graphs (D31)
+    static constexpr const char* scratchId = "graph_edit";
+    std::unique_ptr<Channel> scratch;             // offline editing (never on the audio thread)
+    Channel& ensureScratch();
+    juce::String setCustomGraphOn (Channel& ch, const NodeGraph& g);
+    juce::String setVoiceEffectsOn (Channel& ch, const std::vector<NodeSpec>& effects);
+    juce::String applyPresetOn (Channel& ch, const VoicePreset& p);
+    juce::String graphJson (const Channel& ch) const;
+    static juce::String entryJson (const VoicePreset& p);
+    void baseline (Channel& ch);
+    /** Saves the edit target's changes into My Library; returns the id. */
+    std::string autosaveEdited();
+    void followLibrary();
+    void pumpOffline();
+    juce::String autosaveNote;
+    int autosaveNotes = 0;
+    std::uint64_t followedLibraryChange = ~std::uint64_t {};
+    double lastAutosave = 0.0;
+    void applyAppMute (Channel& c, bool mute);
     DeviceTypeFactory channelDeviceTypes;
     InputChannelTable inputTable;                  // audio thread
     SoundboardMix sbMix;                           // audio thread
