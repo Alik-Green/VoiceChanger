@@ -110,10 +110,110 @@ std::vector<GraphTemplate> makeTemplates (const NodeRegistry& r)
                        g.connect ("reverb_1", 0, "blend_1", 1);
                        return std::string ("blend_1");
                    }) });
+    // 0.3.0: triggers ("if this happens, do that") and voice isolation.
+    t.push_back ({ "clap_sound", "Clap to play a sound", "Clap or snap your fingers and a soundboard sound plays. Choose the sound in the Play Sound node.",
+                   build (r, 1, [] (NodeGraph& g)
+                   {
+                       node (g, "trig_onset_1", "trig_onset", 1.0f, 0.0f, { { "kind", 1.0f } });
+                       node (g, "act_sound_1", "act_sound", 3.0f, 1.2f);   // clear of the Soundboard wire
+                       g.connect (chain::mic, 0, "trig_onset_1", 0);
+                       g.connect ("trig_onset_1", 1, "act_sound_1", 0);
+                       return std::string ("trig_onset_1");
+                   }) });
+    t.push_back ({ "keyword_sound", "Say a word to play a sound", "Say the keyword (\"banana\" to start with) and a soundboard sound plays. Runs on your PC, nothing is uploaded.",
+                   build (r, 1, [] (NodeGraph& g)
+                   {
+                       node (g, "trig_keyword_1", "trig_keyword", 1.0f, 0.0f).props["keyword"] = "banana";
+                       node (g, "act_sound_1", "act_sound", 3.0f, 1.2f);   // clear of the Soundboard wire
+                       g.connect (chain::mic, 0, "trig_keyword_1", 0);
+                       g.connect ("trig_keyword_1", 1, "act_sound_1", 0);
+                       return std::string ("trig_keyword_1");
+                   }) });
+    t.push_back ({ "high_pitch_robot", "Robot when you squeak", "Your normal voice; go above 400 Hz and it switches to a robot until you come back down.",
+                   build (r, 3, [] (NodeGraph& g)
+                   {
+                       node (g, "trig_pitch_1", "trig_pitch", 1.0f, 0.0f, { { "freq_hz", 400.0f } });
+                       node (g, "robot_1", "robot", 2.0f, 0.9f);
+                       node (g, "act_switch_1", "act_switch", 3.0f, 0.0f);
+                       g.connect (chain::mic, 0, "trig_pitch_1", 0);
+                       g.connect ("trig_pitch_1", 0, "act_switch_1", 0);
+                       g.connect ("trig_pitch_1", 0, "robot_1", 0);
+                       g.connect ("robot_1", 0, "act_switch_1", 1);
+                       g.connect ("trig_pitch_1", 1, "act_switch_1", 2);
+                       return std::string ("act_switch_1");
+                   }) });
+    t.push_back ({ "clean_voice", "Studio-clean voice", "Hum remover, neural voice isolation (keyboard, fans, traffic gone), de-esser and compressor.",
+                   build (r, 4, [] (NodeGraph& g)
+                   {
+                       node (g, "hum_remover_1", "hum_remover", 1.0f, 0.0f);
+                       node (g, "voice_isolation_1", "voice_isolation", 2.0f, 0.0f);
+                       node (g, "de_esser_1", "de_esser", 3.0f, 0.0f);
+                       node (g, "compressor_1", "compressor", 4.0f, 0.0f);
+                       g.connect (chain::mic, 0, "hum_remover_1", 0);
+                       g.connect ("hum_remover_1", 0, "voice_isolation_1", 0);
+                       g.connect ("voice_isolation_1", 0, "de_esser_1", 0);
+                       g.connect ("de_esser_1", 0, "compressor_1", 0);
+                       return std::string ("compressor_1");
+                   }) });
+    return t;
+}
+
+SubgraphDef chainDef (const std::string& id, const std::string& name,
+                      std::vector<std::pair<std::string, std::map<std::string, float>>> fx)
+{
+    SubgraphDef d;
+    d.id = id;
+    d.name = name;
+    d.nodes.push_back ({ "sub_in_1", "sub_in", {}, { { "name", "Voice" } }, 0.0f, 0.0f });
+    std::string prev = "sub_in_1";
+    for (size_t i = 0; i < fx.size(); ++i)
+    {
+        const auto nid = fx[i].first + "_1";
+        d.nodes.push_back ({ nid, fx[i].first, fx[i].second, {}, colW * (float) (i + 1), 0.0f });
+        d.connections.push_back ({ { prev, 0 }, { nid, 0 } });
+        prev = nid;
+    }
+    d.nodes.push_back ({ "sub_out_1", "sub_out", {}, { { "name", "Voice" } }, colW * (float) (fx.size() + 1), 0.0f });
+    d.connections.push_back ({ { prev, 0 }, { "sub_out_1", 0 } });
+    return d;
+}
+
+std::vector<SubgraphTemplate> makeSubgraphTemplates()
+{
+    std::vector<SubgraphTemplate> t;
+    t.push_back ({ "walkie", "Walkie-talkie", "Radio band, a little grit and a squelch gate.",
+                   chainDef ("walkie", "Walkie-talkie", { { "radio", { { "preset", 2.0f } } }, { "distortion", { { "drive_db", 8.0f }, { "mix", 40.0f } } }, { "gate", {} } }) });
+    t.push_back ({ "giant", "Giant", "Deep pitch, formants down, a big room.",
+                   chainDef ("giant", "Giant", { { "pitch_shift", { { "semitones", -7.0f } } }, { "reverb", { { "size", 85.0f }, { "mix", 25.0f } } } }) });
+    t.push_back ({ "alien", "Alien", "Ring modulator and a slow phaser.",
+                   chainDef ("alien", "Alien", { { "ring_mod", { { "freq_hz", 90.0f } } }, { "phaser", { { "rate_hz", 0.3f } } } }) });
+    t.push_back ({ "cleanup", "Clean-up", "Hum remover, voice isolation, de-esser.",
+                   chainDef ("cleanup", "Clean-up", { { "hum_remover", {} }, { "voice_isolation", {} }, { "de_esser", {} } }) });
+    {
+        // A trigger subgraph: audio in, trigger out (loud AND high = a scream).
+        SubgraphDef d;
+        d.id = "scream";
+        d.name = "Scream detector";
+        d.nodes.push_back ({ "sub_in_1", "sub_in", {}, { { "name", "Voice" } }, 0.0f, 0.0f });
+        d.nodes.push_back ({ "trig_level_1", "trig_level", { { "threshold_db", -12.0f } }, {}, colW, -rowH * 0.6f });
+        d.nodes.push_back ({ "trig_pitch_1", "trig_pitch", { { "freq_hz", 450.0f } }, {}, colW, rowH * 0.6f });
+        d.nodes.push_back ({ "trig_logic_1", "trig_logic", {}, {}, colW * 2.0f, 0.0f });
+        d.nodes.push_back ({ "sub_out_1", "sub_out", { { "signal", 1.0f } }, { { "name", "Scream" } }, colW * 3.0f, 0.0f });
+        d.connections = { { { "sub_in_1", 0 }, { "trig_level_1", 0 } }, { { "sub_in_1", 0 }, { "trig_pitch_1", 0 } },
+                          { { "trig_level_1", 1 }, { "trig_logic_1", 0 } }, { { "trig_pitch_1", 1 }, { "trig_logic_1", 1 } },
+                          { { "trig_logic_1", 0 }, { "sub_out_1", 0 } } };
+        t.push_back ({ "scream", "Scream detector", "Fires when you are loud AND high-pitched (Level + Pitch + AND).", d });
+    }
     return t;
 }
 
 } // namespace
+
+const std::vector<SubgraphTemplate>& subgraphTemplates()
+{
+    static const auto builtin = makeSubgraphTemplates();
+    return builtin;
+}
 
 const std::vector<GraphTemplate>& graphTemplates (const NodeRegistry& registry)
 {

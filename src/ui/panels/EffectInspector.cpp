@@ -126,11 +126,27 @@ EffectInspector::EffectInspector()
     {
         if (node == nullptr)
             return;
-        for (const auto& d : node->getParameterDescriptors())
-            node->setParameter (d.id, d.defaultValue);
+        editStep ("Reset settings", [this]
+        {
+            for (const auto& d : node->getParameterDescriptors())
+                node->setParameter (d.id, d.defaultValue);
+        });
         syncFromNode();
     };
     addAndMakeVisible (resetButton);
+    readoutLabel.setJustification (juce::Justification::centredLeft);
+    readoutLabel.setColourRole ((int) Role::accent);
+    addChildComponent (readoutLabel);
+}
+
+void EffectInspector::editStep (const juce::String& name, const std::function<void()>& edit)
+{
+    const bool step = ! dragging && onEditBegin != nullptr;
+    if (step)
+        onEditBegin (name);
+    edit();
+    if (step && onEditEnd != nullptr)
+        onEditEnd();
 }
 
 EffectInspector::~EffectInspector() = default;
@@ -217,8 +233,16 @@ void EffectInspector::setNode (std::shared_ptr<IAudioNode> n)
 {
     if (n == node)
         return;
+    if (dragging)
+    {
+        dragging = false;
+        if (onEditEnd != nullptr)
+            onEditEnd();
+    }
     node = std::move (n);
     controls.clear();
+    readoutLabel.setText ({});
+    readoutLabel.setVisible (false);
     if (node != nullptr)
     {
         for (const auto& d : node->getParameterDescriptors())
@@ -232,7 +256,9 @@ void EffectInspector::setNode (std::shared_ptr<IAudioNode> n)
                 c->toggle->setClickingTogglesState (true);
                 c->toggle->onClick = [this, id, t = c->toggle.get()]
                 {
-                    if (node) node->setParameter (id, t->getToggleState() ? 1.0f : 0.0f);
+                    if (node)
+                        editStep ("Change " + t->getButtonText(),
+                                  [this, id, t] { node->setParameter (id, t->getToggleState() ? 1.0f : 0.0f); });
                 };
             }
             else if (d.kind == ParamKind::choice)
@@ -255,9 +281,10 @@ void EffectInspector::setNode (std::shared_ptr<IAudioNode> n)
                 c->segments = std::make_unique<SegmentedControl> (items);
                 c->segments->setItemTooltips (tips);
                 c->segments->setTitle (juce::String (d.name));
-                c->segments->onChange = [this, id] (int i)
+                c->segments->onChange = [this, id, name = juce::String (d.name)] (int i)
                 {
-                    if (node) node->setParameter (id, (float) i);
+                    if (node)
+                        editStep ("Change " + name, [this, id, i] { node->setParameter (id, (float) i); });
                     tick();
                 };
                 c->caption = std::make_unique<TextLabel> (juce::String (d.name), TextLabel::Style::small);
@@ -274,9 +301,23 @@ void EffectInspector::setNode (std::shared_ptr<IAudioNode> n)
                 c->knob->setFormatter ([d] (double v) { return formatValue (d, v); });
                 c->knob->slider().setDoubleClickReturnValue (true, d.defaultValue);
                 c->knob->setTitle (juce::String (d.name));
-                c->knob->onChange = [this, id] (double v)
+                c->knob->onChange = [this, id, name = juce::String (d.name)] (double v)
                 {
-                    if (node) node->setParameter (id, (float) v);
+                    if (node)
+                        editStep ("Change " + name, [this, id, v] { node->setParameter (id, (float) v); });
+                };
+                // A drag is one undo step (begin at the press, end at the release).
+                c->knob->slider().onDragStart = [this, name = juce::String (d.name)]
+                {
+                    if (onEditBegin != nullptr)
+                        onEditBegin ("Change " + name);
+                    dragging = true;
+                };
+                c->knob->slider().onDragEnd = [this]
+                {
+                    dragging = false;
+                    if (onEditEnd != nullptr)
+                        onEditEnd();
                 };
             }
             addAndMakeVisible (c->component());
@@ -309,6 +350,16 @@ void EffectInspector::syncFromNode()
     if (const auto tip = latencyText (true); tip != latencyLabel.getTooltip())
         latencyLabel.setTip (tip);
     updateAdvice();
+    const juce::String readout (node->getReadout());
+    if (readout != readoutLabel.getText() || readout.isNotEmpty() != readoutLabel.isVisible())
+    {
+        readoutLabel.setText (readout);
+        if (readout.isNotEmpty() != readoutLabel.isVisible())
+        {
+            readoutLabel.setVisible (readout.isNotEmpty());
+            resized();
+        }
+    }
 }
 
 juce::String EffectInspector::latencyText (bool full) const
@@ -354,6 +405,8 @@ int EffectInspector::getIdealHeight (int width) const
     int h = metrics().space5 + controlGap();   // latency line + reset
     if (isPitch())
         h += metrics().inputHeight + metrics().space1 + controlGap();   // minimum-buffer advice (2 lines)
+    if (readoutLabel.isVisible())
+        h += metrics().captionHeight + controlGap();
     int knobs = 0;
     for (const auto& c : controls)
     {
@@ -374,6 +427,11 @@ void EffectInspector::resized()
     top.removeFromRight (controlGap());
     latencyLabel.setBounds (top);
     r.removeFromTop (controlGap());
+    if (readoutLabel.isVisible())
+    {
+        readoutLabel.setBounds (r.removeFromTop (metrics().captionHeight));
+        r.removeFromTop (controlGap());
+    }
     if (adviceLabel.isVisible())
     {
         adviceLabel.setBounds (r.removeFromTop (metrics().inputHeight + metrics().space1));

@@ -1,5 +1,7 @@
 #include "NoiseReduction.h"
 
+#include "dsp/GainSmoother.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -24,6 +26,10 @@ NoiseReductionNode::NoiseReductionNode()
     addParameter (ParamDescriptor::number ("threshold_db", "Threshold", -6.0f, 12.0f, 3.0f, 0.5f, "dB"));
     addParameter (ParamDescriptor::number ("release_ms", "Release", 10.0f, 500.0f, 80.0f, 1.0f, "ms").withLog());
     addParameter (ParamDescriptor::toggle ("voice_band", "Voice band only", false));
+    // "Voice isolation" is RNNoise, a small neural network that keeps speech
+    // and removes everything else, including clicks, keyboard and traffic
+    // that the spectral method can't learn (D25). Adds 20 ms.
+    addParameter (ParamDescriptor::choice ("method", "Method", { "Steady noise (spectral)", "Voice isolation (neural)", "Both (strongest)" }, 0));
 }
 
 int NoiseReductionNode::frameSizeFor (double sampleRate) noexcept
@@ -34,8 +40,28 @@ int NoiseReductionNode::frameSizeFor (double sampleRate) noexcept
     return n;
 }
 
-void NoiseReductionNode::prepareEffect (double sr, int)
+int NoiseReductionNode::currentMethod() const noexcept
 {
+    return std::clamp ((int) std::lround (param (method)), 0, 2);
+}
+
+int NoiseReductionNode::getLatencySamples() const noexcept
+{
+    const int m = currentMethod();
+    int l = 0;
+    if (m != neural && frameSize > 0)
+        l += frameSize - 1;
+    if (m != spectral)
+        l += rnn.getLatencySamples();
+    return l;
+}
+
+void NoiseReductionNode::prepareEffect (double sr, int maxBlockSize)
+{
+    rnn.prepare (sr, maxBlockSize, true);
+    rnnDry.prepare (rnn.getLatencySamples() + 8);
+    rnnMono.assign ((size_t) maxBlockSize, 0.0f);
+    rnnOut.assign ((size_t) maxBlockSize, 0.0f);
     frameSize = frameSizeFor (sr);
     hop = frameSize / 4;
     bins = frameSize / 2 + 1;
@@ -68,6 +94,8 @@ void NoiseReductionNode::prepareEffect (double sr, int)
 
 void NoiseReductionNode::clearState() noexcept
 {
+    rnn.reset();
+    rnnDry.clear();
     for (int c = 0; c < 2; ++c)
     {
         std::fill (inRing[(size_t) c].begin(), inRing[(size_t) c].end(), 0.0f);
@@ -86,6 +114,46 @@ void NoiseReductionNode::clearState() noexcept
 }
 
 void NoiseReductionNode::processEffect (float* const* ch, int nc, int n) noexcept
+{
+    // REAL-TIME CRITICAL
+    const int m = currentMethod();
+    if (m != lastMethod)
+    {
+        if (lastMethod >= 0)
+            clearState();   // different latency and path: start clean (EffectNode keeps it click-free enough)
+        lastMethod = m;
+    }
+    if (m != neural)
+        processSpectral (ch, nc, n);
+    if (m != spectral)
+        processNeural (ch, nc, n);
+}
+
+void NoiseReductionNode::processNeural (float* const* ch, int nc, int n) noexcept
+{
+    // REAL-TIME CRITICAL. Mono in (the voice), the same result on both channels.
+    n = std::min (n, (int) rnnMono.size());
+    nc = std::min (nc, 2);
+    for (int i = 0; i < n; ++i)
+    {
+        float s = 0.0f;
+        for (int c = 0; c < nc; ++c)
+            s += ch[c][i];
+        rnnMono[(size_t) i] = s / (float) std::max (1, nc);
+    }
+    rnn.process (rnnMono.data(), rnnOut.data(), n);
+    const float floorGain = dsp::dbToGain (-param (reduction));
+    const int lat = rnn.getLatencySamples();
+    for (int i = 0; i < n; ++i)
+    {
+        rnnDry.push (rnnMono[(size_t) i]);
+        const float y = rnnOut[(size_t) i] * (1.0f - floorGain) + rnnDry.read (lat) * floorGain;
+        for (int c = 0; c < nc; ++c)
+            ch[c][i] = y;
+    }
+}
+
+void NoiseReductionNode::processSpectral (float* const* ch, int nc, int n) noexcept
 {
     // REAL-TIME CRITICAL
     if (frameSize == 0)

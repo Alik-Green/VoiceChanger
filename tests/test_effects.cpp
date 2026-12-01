@@ -35,7 +35,7 @@ std::vector<std::string> effectTypes()
 /** Effects with algorithmic latency (reported); every other one is zero-latency. */
 bool hasLatency (const std::string& type)
 {
-    return type == "pitch_shift" || type == "noise_reduction";
+    return type == "pitch_shift" || type == "noise_reduction" || type == "voice_isolation";
 }
 
 std::unique_ptr<IAudioNode> make (const std::string& type)
@@ -302,6 +302,46 @@ TEST (pitch_shift_latency_measured_equals_reported_in_every_mode)
     p.prepare (48000.0, 256);
     CHECK (p.latencyForMode (PitchShiftNode::granular) < p.latencyForMode (PitchShiftNode::lowest));
     CHECK (p.latencyForMode (PitchShiftNode::lowest) < p.latencyForMode (PitchShiftNode::best));
+}
+
+TEST (granular_pitch_has_little_grain_wobble)
+{
+    // A steady tone through the granular mode: the output level should stay
+    // steady. Crossfading taps at arbitrary phase made it pulse at the grain
+    // rate (~42 Hz); pitch-synchronous splices keep the taps in phase.
+    for (float st : { 5.0f, -5.0f, 12.0f })
+        for (double f0 : { 110.0, 220.0 })
+        {
+            PitchShiftNode p;
+            p.setParameter ("mode", (float) PitchShiftNode::granular);
+            p.setParameter ("semitones", st);
+            p.prepare (48000.0, 256);
+            Runner run (256);
+            std::vector<float> y;
+            for (int b = 0; b < 375; ++b)   // 2 s
+            {
+                for (int i = 0; i < 256; ++i)
+                    run.l[(size_t) i] = run.r[(size_t) i] = 0.3f * (float) std::sin (2.0 * 3.14159265 * f0 * (b * 256 + i) / 48000.0);
+                run.run (p, 256);
+                if (b >= 188)   // the second second
+                    y.insert (y.end(), run.l.begin(), run.l.end());
+            }
+            // RMS per 10 ms frame; spread = loudest / quietest frame.
+            double lo = 1.0e9, hi = 0.0;
+            for (size_t k = 0; k + 480 <= y.size(); k += 480)
+            {
+                double e = 0.0;
+                for (size_t i = k; i < k + 480; ++i)
+                    e += (double) y[i] * y[i];
+                const double rms = std::sqrt (e / 480.0);
+                lo = std::min (lo, rms);
+                hi = std::max (hi, rms);
+            }
+            const double spreadDb = 20.0 * std::log10 (hi / std::max (lo, 1.0e-9));
+            std::printf ("    granular %+g st, %g Hz: level spread %.2f dB\n", st, f0, spreadDb);
+            CHECK (allFinite (y));
+            CHECK (spreadDb < 2.0);
+        }
 }
 
 TEST (pitch_shift_moves_the_pitch)

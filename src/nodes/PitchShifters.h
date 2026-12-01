@@ -34,9 +34,17 @@ public:
 };
 
 /**
-    Two-tap granular pitch shifter (rotating delay-line taps with triangular
-    crossfades). Very cheap, latency = window / 2, no formant control, some
-    "chorusy" artefacts on big shifts. REAL-TIME SAFE after prepare().
+    Two-tap granular pitch shifter: delay-line taps moving at the pitch ratio,
+    with crossfades when the active tap reaches the end of the window. Very
+    cheap, latency = window / 2, no formant control.
+
+    Pitch-synchronous splices: when a tap has to jump, the new position is
+    chosen by normalised cross-correlation (over up to 20 ms, i.e. one period
+    of a 50 Hz voice) so both taps are in phase during the crossfade. The old
+    fixed-offset taps crossfaded at arbitrary phase, which on steady tones
+    gave an amplitude wobble at the grain rate (~42 Hz). At ratio 1 the
+    output is exactly the input delayed by window / 2. REAL-TIME SAFE after
+    prepare().
 */
 class GranularShifter
 {
@@ -49,10 +57,15 @@ public:
     void process (const float* const* in, float* const* out, int numChannels, int n) noexcept;
 
 private:
+    /** Delay in [lo, hi] whose waveform best matches the one at `from`. */
+    double findSplice (double from, double lo, double hi, bool preferHigh) const noexcept;
+
     std::array<dsp::DelayLine, 2> lines;
-    int window = 1024;
+    int window = 1024, crossfade = 256, corrLen = 192, searchLen = 960;
     float ratio = 1.0f;
-    double phase = 0.0;
+    double delay[2] { 512.0, 512.0 };
+    int active = 0;
+    int fadeLeft = 0, fadeLen = 1;   // samples left / total of the current crossfade
 };
 
 /** GranularShifter as an IPitchShifter ("Fast (granular)"). */

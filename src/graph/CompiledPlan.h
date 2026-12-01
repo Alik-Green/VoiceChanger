@@ -26,6 +26,9 @@ class IDeviceOutputNode;
       latency. (An in-place skipped node costs nothing at all.)
     - Several connections into one input port are summed into a scratch buffer.
     - Latency is the CRITICAL (longest) path from inputs to outputs, not a sum.
+    - Trigger wires (PortKind::event) carry EventBuffers, not audio: they
+      order execution (a detector runs before the action it drives, so an
+      event acts in the same block) but never count for latency or alignment.
     - Latency ALIGNMENT: where paths that share a source (e.g. the mic split into
       a dry and a pitched branch) meet again, the faster ones are delayed by the
       difference, so they line up sample-exactly (no comb filtering / flam).
@@ -89,9 +92,18 @@ private:
         std::vector<int> inputBuffer, outputBuffer;
         std::vector<std::vector<int>> sumSources;   // per input port; non-empty => summed
         std::vector<int> clearInputs;               // unconnected input ports
-        std::vector<int> sourceSteps;               // for latency (all incoming steps)
+        std::vector<int> sourceSteps;               // for latency (incoming AUDIO steps)
         bool isOutput = false;
         bool inPlace = false;
+
+        // Trigger events (D23). Per port; -1 / empty for audio ports.
+        bool hasEvents = false;
+        std::vector<int> evOut;                      // [out port] -> eventPool index
+        std::vector<std::vector<int>> evInSources;   // [in port] -> source eventPool indices
+        std::vector<int> evInMerge;                  // [in port] -> merge buffer (several sources) or -1
+        std::vector<const EventBuffer*> evInPtrs;
+        std::vector<EventBuffer*> evOutPtrs;
+        EventIo eventIo;
     };
 
     void bindViews();
@@ -130,6 +142,8 @@ private:
     std::vector<float*> ownedPtrs;    // [buffer * channels + c] -> pool
     std::vector<float*> livePtrs;     // what views see (aliased buffer -> device out)
     std::vector<char> bufferSilent;
+    std::vector<EventBuffer> eventPool;   // allocated at compile time, never resized
+    void bindEvents();
 };
 
 } // namespace vc

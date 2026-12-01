@@ -532,7 +532,8 @@ TEST (graph_templates_are_valid_and_run)
     {
         CHECK (! t.name.empty() && ! t.description.empty());
         CHECK (! GraphRules::hasErrors (GraphRules::check (t.graph)));
-        CHECK_EQ (voice::isChainGraph (t.graph), t.id == "chain");
+        // A plain effect chain (also editable in the Voice view) or a real graph.
+        CHECK_EQ (voice::isChainGraph (t.graph), t.id == "chain" || t.id == "clean_voice");
         GraphRuntime rt;
         rt.prepare (48000.0, 256);
         CHECK (rt.setGraph (t.graph).empty());

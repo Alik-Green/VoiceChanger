@@ -1,4 +1,5 @@
 #include "SoundboardPanel.h"
+#include "HotkeysPanel.h"
 
 #include "ui/theme/Theme.h"
 
@@ -270,10 +271,32 @@ public:
         addAndMakeVisible (file);
 
         updateLabels();
+        hotkey.setTooltip ("Click, then press the keys (Esc cancels, Backspace clears). Works while a game has the focus; "
+                           "all hotkeys are listed in Settings > Hotkeys.");
+        hotkey.onCapture = [this] (const hotkeys::KeyChord& c)
+        {
+            chord = c;
+            hotkeyChanged = true;
+        };
+        addChildComponent (hotkey);
+        addChildComponent (hotkeyLabel);
         setSize (m.padEditorWidth, m.padEditorWaveHeight + m.inputHeight * 6 + m.captionHeight * 4 + m.space4 * 4);
     }
 
+    /** Shows the Hotkey row (when the main window can set global hotkeys). */
+    void enableHotkey (const hotkeys::KeyChord& current)
+    {
+        chord = current;
+        hotkey.setChord (current);
+        hotkey.setVisible (true);
+        hotkeyLabel.setVisible (true);
+        setSize (getWidth(), getHeight() + metrics().inputHeight + metrics().space3);
+    }
+
     PadSettings settings;
+    KeyCaptureField hotkey;
+    hotkeys::KeyChord chord;
+    bool hotkeyChanged = false;
 
     void resized() override
     {
@@ -316,6 +339,13 @@ public:
             s->setBounds (colourLine.removeFromLeft (m.inputHeight).reduced (m.space0));
             colourLine.removeFromLeft (m.space1);
         }
+        if (hotkey.isVisible())
+        {
+            r.removeFromTop (m.space3);
+            auto line = r.removeFromTop (m.inputHeight);
+            hotkeyLabel.setBounds (line.removeFromLeft (m.labelColumn + m.space6));
+            hotkey.setBounds (line.removeFromLeft (juce::jmin (line.getWidth(), 220)));
+        }
     }
 
 private:
@@ -344,6 +374,7 @@ private:
     juce::OwnedArray<Swatch> swatches;
     PushButton preview { "Preview", PushButton::Kind::neutral, Icon::play };
     PushButton stop { "Stop", PushButton::Kind::ghost, Icon::stop };
+    TextLabel hotkeyLabel { "Hotkey", TextLabel::Style::body };
 };
 
 } // namespace
@@ -694,6 +725,12 @@ void SoundboardPanel::editPad (const std::string& id)
         return;
     auto editor = std::make_unique<PadEditor> (engine, *pad);
     auto* raw = editor.get();
+    if (getPadHotkey && setPadHotkey)
+    {
+        raw->enableHotkey (getPadHotkey (id));
+        raw->hotkey.isKeyDown = isKeyDown;
+        raw->hotkey.onListeningChanged = onHotkeyListening;
+    }
     juce::Component::SafePointer<SoundboardPanel> safe (this);
     dialogs.show ("Edit sound", std::move (editor),
                   { { "Remove", PushButton::Kind::danger, [safe, id]
@@ -705,12 +742,19 @@ void SoundboardPanel::editPad (const std::string& id)
                           }
                       } },
                     { "Cancel", PushButton::Kind::ghost, {} },
-                    { "Save", PushButton::Kind::primary, [safe, raw]
+                    { "Save", PushButton::Kind::primary, [safe, raw, id]
                       {
                           if (safe != nullptr)
                           {
                               safe->engine.updatePad (raw->settings);
                               safe->rebuild();
+                              if (raw->hotkeyChanged && safe->setPadHotkey)
+                                  if (const auto problem = safe->setPadHotkey (id, raw->chord); problem.isNotEmpty())
+                                      juce::MessageManager::callAsync ([safe, problem]
+                                      {
+                                          if (safe != nullptr)
+                                              safe->dialogs.message ("Hotkey not set", problem + "\n\nThe other settings were saved.");
+                                      });
                           }
                       } } });
 }

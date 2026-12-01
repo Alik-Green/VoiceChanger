@@ -120,6 +120,8 @@ if(MSVC)
   target_compile_options(vc_signalsmith_stretch INTERFACE /bigobj)
 endif()
 
+include(cmake/ThirdPartyVoice.cmake)
+
 # --- vc_juce: JUCE modules compiled once -------------------------------------
 add_library(vc_juce STATIC)
 
@@ -196,7 +198,16 @@ add_library(vc_core STATIC
   src/graph/GraphRules.cpp
   src/graph/GraphTemplates.cpp
   src/graph/GraphDocument.cpp
+  src/graph/PortLayout.cpp
+  src/graph/GraphFlatten.cpp
   src/nodes/BasicNodes.cpp
+  src/nodes/MoreEffects.cpp
+  src/nodes/VoiceIsolation.cpp
+  src/nodes/TriggerNodes.cpp
+  src/nodes/ActionNodes.cpp
+  src/nodes/SoundMatch.cpp
+  src/nodes/KeywordTrigger.cpp
+  src/nodes/SubgraphNodes.cpp
   src/nodes/ParametricEqNode.cpp
   src/nodes/EffectNode.cpp
   src/nodes/Effects.cpp
@@ -213,7 +224,11 @@ target_include_directories(vc_core PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/core"
   "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(vc_core PUBLIC vc_juce PRIVATE signalsmith::stretch)
+target_link_libraries(vc_core PUBLIC vc_juce PRIVATE signalsmith::stretch vc_rnnoise)
+if(VC_ENABLE_SPEECH)
+  target_link_libraries(vc_core PRIVATE vc_pocketsphinx)
+  target_compile_definitions(vc_core PUBLIC VC_HAVE_POCKETSPHINX=1)
+endif()
 target_compile_features(vc_core PUBLIC cxx_std_20)
 if(MSVC)
   target_compile_options(vc_core PRIVATE /W4)
@@ -243,6 +258,7 @@ if(VC_BUILD_APP)
     src/app/ConsoleOutput.cpp
     src/app/PlatformTuning.cpp
     src/app/DeviceProbePlatform.cpp
+    src/app/SpeechModel.cpp
     src/ui/MainComponent.cpp
     src/ui/theme/Theme.cpp
     src/ui/theme/VcLookAndFeel.cpp
@@ -266,6 +282,13 @@ if(VC_BUILD_APP)
     src/ui/panels/EffectInspector.cpp
   )
   target_link_libraries(VoiceChanger PRIVATE VoiceChanger::vc_core)
+  if(VC_ENABLE_SPEECH)
+    # The speech model is embedded and unpacked to the app-data folder on
+    # first use of a Keyword trigger (SpeechModel.cpp).
+    juce_add_binary_data(VoiceChangerSpeechData NAMESPACE VcSpeechData SOURCES "${VC_SPEECH_ZIP}")
+    target_link_libraries(VoiceChanger PRIVATE VoiceChangerSpeechData)
+    target_compile_definitions(VoiceChanger PRIVATE VC_EMBEDDED_SPEECH_MODEL=1)
+  endif()
   if(WIN32)
     # DwmSetWindowAttribute (themed title bar) + the app manifest (per-monitor
     # DPI awareness v2). MSVC merges .manifest sources into the embedded manifest.

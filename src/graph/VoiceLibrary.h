@@ -30,8 +30,9 @@ struct VoicePreset
 /**
     "My Library": the starter presets plus the user's own voices.
 
-    library.json (schemaVersion 1):
-      {"schemaVersion":1, "active":"starter:deep_voice",
+    library.json (schemaVersion 2; v1 -> v2 resets the Delay's old default
+    repeats, see resetLegacyDelayRepeats):
+      {"schemaVersion":2, "active":"starter:deep_voice",
        "voices":[{"id":"user_1","name":"Radio host","description":"",
                   "effects":[{"id":"eq_1","type":"eq","params":{...},"bypassed":false}],
                   "graph":{...NodeGraph JSON, graph voices only...}}]}
@@ -45,7 +46,7 @@ struct VoicePreset
 class VoiceLibrary
 {
 public:
-    static constexpr int schemaVersion = 1;
+    static constexpr int schemaVersion = 2;
     static constexpr int kMaxUserVoices = 500;
     static constexpr int kMaxNameLength = 60;
 

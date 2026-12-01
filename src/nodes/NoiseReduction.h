@@ -3,6 +3,8 @@
 #include "EffectNode.h"
 #include "dsp/Biquad.h"
 #include "dsp/Fft.h"
+#include "dsp/DelayLine.h"
+#include "nodes/VoiceIsolation.h"
 
 #include <array>
 #include <atomic>
@@ -45,9 +47,11 @@ class NoiseReductionNode final : public EffectNode
 public:
     NoiseReductionNode();
     const char* getTypeId() const noexcept override { return "noise_reduction"; }
-    int getLatencySamples() const noexcept override { return frameSize > 0 ? frameSize - 1 : 0; }
+    /** Spectral: frame - 1. Voice isolation: RNNoise's 20 ms. Both: the sum. */
+    int getLatencySamples() const noexcept override;
 
-    enum Param { reduction, threshold, release, voiceBand };
+    enum Param { reduction, threshold, release, voiceBand, method };
+    enum Method { spectral, neural, both };
 
     /** Frame size for a sample rate (power of two, ~10.7 ms). */
     static int frameSizeFor (double sampleRate) noexcept;
@@ -62,6 +66,15 @@ protected:
 
 private:
     void processFrame (int numChannels) noexcept;
+    void processSpectral (float* const* ch, int numChannels, int n) noexcept;
+    void processNeural (float* const* ch, int numChannels, int n) noexcept;
+    int currentMethod() const noexcept;
+
+    // Neural voice isolation (RNNoise, D25).
+    RnnoiseStream rnn;
+    dsp::DelayLine rnnDry;
+    std::vector<float> rnnMono, rnnOut;
+    int lastMethod = -1;
 
     int frameSize = 0, hop = 0, bins = 0, mask = 0;
     dsp::Fft fft;

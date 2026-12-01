@@ -54,6 +54,8 @@ public:
     // Screenshot / test hooks
     void selectNode (const std::string& id);
     void fitToView();
+    /** Screenshots: a fixed view (zoom, world point at the canvas's top-left). */
+    void zoomTo (float zoom, juce::Point<float> worldTopLeft);
     GraphDocument& getDocument() noexcept { return doc; }
     /** Applies a template like the toolbar menu (undoable). */
     void loadTemplate (const std::string& templateId);
@@ -65,8 +67,17 @@ public:
     static std::unique_ptr<juce::Component> createAddMenuPreview (const juce::String& openCategory);
     /** Shows a rubber-band connection from (node, output port) to a canvas point (screenshots). */
     void previewConnection (const std::string& node, int port, juce::Point<float> to);
-    /** Checks the document and applies it if it has no errors (after any edit). */
-    void commit (bool notify = true);
+    /** Checks the document and applies it if it has no errors (after any
+        edit). `pullValues` first copies the live parameter values into the
+        document (off after undo / redo, which restore values). */
+    void commit (bool notify = true, bool pullValues = true);
+    /** Undo (or redo) one step, values included. */
+    void undoRedo (bool redo);
+    /** Edit inside a subgraph instance (double-click); back out to `level` (0 = top). */
+    void enterSubgraph (const std::string& instanceId);
+    void leaveSubgraphTo (int level);
+    /** Screenshots: copy the selection to the clipboard and paste it at a canvas point. */
+    void copyAndPasteSelection (juce::Point<float> at);
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -81,6 +92,12 @@ private:
     void importGraph();
     void exportGraph();
     void addNodeAt (const std::string& type, juce::Point<float> world);
+    /** Runtime id of a node in the view (inside a subgraph: the first instance's copy). */
+    std::string runtimeId (const std::string& viewId) const;
+    void buildNodeExtras (const NodeSpec* spec, const std::shared_ptr<IAudioNode>& node);
+    void recordReference();
+    void choosePad (juce::Component* anchor, const std::string& nodeId);
+    void chooseSoundFile (const std::string& nodeId);
     juce::String statusText() const;
 
     AudioEngine& engine;
@@ -112,6 +129,24 @@ private:
     std::unique_ptr<juce::FileChooser> chooser;
     std::string inspectedId;
     juce::String lastStatus;
+    std::string runtimePrefix;
+    struct LampMemo { int fires = -1; juce::uint32 until = 0; };
+    std::map<std::string, LampMemo> lampMemo;   // trigger lamps: last fire count, lit until     // "" at the top level, "<instance>/" inside a subgraph
+
+    // Node extras in the inspector: text settings (keyword, sound file, pad,
+    // message, port name) and action buttons (Fire, Record reference).
+    struct TextSetting
+    {
+        std::string prop;
+        std::unique_ptr<TextLabel> caption;
+        std::unique_ptr<juce::TextEditor> field;
+        std::unique_ptr<PushButton> pick;   // "Pick pad" / "Choose file"
+    };
+    std::vector<std::unique_ptr<TextSetting>> textSettings;
+    std::unique_ptr<PushButton> fireButton, recordButton, openSubgraphButton;
+    std::string extrasFor;         // node id the extras were built for
+    int extrasHeight = 0;
+    bool recording = false;
 };
 
 } // namespace vc::ui

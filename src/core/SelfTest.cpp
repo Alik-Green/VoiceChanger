@@ -220,7 +220,7 @@ SelfTestResult runOfflineSelfTest()
         {
             GraphRuntime rt;
             rt.prepare (sr, bs);
-            const auto err = rt.setGraph (voice::buildGraph ({ { "eq_1", "eq", {} } }));
+            const auto err = rt.setGraph (voice::buildGraph ({ NodeSpec { "eq_1", "eq", {}, {} } }));
             const std::string name = "sr=" + std::to_string ((int) sr) + " block=" + std::to_string (bs);
             if (! err.empty())
             {

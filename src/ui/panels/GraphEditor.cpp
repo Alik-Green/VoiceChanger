@@ -2,9 +2,15 @@
 
 #include "EffectInspector.h"
 #include "graph/GraphTemplates.h"
+#include "graph/PortLayout.h"
+#include "nodes/SoundMatch.h"
+#include "nodes/TriggerNodes.h"
 #include "graph/VoiceChain.h"
 #include "ui/components/Catalogue.h"
 #include "ui/theme/Theme.h"
+#include "core/SettingsStore.h"
+
+#include <juce_audio_formats/juce_audio_formats.h>
 
 #include <algorithm>
 #include <cmath>
@@ -12,6 +18,15 @@
 namespace vc::ui {
 
 namespace {
+/** Nodes inside a definition, not counting its Subgraph Input / Output ports. */
+int innerNodeCount (const vc::SubgraphDef* d)
+{
+    if (d == nullptr)
+        return 0;
+    return (int) std::count_if (d->nodes.begin(), d->nodes.end(),
+                                [] (const vc::NodeSpec& n) { return n.type != "sub_in" && n.type != "sub_out"; });
+}
+
 
 bool sameLayout (const NodeGraph& a, const NodeGraph& b)
 {
@@ -23,22 +38,43 @@ bool sameLayout (const NodeGraph& a, const NodeGraph& b)
     return true;
 }
 
-/** Port counts per node type (probed once per type; message thread). */
-std::pair<int, int> portCounts (const std::string& type)
+/** A node's ports as drawn (subgraph instances take theirs from the definition). */
+PortLayout layoutOf (const NodeGraph& g, const NodeSpec& n)
 {
-    static std::map<std::string, std::pair<int, int>> cache;
-    if (auto it = cache.find (type); it != cache.end())
-        return it->second;
-    std::pair<int, int> counts { 0, 0 };
-    if (const auto* info = builtinNodeRegistry().find (type); info != nullptr && info->create)
-        if (auto probe = info->create (NodeContext {}))
-            counts = { probe->getNumInputPorts(), probe->getNumOutputPorts() };
-    cache.emplace (type, counts);
-    return counts;
+    return portLayoutOf (g, n, builtinNodeRegistry());
 }
 
-int numInputs (const std::string& type) { return portCounts (type).first; }
-int numOutputs (const std::string& type) { return portCounts (type).second; }
+/** Visible ports on one side (Subgraph Input / Output hide their internal side). */
+int portCount (const PortLayout& l, bool output)
+{
+    return output ? (l.hideOutputs ? 0 : (int) l.outputs.size()) : (l.hideInputs ? 0 : (int) l.inputs.size());
+}
+
+PortKind portKind (const PortLayout& l, bool output, int port)
+{
+    const auto& v = output ? l.outputs : l.inputs;
+    return port >= 0 && port < (int) v.size() ? v[(size_t) port].kind : PortKind::audio;
+}
+
+/** Clipboard text that looks like copied nodes (graph JSON). */
+bool clipboardHasNodes()
+{
+    const auto text = juce::SystemClipboard::getTextFromClipboard().trimStart();
+    return text.startsWith ("{") && text.contains ("\"nodes\"");
+}
+
+/** Name shown on a node: a subgraph instance shows its definition's name. */
+juce::String nodeLabel (const NodeGraph& g, const NodeSpec& n)
+{
+    if (n.type == "subgraph")
+        if (auto it = n.props.find ("def"); it != n.props.end())
+            if (const auto* d = g.findSubgraph (it->second); d != nullptr && ! d->name.empty())
+                return juce::String (d->name);
+    if (n.type == "sub_in" || n.type == "sub_out")
+        if (auto it = n.props.find ("name"); it != n.props.end() && ! it->second.empty())
+            return juce::String (n.type == "sub_in" ? "In: " : "Out: ") + juce::String (it->second);
+    return juce::String (GraphDocument::displayName (g, n));
+}
 
 juce::String msText (int samples, double sr)
 {
@@ -109,7 +145,7 @@ private:
 int categoryRank (const juce::String& c)
 {
     static const juce::StringArray order { "Pitch", "Character", "Space", "Modulation", "Dynamics", "Cleanup",
-                                           "EQ", "Utility", "Mix", "Source", "IO", "Effect" };
+                                           "EQ", "Trigger", "Action", "Utility", "Mix", "Source", "IO", "Subgraph", "Effect" };
     const int i = order.indexOf (c);
     return i < 0 ? order.size() : i;
 }
@@ -117,15 +153,11 @@ int categoryRank (const juce::String& c)
 juce::String categoryLabel (const juce::String& c)
 {
     if (c == "IO") return "Input / Output";
+    if (c == "Trigger") return "Triggers (when...)";
+    if (c == "Action") return "Actions (then...)";
+    if (c == "Subgraph") return "Subgraphs";
     if (c == "Effect") return "Neural (coming soon)";
     return c;
-}
-
-/** Node types added recently (most recent first, this session). */
-std::vector<std::string>& recentNodeTypes()
-{
-    static std::vector<std::string> recent;
-    return recent;
 }
 
 } // namespace
@@ -139,12 +171,14 @@ public:
     {
         setWantsKeyboardFocus (true);
         setTitle ("Graph canvas");
-        setDescription ("Nodes and connections of the live voice. Arrows move the selection, Delete removes it.");
+        setDescription ("Nodes and connections of the live voice. Arrows move the selection, Delete removes it, "
+                        "Ctrl+C / Ctrl+V copy and paste, Ctrl+G makes a subgraph.");
     }
 
     struct Runtime
     {
         bool running = false, skipped = false, bypassable = false;
+        bool lamp = false, lit = false;   // trigger nodes: has a lamp / it is on (or fired just now)
         int latency = 0, creative = 0;
     };
     std::map<std::string, Runtime> runtime;
@@ -168,8 +202,8 @@ public:
     juce::Point<float> portPos (const NodeSpec& n, bool output, int port) const
     {
         const auto box = boxOf (n);
-        const int count = output ? numOutputs (n.type) : numInputs (n.type);
-        const float y = box.getY() + box.getHeight() * (float) (port + 1) / (float) (count + 1);
+        const int count = portCount (layoutOf (doc(), n), output);
+        const float y = box.getY() + box.getHeight() * (float) (port + 1) / (float) (juce::jmax (1, count) + 1);
         return { output ? box.getRight() : box.getX(), y };
     }
 
@@ -185,10 +219,11 @@ public:
         const float r = metrics().graphPortHit * juce::jmax (0.7f, zoom);
         for (auto it = doc().nodes.rbegin(); it != doc().nodes.rend(); ++it)
         {
-            for (int i = 0; i < numOutputs (it->type); ++i)
+            const auto l = layoutOf (doc(), *it);
+            for (int i = 0; i < portCount (l, true); ++i)
                 if (portPos (*it, true, i).getDistanceFrom (p) <= r)
                     return PortHit { it->id, i, true };
-            for (int i = 0; i < numInputs (it->type); ++i)
+            for (int i = 0; i < portCount (l, false); ++i)
                 if (portPos (*it, false, i).getDistanceFrom (p) <= r)
                     return PortHit { it->id, i, false };
         }
@@ -229,12 +264,12 @@ public:
         return std::nullopt;
     }
 
-    const NodeGraph& doc() const { return editor.doc.graph(); }
+    /** What the canvas shows: the top level, or the subgraph being edited. */
+    const NodeGraph& doc() const { return editor.doc.view(); }
 
-    void fit()
+    /** World rectangle around every node ("" graph: empty). */
+    juce::Rectangle<float> contentBounds() const
     {
-        if (doc().nodes.empty() || getWidth() <= 0)
-            return;
         const auto& m = metrics();
         juce::Rectangle<float> bounds;
         for (const auto& n : doc().nodes)
@@ -242,17 +277,33 @@ public:
             const juce::Rectangle<float> r (n.x, n.y, m.graphNodeWidth, m.graphNodeHeight);
             bounds = bounds.isEmpty() ? r : bounds.getUnion (r);
         }
+        return bounds;
+    }
+
+    void fit()
+    {
+        if (doc().nodes.empty() || getWidth() <= 0)
+            return;
+        const auto& m = metrics();
+        const auto bounds = contentBounds();
         const auto area = getLocalBounds().toFloat().reduced ((float) m.space5, (float) m.space6 + (float) m.space4);
         const float fitZoom = juce::jmin (area.getWidth() / bounds.getWidth(), area.getHeight() / bounds.getHeight());
         zoom = juce::jlimit (m.graphFitMinZoom, 1.1f, fitZoom);
         offset = area.getCentre() - bounds.getCentre() * zoom;
         // Too wide to show readable: start at the left (the microphone side);
-        // the rest is a pan away. Same for height.
+        // the rest is a pan away (the minimap shows where). Same for height.
         if (bounds.getWidth() * zoom > area.getWidth())
             offset.x = area.getX() - bounds.getX() * zoom;
         if (bounds.getHeight() * zoom > area.getHeight())
             offset.y = area.getY() - bounds.getY() * zoom;
         repaint();
+    }
+
+    /** Where pasted / added nodes go: the mouse if it's over the canvas, else the middle. */
+    juce::Point<float> placementPoint() const
+    {
+        const auto p = getMouseXYRelative().toFloat();
+        return getLocalBounds().toFloat().contains (p) ? p : getLocalBounds().getCentre().toFloat();
     }
 
     // -------------------------------------------------------------------------
@@ -285,7 +336,9 @@ public:
             if (! i.nodeId.empty())
                 issueNodes.insert (i.nodeId);
 
-        // Wires
+        // Wires. Trigger (event) wires are dashed in the trigger hue and light
+        // up while their source is on.
+        const auto triggerHue = t.nodeHue ("Trigger");
         for (const auto& c : graph.connections)
         {
             const auto* a = graph.findNode (c.from.node);
@@ -295,8 +348,23 @@ public:
             const auto p0 = portPos (*a, true, c.from.port), p1 = portPos (*b, false, c.to.port);
             const auto path = wirePath (p0, p1);
             const bool sel = selectedWire && *selectedWire == c;
-            g.setColour (sel ? col (Role::accent) : col (Role::textSecondary).withAlpha (0.75f));
-            g.strokePath (path, juce::PathStrokeType ((sel ? 2.6f : m.graphWireWidth) * juce::jmax (0.75f, zoom)));
+            const bool event = portKind (layoutOf (graph, *a), true, c.from.port) == PortKind::event;
+            const float width = (sel ? 2.6f : m.graphWireWidth) * juce::jmax (0.75f, zoom);
+            if (event)
+            {
+                const auto rt = runtime.find (a->id);
+                const bool lit = rt != runtime.end() && rt->second.lit;
+                g.setColour (sel ? col (Role::accent) : lit ? triggerHue : triggerHue.withAlpha (0.6f));
+                juce::Path dashed;
+                const float dashes[] = { 6.0f * juce::jmax (0.75f, zoom), 4.0f * juce::jmax (0.75f, zoom) };
+                juce::PathStrokeType (lit ? width * 1.5f : width).createDashedStroke (dashed, path, dashes, 2);
+                g.fillPath (dashed);
+            }
+            else
+            {
+                g.setColour (sel ? col (Role::accent) : col (Role::textSecondary).withAlpha (0.75f));
+                g.strokePath (path, juce::PathStrokeType (width));
+            }
 
             // Alignment badge: the delay added to line this path up.
             const auto al = alignment.find ({ c.from.node, c.to.node });
@@ -333,6 +401,16 @@ public:
         for (const auto& n : graph.nodes)
             paintNode (g, n, issueNodes.count (n.id) != 0);
 
+        // Marquee
+        if (mode == Mode::marquee)
+        {
+            const auto r = juce::Rectangle<float> (marqueeFrom, marqueeTo);
+            g.setColour (col (Role::accent).withAlpha (0.12f));
+            g.fillRect (r);
+            g.setColour (col (Role::accent).withAlpha (0.8f));
+            g.drawRect (r, 1.0f);
+        }
+
         // Nodes beyond an edge: fade that edge so it reads as "more this way".
         if (! graph.nodes.empty())
         {
@@ -361,15 +439,25 @@ public:
         {
             g.setColour (col (Role::textSecondary));
             g.setFont (t.body());
-            g.drawFittedText ("Empty graph. Pick a template, or right-click to add a Microphone and an Output.",
+            g.drawFittedText (editor.doc.inSubgraph() ? "Empty subgraph. Right-click to add nodes, and Subgraph Input / Output nodes for its ports."
+                                                      : "Empty graph. Pick a template, or right-click to add a Microphone and an Output.",
                               getLocalBounds().reduced (m.space6), juce::Justification::centred, 3);
         }
 
+        // Inside a subgraph: a frame in the subgraph hue.
+        if (editor.doc.inSubgraph())
+        {
+            g.setColour (t.nodeHue ("Subgraph").withAlpha (0.7f));
+            g.drawRoundedRectangle (bounds.reduced (1.0f), m.radiusCard, 2.0f);
+        }
+
         paintLiveBadge (g);
+        paintMinimap (g);
         paintStatus (g);
     }
 
-    /** Top-left pill: Live / Not applied, node count, latency. */
+    /** Top-left pill: Live / Not applied, node count, latency. Inside a
+        subgraph it's followed by the path (click a part to go back). */
     void paintLiveBadge (juce::Graphics& g)
     {
         const auto& t = Theme::get();
@@ -389,6 +477,104 @@ public:
         g.setColour (col (Role::textSecondary));
         g.setFont (t.small());
         g.drawText (text, inner, juce::Justification::centredLeft, false);
+
+        // Breadcrumb
+        crumbs.clear();
+        if (! editor.doc.inSubgraph())
+            return;
+        const auto& root = editor.doc.graph();
+        juce::StringArray parts { "Graph" };
+        for (const auto& id : editor.doc.scopePath())
+            if (const auto* d = root.findSubgraph (id))
+                parts.add (juce::String (d->name.empty() ? d->id : d->name));
+        float x = pill.getRight() + (float) m.space2;
+        const auto font = t.small().boldened();
+        for (int i = 0; i < parts.size(); ++i)
+        {
+            const bool last = i == parts.size() - 1;
+            const float pw = juce::GlyphArrangement::getStringWidth (font, parts[i]) + (float) m.space4;
+            const auto r = juce::Rectangle<float> (x, pill.getY(), pw, pill.getHeight());
+            g.setColour (last ? t.nodeHue ("Subgraph").withAlpha (0.25f) : col (Role::panel).withAlpha (0.92f));
+            g.fillRoundedRectangle (r, r.getHeight() * 0.5f);
+            g.setColour (last ? t.nodeHue ("Subgraph") : col (Role::divider));
+            g.drawRoundedRectangle (r.reduced (0.5f), r.getHeight() * 0.5f, 1.0f);
+            g.setFont (font);
+            g.setColour (last ? col (Role::text) : col (Role::accent));
+            g.drawText (parts[i], r, juce::Justification::centred, false);
+            if (! last)
+                crumbs.push_back ({ r, i });
+            x = r.getRight();
+            if (! last)
+            {
+                drawIcon (g, Icon::chevronRight, juce::Rectangle<float> (x, r.getY(), 14.0f, r.getHeight()).withSizeKeepingCentre (10.0f, 10.0f),
+                          col (Role::textSecondary));
+                x += 14.0f;
+            }
+        }
+    }
+
+    /** Top-right overview when part of the graph is out of view: nodes in
+        their hue, the visible area as a frame. Click or drag it to move there. */
+    juce::Rectangle<float> minimapArea() const
+    {
+        const auto& m = metrics();
+        if (doc().nodes.size() < 2)
+            return {};
+        const auto content = contentBounds();
+        const auto view = juce::Rectangle<float> (toWorld ({ 0.0f, 0.0f }), toWorld (getLocalBounds().getBottomRight().toFloat()));
+        if (view.contains (content) && mode != Mode::minimap)
+            return {};
+        const float w = 168.0f, h = 104.0f;
+        return { (float) getWidth() - w - (float) m.space3, (float) m.space3, w, h };
+    }
+
+    /** World <-> minimap transform (uniform scale, content + view centred). */
+    std::pair<float, juce::Point<float>> minimapTransform (juce::Rectangle<float> area) const
+    {
+        const auto content = contentBounds();
+        const auto view = juce::Rectangle<float> (toWorld ({ 0.0f, 0.0f }), toWorld (getLocalBounds().getBottomRight().toFloat()));
+        const auto all = content.getUnion (view).expanded (40.0f);
+        const auto inner = area.reduced (6.0f);
+        const float scale = juce::jmin (inner.getWidth() / all.getWidth(), inner.getHeight() / all.getHeight());
+        const auto origin = inner.getCentre() - all.getCentre() * scale;
+        return { scale, origin };
+    }
+
+    void paintMinimap (juce::Graphics& g)
+    {
+        const auto area = minimapArea();
+        if (area.isEmpty())
+            return;
+        const auto& t = Theme::get();
+        const auto& m = t.m();
+        g.setColour (col (Role::panel).withAlpha (0.94f));
+        g.fillRoundedRectangle (area, m.radiusControl);
+        g.setColour (col (Role::divider));
+        g.drawRoundedRectangle (area.reduced (0.5f), m.radiusControl, 1.0f);
+        const auto [scale, origin] = minimapTransform (area);
+        juce::Graphics::ScopedSaveState s (g);
+        g.reduceClipRegion (area.reduced (2.0f).toNearestInt());
+        for (const auto& n : doc().nodes)
+        {
+            const auto r = juce::Rectangle<float> (n.x, n.y, m.graphNodeWidth, m.graphNodeHeight) * scale + origin;
+            g.setColour (t.nodeTypeHue (n.type).withAlpha (editor.selection.count (n.id) != 0 ? 1.0f : 0.7f));
+            g.fillRoundedRectangle (r, 1.5f);
+        }
+        const auto view = juce::Rectangle<float> (toWorld ({ 0.0f, 0.0f }), toWorld (getLocalBounds().getBottomRight().toFloat())) * scale + origin;
+        g.setColour (col (Role::accent));
+        g.drawRect (view, 1.2f);
+    }
+
+    void moveViewToMinimap (juce::Point<float> p)
+    {
+        const auto area = minimapArea();
+        if (area.isEmpty())
+            return;
+        const auto [scale, origin] = minimapTransform (area);
+        const auto world = (p - origin) / scale;
+        offset = getLocalBounds().getCentre().toFloat() - world * zoom;
+        userMovedView = true;
+        repaint();
     }
 
     void paintNode (juce::Graphics& g, const NodeSpec& n, bool hasIssue)
@@ -400,9 +586,17 @@ public:
         const bool selected = editor.selection.count (n.id) != 0;
         const bool off = n.bypassed || (rt.running && rt.skipped);
         const float r = m.radiusCard * zoom;
+        const bool isSubgraph = n.type == "subgraph";
 
         g.setColour (col (Role::shadow).withAlpha (0.25f));
         g.fillRoundedRectangle (box.translated (0.0f, 2.0f * zoom), r);
+        if (isSubgraph)   // a "stack" behind the box: it contains more nodes
+        {
+            g.setColour (col (Role::raised).darker (0.15f));
+            g.fillRoundedRectangle (box.translated (4.0f * zoom, -4.0f * zoom), r);
+            g.setColour (t.nodeTypeHue (n.type).withAlpha (0.4f));
+            g.drawRoundedRectangle (box.translated (4.0f * zoom, -4.0f * zoom).reduced (0.75f), r, 1.0f);
+        }
         g.setColour (col (Role::raised));
         g.fillRoundedRectangle (box, r);
         // Outline in the node's category hue (dimmed when off); selection adds
@@ -418,6 +612,25 @@ public:
         g.setColour (border);
         g.drawRoundedRectangle (box.reduced (0.75f), r, (hasIssue ? 2.2f : 1.5f) * juce::jmax (0.8f, zoom));
 
+        // Trigger lamp (top-right): lit while the trigger is on / just fired.
+        if (rt.lamp)
+        {
+            const float lr = juce::jmax (3.0f, 4.0f * zoom);
+            const auto c = juce::Point<float> (box.getRight() - lr * 2.2f, box.getY() + lr * 2.2f);
+            const auto lamp = juce::Rectangle<float> (lr * 2.0f, lr * 2.0f).withCentre (c);
+            if (rt.lit)
+            {
+                g.setColour (t.nodeHue ("Trigger").withAlpha (0.35f));
+                g.fillEllipse (lamp.expanded (lr * 0.8f));
+            }
+            g.setColour (rt.lit ? t.nodeHue ("Trigger") : col (Role::panel));
+            g.fillEllipse (lamp);
+            g.setColour (t.nodeHue ("Trigger").withAlpha (0.8f));
+            g.drawEllipse (lamp, 1.0f);
+        }
+
+        const auto layout = layoutOf (doc(), n);
+
         // Text keeps a readable minimum size when zoomed out (semantic zoom):
         // the second line and port labels are dropped when the box gets small.
         {
@@ -426,6 +639,8 @@ public:
             const auto smallFont = t.small().withHeight (juce::jmax (minPx, m.fontSmall * zoom));
             const float padX = juce::jmax (4.0f, (float) m.space2 * zoom), padY = juce::jmax (2.0f, (float) m.space2 * zoom);
             auto inner = box.reduced (padX, padY);
+            if (rt.lamp)
+                inner.removeFromRight (juce::jmax (6.0f, 8.0f * zoom));
             const bool twoLines = box.getHeight() >= nameFont.getHeight() + smallFont.getHeight() + padY * 2.0f + 2.0f;
             auto top = twoLines ? inner.removeFromTop (inner.getHeight() * 0.5f) : inner;
             const float icon = juce::jmax (9.0f, m.iconSmall * zoom);
@@ -437,12 +652,25 @@ public:
             }
             g.setColour (off ? col (Role::textSecondary) : col (Role::text));
             g.setFont (nameFont);
-            g.drawFittedText (GraphDocument::displayName (doc(), n), top.toNearestInt(), juce::Justification::centredLeft, 1, 0.75f);
+            g.drawFittedText (nodeLabel (doc(), n), top.toNearestInt(), juce::Justification::centredLeft, 1, 0.75f);
 
             if (twoLines)
             {
                 juce::String info;
-                if (! rt.running)
+                if (isSubgraph)
+                {
+                    const auto def = n.props.count ("def") != 0 ? n.props.at ("def") : std::string();
+                    const auto* d = doc().findSubgraph (def);
+                    const int inside = innerNodeCount (d);
+                    info << "Subgraph, " << inside << (inside == 1 ? " node" : " nodes");
+                    if (! rt.running)
+                        info = "not running";
+                    else if (rt.latency > 0)
+                        info << ", " << msText (rt.latency, sampleRate);
+                }
+                else if (n.type == "sub_in" || n.type == "sub_out")
+                    info = portKind (layout, n.type == "sub_in", 0) == PortKind::event ? "trigger port" : "audio port";
+                else if (! rt.running)
                     info = "not running";
                 else if (n.bypassed)
                     info = "off (skipped)";
@@ -453,50 +681,81 @@ public:
                 else if (rt.creative > 0)
                     info = "offset " + msText (rt.creative, sampleRate);
                 g.setFont (smallFont);
-                g.setColour (! rt.running ? col (Role::warning) : col (Role::textSecondary));
+                g.setColour (! rt.running && n.type != "sub_in" && n.type != "sub_out" ? col (Role::warning) : col (Role::textSecondary));
                 g.drawFittedText (info, inner.toNearestInt(), juce::Justification::centredLeft, 1, 0.8f);
             }
 
-            // Input port labels (A / B, Voice / Soundboard) just outside the box.
-            if (zoom >= 0.6f && numInputs (n.type) >= 2 && n.type != "mixer")   // mixer: see the port tooltip
+            // Port labels (A / B, Voice / SB, Trigger, subgraph port names) just outside the box.
+            if (zoom >= 0.6f && n.type != "mixer")   // mixer: see the port tooltip
             {
                 g.setFont (smallFont);
                 g.setColour (col (Role::textSecondary));
-                for (int i = 0; i < numInputs (n.type); ++i)
+                const int ins = portCount (layout, false), outs = portCount (layout, true);
+                for (int i = 0; i < ins; ++i)
                 {
-                    const auto label = GraphDocument::inputPortName (n.type, i);
-                    if (label.empty())
+                    std::string label = layout.inputs[(size_t) i].name;
+                    if (label.empty() && ins >= 2)
+                        label = GraphDocument::inputPortName (n.type, i);
+                    if (label.empty() || (ins == 1 && label == "Trigger"))
                         continue;
                     const auto p = portPos (n, false, i);
                     const auto text = label == "Soundboard" ? juce::String ("SB") : juce::String (label);
-                    g.drawText (text, juce::Rectangle<float> (p.x - 30.0f, p.y - 15.0f, 26.0f, 12.0f), juce::Justification::centredRight);
+                    const float tw = juce::GlyphArrangement::getStringWidth (smallFont, text) + 4.0f;
+                    g.drawText (text, juce::Rectangle<float> (p.x - tw - 4.0f, p.y - 15.0f, tw, 12.0f), juce::Justification::centredRight);
+                }
+                for (int i = 0; i < outs; ++i)
+                {
+                    const auto& label = layout.outputs[(size_t) i].name;
+                    if (label.empty() || (outs == 1 && label == "Trigger"))
+                        continue;
+                    const auto p = portPos (n, true, i);
+                    if (i == 0)   // level with the title: outside, above the wire
+                        g.drawText (juce::String (label), juce::Rectangle<float> (p.x + 4.0f, p.y - 15.0f, 80.0f, 12.0f), juce::Justification::centredLeft);
+                    else          // inside the node, so it never runs into the next node
+                    {
+                        const float tw = juce::GlyphArrangement::getStringWidth (smallFont, label) + 4.0f;
+                        g.drawText (juce::String (label), juce::Rectangle<float> (p.x - m.graphPortRadius * juce::jmax (0.75f, zoom) * 1.6f - tw, p.y - 6.0f, tw, 12.0f),
+                                    juce::Justification::centredRight);
+                    }
                 }
             }
         }
 
-        // Ports
+        // Ports: audio = circles, trigger = diamonds in the trigger hue.
         const float pr = m.graphPortRadius * juce::jmax (0.75f, zoom);
-        auto portDot = [&] (juce::Point<float> p, bool connected, bool highlight)
+        const auto triggerHue = t.nodeHue ("Trigger");
+        auto portDot = [&] (juce::Point<float> p, bool connected, bool highlight, bool event)
         {
             const auto rect = juce::Rectangle<float> (pr * 2.0f, pr * 2.0f).withCentre (p);
-            g.setColour (highlight ? col (Role::accent) : connected ? col (Role::textSecondary) : col (Role::panel));
-            g.fillEllipse (rect);
-            g.setColour (highlight ? col (Role::accent) : col (Role::textSecondary));
-            g.drawEllipse (rect, 1.2f);
+            const auto edge = highlight ? col (Role::accent) : event ? triggerHue : col (Role::textSecondary);
+            juce::Path shape;
+            if (event)
+            {
+                const float d = pr * 1.25f;
+                shape.addQuadrilateral (p.x, p.y - d, p.x + d, p.y, p.x, p.y + d, p.x - d, p.y);
+            }
+            else
+            {
+                shape.addEllipse (rect);
+            }
+            g.setColour (highlight ? col (Role::accent) : connected ? edge : col (Role::panel));
+            g.fillPath (shape);
+            g.setColour (edge);
+            g.strokePath (shape, juce::PathStrokeType (1.2f));
         };
-        for (int i = 0; i < numInputs (n.type); ++i)
+        for (int i = 0; i < portCount (layout, false); ++i)
         {
             const bool connected = std::any_of (doc().connections.begin(), doc().connections.end(),
                                                 [&] (const Connection& c) { return c.to.node == n.id && c.to.port == i; });
             const bool hl = hoverPort && hoverPort->node == n.id && ! hoverPort->output && hoverPort->port == i;
-            portDot (portPos (n, false, i), connected, hl);
+            portDot (portPos (n, false, i), connected, hl, portKind (layout, false, i) == PortKind::event);
         }
-        for (int i = 0; i < numOutputs (n.type); ++i)
+        for (int i = 0; i < portCount (layout, true); ++i)
         {
             const bool connected = std::any_of (doc().connections.begin(), doc().connections.end(),
                                                 [&] (const Connection& c) { return c.from.node == n.id && c.from.port == i; });
             const bool hl = hoverPort && hoverPort->node == n.id && hoverPort->output && hoverPort->port == i;
-            portDot (portPos (n, true, i), connected, hl);
+            portDot (portPos (n, true, i), connected, hl, portKind (layout, true, i) == PortKind::event);
         }
     }
 
@@ -553,7 +812,9 @@ public:
         const bool changed = hp.has_value() != hoverPort.has_value()
                              || (hp && hoverPort && (hp->node != hoverPort->node || hp->port != hoverPort->port || hp->output != hoverPort->output));
         hoverPort = hp;
+        const bool overCrumb = std::any_of (crumbs.begin(), crumbs.end(), [&] (const auto& c) { return c.first.contains (e.position); });
         setMouseCursor (hp ? juce::MouseCursor::CrosshairCursor
+                           : overCrumb || minimapArea().contains (e.position) ? juce::MouseCursor::PointingHandCursor
                            : nodeAt (e.position) != nullptr ? juce::MouseCursor::DraggingHandCursor
                                                             : juce::MouseCursor::NormalCursor);
         if (changed)
@@ -576,6 +837,24 @@ public:
         if (e.mods.isPopupMenu())
         {
             showContextMenu (e.position);
+            return;
+        }
+        for (const auto& [r, level] : crumbs)
+            if (r.contains (e.position))
+            {
+                editor.leaveSubgraphTo (level);
+                return;
+            }
+        if (minimapArea().contains (e.position))
+        {
+            mode = Mode::minimap;
+            moveViewToMinimap (e.position);
+            return;
+        }
+        if (e.mods.isMiddleButtonDown())
+        {
+            panStart = offset;
+            mode = Mode::panning;
             return;
         }
         if (auto p = portAt (e.position))
@@ -628,8 +907,17 @@ public:
             repaint();
             return;
         }
-        // Background: deselect and pan.
         selectedWire.reset();
+        // Background + Shift / Ctrl: marquee selection (Shift adds to the selection).
+        if (e.mods.isShiftDown() || e.mods.isCommandDown())
+        {
+            marqueeBase = e.mods.isShiftDown() ? editor.selection : std::set<std::string> {};
+            marqueeFrom = marqueeTo = e.position;
+            mode = Mode::marquee;
+            repaint();
+            return;
+        }
+        // Background: deselect and pan.
         if (! editor.selection.empty())
         {
             editor.selection.clear();
@@ -678,6 +966,25 @@ public:
             userMovedView = true;
             repaint();
         }
+        else if (mode == Mode::marquee)
+        {
+            marqueeTo = e.position;
+            const auto r = juce::Rectangle<float> (marqueeFrom, marqueeTo);
+            auto sel = marqueeBase;
+            for (const auto& n : doc().nodes)
+                if (r.intersects (boxOf (n)))
+                    sel.insert (n.id);
+            if (sel != editor.selection)
+            {
+                editor.selection = std::move (sel);
+                editor.updateInspector();
+            }
+            repaint();
+        }
+        else if (mode == Mode::minimap)
+        {
+            moveViewToMinimap (e.position);
+        }
     }
 
     void mouseUp (const juce::MouseEvent& e) override
@@ -703,12 +1010,25 @@ public:
             editor.doc.endGesture();
             editor.commit();
         }
+        const bool wasSpecial = mode == Mode::marquee || mode == Mode::minimap;
         mode = Mode::none;
+        if (wasSpecial)
+            repaint();
     }
 
     void mouseDoubleClick (const juce::MouseEvent& e) override
     {
-        if (nodeAt (e.position) == nullptr && portAt (e.position) == std::nullopt)
+        if (e.mods.isPopupMenu() || std::any_of (crumbs.begin(), crumbs.end(), [&] (const auto& c) { return c.first.contains (e.position); }))
+            return;
+        if (minimapArea().contains (e.position))
+            return;
+        if (const auto* n = nodeAt (e.position))
+        {
+            if (n->type == "subgraph")
+                editor.enterSubgraph (n->id);
+            return;
+        }
+        if (portAt (e.position) == std::nullopt)
             showAddMenu (e.position);
     }
 
@@ -736,29 +1056,52 @@ public:
     {
         const auto mods = k.getModifiers();
         const int code = k.getKeyCode();
+        auto is = [code] (char c) { return code == c || code == (c - 'A' + 'a'); };
         if (code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey)
         {
             deleteSelection();
             return true;
         }
-        if (mods.isCommandDown() && (code == 'Z' || code == 'z'))
+        if (mods.isCommandDown() && is ('Z'))
         {
-            if (mods.isShiftDown() ? editor.doc.redo() : editor.doc.undo())
-                editor.commit();
+            editor.undoRedo (mods.isShiftDown());
             return true;
         }
-        if (mods.isCommandDown() && (code == 'Y' || code == 'y'))
+        if (mods.isCommandDown() && is ('Y'))
         {
-            if (editor.doc.redo())
-                editor.commit();
+            editor.undoRedo (true);
             return true;
         }
-        if (mods.isCommandDown() && (code == 'D' || code == 'd'))
+        if (mods.isCommandDown() && is ('D'))
         {
             duplicateSelection();
             return true;
         }
-        if (mods.isCommandDown() && (code == 'A' || code == 'a'))
+        if (mods.isCommandDown() && is ('C'))
+        {
+            copySelection();
+            return true;
+        }
+        if (mods.isCommandDown() && is ('X'))
+        {
+            if (copySelection())
+                deleteSelection();
+            return true;
+        }
+        if (mods.isCommandDown() && is ('V'))
+        {
+            pasteAt (placementPoint());
+            return true;
+        }
+        if (mods.isCommandDown() && is ('G'))
+        {
+            if (mods.isShiftDown())
+                expandSelected();
+            else
+                makeSubgraph();
+            return true;
+        }
+        if (mods.isCommandDown() && is ('A'))
         {
             editor.selection.clear();
             for (const auto& n : doc().nodes)
@@ -767,11 +1110,26 @@ public:
             repaint();
             return true;
         }
-        if (! mods.isAnyModifierKeyDown() && (code == 'F' || code == 'f'))
+        if ((mods.isCommandDown() && is ('F')) || k.getTextCharacter() == '/')
+        {
+            // Search and add a node where the mouse is (the centre if it's outside).
+            auto p = getMouseXYRelative().toFloat();
+            if (! getLocalBounds().toFloat().contains (p))
+                p = getLocalBounds().toFloat().getCentre();
+            showSearch (p);
+            return true;
+        }
+        if (! mods.isAnyModifierKeyDown() && is ('F'))
         {
             fit();
             return true;
         }
+        if (code == juce::KeyPress::returnKey && editor.selection.size() == 1)
+            if (const auto* n = doc().findNode (*editor.selection.begin()); n != nullptr && n->type == "subgraph")
+            {
+                editor.enterSubgraph (n->id);
+                return true;
+            }
         if (code == juce::KeyPress::escapeKey && (! editor.selection.empty() || selectedWire || dragPort))
         {
             editor.selection.clear();
@@ -780,6 +1138,11 @@ public:
             mode = Mode::none;
             editor.updateInspector();
             repaint();
+            return true;
+        }
+        if (code == juce::KeyPress::escapeKey && editor.doc.inSubgraph())
+        {
+            editor.leaveSubgraphTo ((int) editor.doc.scopePath().size() - 1);
             return true;
         }
         const int dx = code == juce::KeyPress::leftKey ? -1 : code == juce::KeyPress::rightKey ? 1 : 0;
@@ -826,63 +1189,231 @@ public:
         }
     }
 
+    /** Copies the selected nodes (and the wires between them, and the
+        subgraphs they use) to the system clipboard as graph JSON, so they can
+        be pasted into another graph - or another VoiceChanger window. */
+    bool copySelection()
+    {
+        if (editor.selection.empty())
+            return false;
+        const auto json = editor.doc.copyNodes ({ editor.selection.begin(), editor.selection.end() });
+        if (json.empty())
+            return false;
+        juce::SystemClipboard::copyTextToClipboard (juce::String (json));
+        return true;
+    }
+
+    void pasteAt (juce::Point<float> at)
+    {
+        const auto text = juce::SystemClipboard::getTextFromClipboard();
+        if (text.trim().isEmpty())
+            return;
+        const float grid = metrics().graphGrid;
+        const auto w = toWorld (at);
+        std::string why;
+        const auto fresh = editor.doc.paste (text.toStdString(), std::round (w.x / grid) * grid, std::round (w.y / grid) * grid, &why);
+        if (fresh.empty())
+        {
+            editor.dialogs.message ("Can't paste", why.empty() ? juce::String ("The clipboard doesn't hold VoiceChanger nodes.") : juce::String (why));
+            return;
+        }
+        editor.selection = { fresh.begin(), fresh.end() };
+        editor.commit();
+    }
+
+    void makeSubgraph()
+    {
+        if (editor.selection.empty())
+            return;
+        const std::vector<std::string> ids (editor.selection.begin(), editor.selection.end());
+        auto safe = juce::Component::SafePointer<Canvas> (this);
+        editor.dialogs.prompt ("Make subgraph", "Name", "My subgraph", "Make subgraph",
+                               [safe, ids] (const juce::String& name)
+                               {
+                                   if (safe == nullptr)
+                                       return;
+                                   std::string why;
+                                   const auto id = safe->editor.doc.collapseToSubgraph (ids, name.isEmpty() ? "Subgraph" : name.toStdString(), &why);
+                                   if (id.empty())
+                                   {
+                                       safe->editor.dialogs.message ("Can't make a subgraph", juce::String (why));
+                                       return;
+                                   }
+                                   safe->editor.selection = { id };
+                                   safe->editor.commit();
+                               });
+    }
+
+    void expandSelected()
+    {
+        if (editor.selection.size() != 1)
+            return;
+        const auto id = *editor.selection.begin();
+        if (const auto* n = doc().findNode (id); n == nullptr || n->type != "subgraph")
+            return;
+        if (editor.doc.expandSubgraph (id))
+        {
+            editor.selection.clear();
+            editor.commit();
+        }
+    }
+
+    void renameSubgraphOf (const std::string& instanceId)
+    {
+        const auto* n = doc().findNode (instanceId);
+        if (n == nullptr || n->type != "subgraph" || n->props.count ("def") == 0)
+            return;
+        const auto defId = n->props.at ("def");
+        auto safe = juce::Component::SafePointer<Canvas> (this);
+        editor.dialogs.prompt ("Rename subgraph", "Name", nodeLabel (doc(), *n), "Rename",
+                               [safe, defId] (const juce::String& name)
+                               {
+                                   if (safe != nullptr && name.isNotEmpty() && safe->editor.doc.renameSubgraph (defId, name.toStdString()))
+                                       safe->editor.commit();
+                               });
+    }
+
+    /** Search box over the canvas (the add menu's "Search..." row): type to
+        filter every node type by name, category or description. */
+    void showSearch (juce::Point<float> at)
+    {
+        const bool inside = editor.doc.inSubgraph();
+        auto entries = catalogueEntries (builtinNodeRegistry(), false);
+        entries.erase (std::remove_if (entries.begin(), entries.end(), [inside] (const CatalogueEntry& e)
+                                       {
+                                           const auto id = e.id.toStdString();
+                                           return id == "subgraph" || (inside ? e.category == "IO" : (id == "sub_in" || id == "sub_out"));
+                                       }),
+                       entries.end());
+        auto browser = std::make_unique<CatalogueBrowser> (std::move (entries));
+        browser->setSearchPlaceholder ("Search nodes (name, category, what it does)");
+        browser->setSize (380, 420);
+        const auto world = toWorld (at);
+        auto* raw = browser.get();
+        auto safe = juce::Component::SafePointer<Canvas> (this);
+        auto& box = juce::CallOutBox::launchAsynchronously (std::move (browser),
+                                                            localAreaToGlobal (juce::Rectangle<int> (1, 1).withPosition (at.toInt())), nullptr);
+        auto boxSafe = juce::Component::SafePointer<juce::CallOutBox> (&box);
+        raw->onChoose = [safe, world, boxSafe] (const juce::String& id)
+        {
+            if (boxSafe != nullptr)
+                boxSafe->dismiss();
+            if (safe != nullptr)
+                safe->editor.addNodeAt (id.toStdString(), world);
+        };
+        raw->focusSearch();
+    }
+
     /** The add-node menu (right-click on the background, double-click, the
-        toolbar's Add node). Recently added types first, then one submenu per
+        toolbar's Add node): Search and Paste first, then one submenu per
         category; each row has the node's icon in its category hue and a short
-        description. `at` = where the node goes (canvas coordinates);
-        `target` = component to anchor the menu to (default: the mouse point). */
+        description. Subgraphs: ready-made ones and the ones in this graph
+        (inside a subgraph also its Input / Output port nodes). `at` = where
+        the node goes (canvas coordinates); `target` = component to anchor the
+        menu to (default: the mouse point). */
     void showAddMenu (juce::Point<float> at, juce::Component* target = nullptr)
     {
+        const bool inside = editor.doc.inSubgraph();
         const auto entries = catalogueEntries (builtinNodeRegistry(), false);
-        auto ids = std::make_shared<std::vector<std::string>>();
+        auto ids = std::make_shared<std::vector<std::string>>();   // "node:<type>", "tpl:<i>", "def:<id>", "search", "paste"
         const auto& t = Theme::get();
-        auto row = [&] (const CatalogueEntry& e, bool withCategory)
+        auto row = [&] (const CatalogueEntry& e)
         {
-            ids->push_back (e.id.toStdString());
+            ids->push_back ("node:" + e.id.toStdString());
             juce::PopupMenu::Item item;
             item.itemID = (int) ids->size();
             item.text = e.name;
             item.isEnabled = e.enabled;
             const auto desc = e.enabled ? e.description.upToFirstOccurrenceOf (". Zero latency", false, false)
                                         : juce::String ("Coming soon");
-            item.customComponent = new NodeMenuRow (e.icon, t.nodeHue (e.category), e.name,
-                                                    withCategory ? categoryLabel (e.category) + " - " + desc : desc, false, e.enabled);
+            item.customComponent = new NodeMenuRow (e.icon, t.nodeHue (e.category), e.name, desc, false, e.enabled);
+            return item;
+        };
+        auto special = [&] (std::string id, Icon icon, juce::Colour hue, juce::String title, juce::String detail, bool enabled = true)
+        {
+            ids->push_back (std::move (id));
+            juce::PopupMenu::Item item;
+            item.itemID = (int) ids->size();
+            item.text = title;
+            item.isEnabled = enabled;
+            item.customComponent = new NodeMenuRow (icon, hue, title, detail, false, enabled);
             return item;
         };
 
         juce::PopupMenu menu;
-        menu.addSectionHeader ("Add node");
-        int recentShown = 0;
-        for (const auto& type : recentNodeTypes())
-            for (const auto& e : entries)
-                if (e.id == juce::String (type) && e.enabled && recentShown < 3)
-                {
-                    menu.addItem (row (e, true));
-                    ++recentShown;
-                }
-        if (recentShown > 0)
-            menu.addSeparator();
+        menu.addSectionHeader (inside ? "Add node to the subgraph" : "Add node");
+        menu.addItem (special ("search", Icon::search, col (Role::accent), "Search...", "Find any node by name or what it does (Ctrl+F)"));
+        if (clipboardHasNodes())
+            menu.addItem (special ("paste", Icon::copy, col (Role::accent), "Paste", "The nodes you copied (Ctrl+V)"));
+        menu.addSeparator();
 
         juce::StringArray cats;
         for (const auto& e : entries)
             cats.addIfNotAlreadyThere (e.category);
+        if (! cats.contains ("Subgraph"))
+            cats.add ("Subgraph");
         std::stable_sort (cats.begin(), cats.end(), [] (const juce::String& x, const juce::String& y)
                           { return categoryRank (x) < categoryRank (y); });
         for (const auto& cat : cats)
         {
+            if (cat == "IO" && inside)
+                continue;   // Microphone / Output live at the top level
             juce::PopupMenu sub;
             juce::StringArray names;
             Icon icon = Icon::graph;
             bool anyEnabled = false;
-            for (const auto& e : entries)
-                if (e.category == cat)
+            if (cat == "Subgraph")
+            {
+                icon = Icon::subgraph;
+                const auto hue = t.nodeHue (cat);
+                if (inside)
                 {
-                    if (names.isEmpty())
-                        icon = e.icon;
-                    names.add (e.name.upToFirstOccurrenceOf (" (", false, false));
-                    anyEnabled = anyEnabled || e.enabled;
-                    sub.addItem (row (e, false));
+                    for (const auto& e : entries)
+                        if (e.id == "sub_in" || e.id == "sub_out")
+                        {
+                            sub.addItem (row (e));
+                            names.add (e.name);
+                        }
+                    sub.addSeparator();
                 }
+                const auto& root = editor.doc.graph();
+                bool header = false;
+                for (const auto& d : root.subgraphs)
+                {
+                    if (std::find (editor.doc.scopePath().begin(), editor.doc.scopePath().end(), d.id) != editor.doc.scopePath().end())
+                        continue;   // can't contain itself
+                    if (! header)
+                    {
+                        sub.addSectionHeader ("In this graph (shared: edit one, all change)");
+                        header = true;
+                    }
+                    const int uses = editor.doc.countInstances (d.id);
+                    sub.addItem (special ("def:" + d.id, Icon::subgraph, hue, juce::String (d.name),
+                                          juce::String ((int) d.nodes.size()) + " nodes, used " + juce::String (uses) + (uses == 1 ? " time" : " times")));
+                    names.add (juce::String (d.name));
+                }
+                sub.addSectionHeader ("Ready-made (a new copy)");
+                const auto& list = subgraphTemplates();
+                for (size_t i = 0; i < list.size(); ++i)
+                {
+                    sub.addItem (special ("tpl:" + std::to_string (i), Icon::subgraph, hue, juce::String (list[i].name),
+                                          juce::String (list[i].description)));
+                    names.add (juce::String (list[i].name));
+                }
+                anyEnabled = true;
+            }
+            else
+            {
+                for (const auto& e : entries)
+                    if (e.category == cat)
+                    {
+                        if (names.isEmpty())
+                            icon = e.icon;
+                        names.add (e.name.upToFirstOccurrenceOf (" (", false, false));
+                        anyEnabled = anyEnabled || e.enabled;
+                        sub.addItem (row (e));
+                    }
+            }
             juce::PopupMenu::Item item;
             item.text = categoryLabel (cat);
             item.subMenu = std::make_unique<juce::PopupMenu> (std::move (sub));
@@ -895,15 +1426,36 @@ public:
         options = target != nullptr ? options.withTargetComponent (target)
                                     : options.withTargetScreenArea (localAreaToGlobal (juce::Rectangle<int> (1, 1).withPosition (at.toInt())));
         menu.showMenuAsync (options.withMinimumWidth (240),
-                            [safe = juce::Component::SafePointer<Canvas> (this), ids, world] (int r)
+                            [safe = juce::Component::SafePointer<Canvas> (this), ids, world, at] (int r)
                             {
                                 if (safe == nullptr || r <= 0 || r > (int) ids->size())
                                     return;
-                                const auto type = (*ids)[(size_t) r - 1];
-                                auto& recent = recentNodeTypes();
-                                recent.erase (std::remove (recent.begin(), recent.end(), type), recent.end());
-                                recent.insert (recent.begin(), type);
-                                safe->editor.addNodeAt (type, world);
+                                const auto& choice = (*ids)[(size_t) r - 1];
+                                auto& ed = safe->editor;
+                                const float grid = metrics().graphGrid;
+                                const float x = std::round (world.x / grid) * grid, y = std::round (world.y / grid) * grid;
+                                std::string why;
+                                if (choice == "search")
+                                    safe->showSearch (at);
+                                else if (choice == "paste")
+                                    safe->pasteAt (at);
+                                else if (choice.rfind ("node:", 0) == 0)
+                                    ed.addNodeAt (choice.substr (5), world);
+                                else if (choice.rfind ("def:", 0) == 0 || choice.rfind ("tpl:", 0) == 0)
+                                {
+                                    std::string id;
+                                    if (choice[0] == 'd')
+                                        id = ed.doc.addSubgraphInstance (choice.substr (4), x, y, &why);
+                                    else if (const auto i = (size_t) std::stoi (choice.substr (4)); i < subgraphTemplates().size())
+                                        id = ed.doc.insertSubgraph (subgraphTemplates()[i].def, x, y, &why);
+                                    if (id.empty())
+                                    {
+                                        ed.dialogs.message ("Can't add the subgraph", juce::String (why));
+                                        return;
+                                    }
+                                    ed.selection = { id };
+                                    ed.commit();
+                                }
                             });
     }
 
@@ -917,12 +1469,26 @@ public:
             editor.updateInspector();
             repaint();
             const auto rt = runtime.count (id) != 0 ? runtime.at (id) : Runtime {};
+            const bool many = editor.selection.size() > 1;
+            const bool isSub = n->type == "subgraph" && ! many;
             juce::PopupMenu menu;
-            menu.addItem (1, n->bypassed ? "Switch on" : "Switch off", rt.bypassable || n->bypassed);
-            menu.addItem (2, "Duplicate", n->type != "output" && n->type != "soundboard_source");
-            menu.addItem (3, "Disconnect all");
+            if (isSub)
+            {
+                menu.addItem (8, "Open subgraph (double-click)");
+                menu.addItem (10, "Rename subgraph...");
+                menu.addItem (9, "Expand (put its nodes here)  Ctrl+Shift+G");
+                menu.addSeparator();
+            }
+            menu.addItem (1, n->bypassed ? "Switch on" : "Switch off", (rt.bypassable || n->bypassed) && ! many);
+            menu.addItem (5, "Copy  Ctrl+C");
+            menu.addItem (6, "Cut  Ctrl+X");
+            menu.addItem (2, "Duplicate  Ctrl+D", n->type != "output" && n->type != "soundboard_source");
+            menu.addItem (7, many ? "Make subgraph from " + juce::String ((int) editor.selection.size()) + " nodes  Ctrl+G"
+                                  : juce::String ("Make subgraph  Ctrl+G"),
+                          n->type != "input" && n->type != "output" && n->type != "soundboard_source" && n->type != "sub_in" && n->type != "sub_out");
+            menu.addItem (3, "Disconnect all", ! many);
             menu.addSeparator();
-            menu.addItem (4, "Delete");
+            menu.addItem (4, many ? "Delete " + juce::String ((int) editor.selection.size()) + " nodes" : juce::String ("Delete"));
             menu.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (localAreaToGlobal (juce::Rectangle<int> (1, 1).withPosition (at.toInt()))),
                                 [safe = juce::Component::SafePointer<Canvas> (this), id, bypassed = n->bypassed] (int r)
                                 {
@@ -935,6 +1501,18 @@ public:
                                         safe->duplicateSelection();
                                     else if (r == 4)
                                         safe->deleteSelection();
+                                    else if (r == 5)
+                                        safe->copySelection();
+                                    else if (r == 6 && safe->copySelection())
+                                        safe->deleteSelection();
+                                    else if (r == 7)
+                                        safe->makeSubgraph();
+                                    else if (r == 8)
+                                        ed.enterSubgraph (id);
+                                    else if (r == 9)
+                                        safe->expandSelected();
+                                    else if (r == 10)
+                                        safe->renameSubgraphOf (id);
                                 });
             return;
         }
@@ -958,18 +1536,38 @@ public:
     juce::String getTooltip() override
     {
         const auto p = getMouseXYRelative().toFloat();
+        if (minimapArea().contains (p))
+            return "Overview: click or drag to move the view there";
+        for (const auto& c : crumbs)
+            if (c.first.contains (p))
+                return "Back to this level (Esc goes up one)";
         if (auto hp = portAt (p))
         {
             const auto* n = doc().findNode (hp->node);
-            const auto name = n != nullptr ? juce::String (GraphDocument::inputPortName (n->type, hp->port)) : juce::String();
+            if (n == nullptr)
+                return {};
+            const auto l = layoutOf (doc(), *n);
+            const bool event = portKind (l, hp->output, hp->port) == PortKind::event;
+            const auto& v = hp->output ? l.outputs : l.inputs;
+            juce::String name = hp->port < (int) v.size() ? juce::String (v[(size_t) hp->port].name) : juce::String();
+            if (name.isEmpty() && ! hp->output)
+                name = GraphDocument::inputPortName (n->type, hp->port);
+            if (event)
+                return (hp->output ? "Trigger output" : "Trigger input") + (name.isNotEmpty() && name != "Trigger" ? " (" + name + ")" : juce::String())
+                       + (hp->output ? ": fires when this node detects its event. Connect it to an action (Play Sound...) or trigger logic."
+                                     : ": connect a trigger output (dashed wires carry on / off events, not audio).");
             return hp->output ? "Output: drag to an input to connect"
                               : "Input" + (name.isNotEmpty() ? " " + name : juce::String())
                                     + ": takes one wire. Connecting another replaces it; drag from here to move the wire."
                                     " To mix signals, use an Add or Blend node.";
         }
         if (const auto* n = nodeAt (p))
+        {
+            if (n->type == "subgraph")
+                return nodeLabel (doc(), *n) + ": a subgraph. Double-click to open it; every use shares its nodes and settings.";
             if (const auto* info = builtinNodeRegistry().find (n->type))
                 return info->description;
+        }
         return {};
     }
 
@@ -977,11 +1575,14 @@ public:
     juce::Point<float> dragTo;
 
 private:
-    enum class Mode { none, connecting, moving, panning };
+    enum class Mode { none, connecting, moving, panning, marquee, minimap };
     Mode mode = Mode::none;
     GraphEditor& editor;
     juce::Point<float> dragStart, panStart;
     std::map<std::string, std::pair<float, float>> startPositions;
+    juce::Point<float> marqueeFrom, marqueeTo;
+    std::set<std::string> marqueeBase;
+    std::vector<std::pair<juce::Rectangle<float>, int>> crumbs;   // breadcrumb parts -> level (0 = top)
 };
 
 //==============================================================================
@@ -1018,8 +1619,8 @@ GraphEditor::GraphEditor (AudioEngine& e, DialogHost& d) : engine (e), dialogs (
         canvas->showAddMenu (at, &addButton);
     };
     newButton.onClick = [this] { newGraph(); };
-    undoButton.onClick = [this] { if (doc.undo()) commit(); };
-    redoButton.onClick = [this] { if (doc.redo()) commit(); };
+    undoButton.onClick = [this] { undoRedo (false); };
+    redoButton.onClick = [this] { undoRedo (true); };
     templatesButton.onClick = [this] { showTemplatesMenu(); };
     importButton.onClick = [this] { importGraph(); };
     exportButton.onClick = [this] { exportGraph(); };
@@ -1037,9 +1638,23 @@ GraphEditor::GraphEditor (AudioEngine& e, DialogHost& d) : engine (e), dialogs (
     addAndMakeVisible (saveButton);
     bypassButton.onClick = [this]
     {
-        if (const auto* n = doc.graph().findNode (inspectedId))
+        if (const auto* n = doc.view().findNode (inspectedId))
             if (doc.setBypassed (inspectedId, ! n->bypassed))
                 commit();
+    };
+    // Every knob drag / click in the inspector is one undo step.
+    inspector->onEditBegin = [this] (const juce::String& step)
+    {
+        if (const auto* n = doc.view().findNode (inspectedId))
+            doc.beginGesture (step.toStdString() + " (" + GraphDocument::displayName (doc.view(), *n) + ")");
+    };
+    inspector->onEditEnd = [this]
+    {
+        if (! doc.inGesture())
+            return;
+        doc.syncValues (engine.getGraphSnapshot());
+        doc.endGesture();
+        updateToolbar();
     };
     deleteButton.onClick = [this] { canvas->deleteSelection(); };
     for (auto* b : std::initializer_list<juce::Component*> { &addButton, &newButton, &undoButton, &redoButton, &templatesButton,
@@ -1057,9 +1672,10 @@ GraphEditor::GraphEditor (AudioEngine& e, DialogHost& d) : engine (e), dialogs (
 
 GraphEditor::~GraphEditor() = default;
 
-void GraphEditor::commit (bool notify)
+void GraphEditor::commit (bool notify, bool pullValues)
 {
-    doc.syncValues (engine.getGraphSnapshot());
+    if (pullValues)
+        doc.syncValues (engine.getGraphSnapshot());
     issues = GraphRules::check (doc.graph());
     applyError.clear();
     if (! GraphRules::hasErrors (issues))
@@ -1071,9 +1687,9 @@ void GraphEditor::commit (bool notify)
             applyError = err;
     }
     for (auto it = selection.begin(); it != selection.end();)
-        it = doc.graph().findNode (*it) == nullptr ? selection.erase (it) : std::next (it);
+        it = doc.view().findNode (*it) == nullptr ? selection.erase (it) : std::next (it);
     if (canvas->selectedWire
-        && std::find (doc.graph().connections.begin(), doc.graph().connections.end(), *canvas->selectedWire) == doc.graph().connections.end())
+        && std::find (doc.view().connections.begin(), doc.view().connections.end(), *canvas->selectedWire) == doc.view().connections.end())
         canvas->selectedWire.reset();
     refresh();
     updateToolbar();
@@ -1081,6 +1697,60 @@ void GraphEditor::commit (bool notify)
     canvas->repaint();
     if (notify && onGraphChanged)
         onGraphChanged();
+}
+
+void GraphEditor::undoRedo (bool redo)
+{
+    // Keep the live values in the step being left (so redo brings them back),
+    // then apply the restored values to the engine as they are.
+    if (doc.inGesture())
+        return;
+    doc.syncValues (engine.getGraphSnapshot());
+    const auto scopeBefore = doc.scopePath();
+    if (redo ? doc.redo() : doc.undo())
+    {
+        commit (true, false);
+        if (doc.scopePath() != scopeBefore)
+            canvas->fit();
+    }
+}
+
+void GraphEditor::enterSubgraph (const std::string& instanceId)
+{
+    if (! doc.enterSubgraph (instanceId))
+        return;
+    selection.clear();
+    canvas->selectedWire.reset();
+    refresh();
+    updateInspector();
+    canvas->userMovedView = false;
+    canvas->fit();
+}
+
+void GraphEditor::leaveSubgraphTo (int level)
+{
+    bool any = false;
+    while ((int) doc.scopePath().size() > juce::jmax (0, level) && doc.exitSubgraph())
+        any = true;
+    if (! any)
+        return;
+    selection.clear();
+    canvas->selectedWire.reset();
+    refresh();
+    updateInspector();
+    canvas->userMovedView = false;
+    canvas->fit();
+}
+
+void GraphEditor::copyAndPasteSelection (juce::Point<float> at)
+{
+    if (canvas->copySelection())
+        canvas->pasteAt (at);
+}
+
+std::string GraphEditor::runtimeId (const std::string& viewId) const
+{
+    return runtimePrefix + viewId;
 }
 
 void GraphEditor::refresh()
@@ -1107,31 +1777,86 @@ void GraphEditor::refresh()
     }
 
     // Per-node runtime info and alignment (cheap; repaint only on change).
+    // Inside a subgraph the canvas shows the first instance's live nodes
+    // ("<instance>/<node>" in the flattened graph that runs).
     auto& rt = engine.getGraph();
+    runtimePrefix = doc.inSubgraph() ? rt.firstInstancePrefix (doc.scopePath().back()) : std::string();
+    const bool scopeRuns = ! doc.inSubgraph() || ! runtimePrefix.empty();
+    const auto& flat = rt.getFlatGraph();
+    const auto nowMs = juce::Time::getMillisecondCounter();
     std::map<std::string, Canvas::Runtime> info;
-    for (const auto& n : doc.graph().nodes)
+    for (const auto& n : doc.view().nodes)
     {
         Canvas::Runtime r;
-        if (auto node = rt.getNode (n.id); node != nullptr && lastApplied.findNode (n.id) != nullptr)
+        const auto rid = runtimeId (n.id);
+        const auto* applied = doc.inSubgraph() ? flat.findNode (rid) : lastApplied.findNode (n.id);
+        if (auto node = rt.getNode (rid); scopeRuns && node != nullptr && applied != nullptr && applied->type == n.type)
         {
             r.running = true;
             r.skipped = node->canSkip();
             r.bypassable = node->isBypassable();
             r.latency = node->getLatencySamples();
             r.creative = node->getCreativeDelaySamples();
+            // Trigger lamps: on while the trigger is on, and for 300 ms after a fire.
+            bool on = false;
+            int fires = -1;
+            if (auto d = std::dynamic_pointer_cast<DetectorNode> (node))
+            {
+                on = d->isActive();
+                fires = d->getFireCount();
+                r.lamp = true;
+            }
+            else if (auto l = std::dynamic_pointer_cast<EventLogicNode> (node))
+            {
+                on = l->isActive();
+                r.lamp = true;
+            }
+            if (r.lamp)
+            {
+                auto& memo = lampMemo[rid];
+                if (fires >= 0 && fires != memo.fires)
+                {
+                    if (memo.fires >= 0)
+                        memo.until = nowMs + 300;
+                    memo.fires = fires;
+                }
+                r.lit = on || nowMs < memo.until;
+            }
+        }
+        else if (n.type == "subgraph" || n.type == "sub_in" || n.type == "sub_out")
+        {
+            // Not nodes of their own once flattened: running when their contents are.
+            const auto prefix = runtimeId (n.id) + "/";
+            r.running = n.type != "subgraph" ? scopeRuns
+                                             : std::any_of (flat.nodes.begin(), flat.nodes.end(), [&] (const NodeSpec& f)
+                                                            { return f.id.compare (0, prefix.size(), prefix) == 0; });
+            if (n.type == "subgraph" && r.running)
+                for (const auto& f : flat.nodes)
+                    if (f.id.compare (0, prefix.size(), prefix) == 0)
+                        if (auto inner = rt.getNode (f.id))
+                            r.latency = juce::jmax (r.latency, inner->getLatencySamples());
         }
         info[n.id] = r;
     }
     std::map<std::pair<std::string, std::string>, int> align;
     if (const auto* plan = rt.getPlan())
         for (const auto& e : plan->getAppliedAlignment())
-            align[{ e.connection.from.node, e.connection.to.node }] = e.samples;
+        {
+            const auto& from = e.connection.from.node;
+            const auto& to = e.connection.to.node;
+            if (runtimePrefix.empty() ? (from.find ('/') == std::string::npos && to.find ('/') == std::string::npos)
+                                      : (from.rfind (runtimePrefix, 0) == 0 && to.rfind (runtimePrefix, 0) == 0
+                                         && from.find ('/', runtimePrefix.size()) == std::string::npos
+                                         && to.find ('/', runtimePrefix.size()) == std::string::npos))
+                align[{ from.substr (runtimePrefix.size()), to.substr (runtimePrefix.size()) }] = e.samples;
+        }
     const double sr = rt.getSampleRate() > 0.0 ? rt.getSampleRate() : 48000.0;
     const bool changed = info.size() != canvas->runtime.size() || align != canvas->alignment || sr != canvas->sampleRate
                          || std::any_of (info.begin(), info.end(), [&] (const auto& kv)
                                          {
                                              auto it = canvas->runtime.find (kv.first);
                                              return it == canvas->runtime.end() || it->second.running != kv.second.running
+                                                    || it->second.lit != kv.second.lit
                                                     || it->second.skipped != kv.second.skipped || it->second.latency != kv.second.latency
                                                     || it->second.creative != kv.second.creative;
                                          });
@@ -1146,8 +1871,10 @@ void GraphEditor::refresh()
         inspector->tick();
     }
     // A node created by the last edit may only now exist in the runtime.
-    if (! inspectedId.empty() && inspector->getNode() == nullptr && rt.getNode (inspectedId) != nullptr)
+    if (! inspectedId.empty() && inspector->getNode() == nullptr && rt.getNode (runtimeId (inspectedId)) != nullptr)
         updateInspector();
+    if (recording && recordButton != nullptr)
+        recordReference();   // polls the recording until it's done
     if (const auto st = statusText(); st != lastStatus)   // the canvas's top-left Live badge
     {
         lastStatus = st;
@@ -1167,31 +1894,53 @@ void GraphEditor::updateInspector()
 {
     const std::string id = selection.size() == 1 ? *selection.begin() : std::string();
     inspectedId = id;
-    const auto* spec = doc.graph().findNode (id);
-    auto node = spec != nullptr && lastApplied.findNode (id) != nullptr ? engine.getGraph().getNode (id) : nullptr;
-    if (node != nullptr && (spec == nullptr || node->getTypeId() != spec->type))
+    const auto& view = doc.view();
+    const auto* spec = view.findNode (id);
+    auto node = spec != nullptr ? engine.getGraph().getNode (runtimeId (id)) : nullptr;
+    if (node != nullptr && (node->getTypeId() != spec->type || (! doc.inSubgraph() && lastApplied.findNode (id) == nullptr)))
         node = nullptr;
 
     if (spec == nullptr)
     {
-        inspectorCard.setTitle ("Node");
-        nodeTitle.setText (selection.empty() ? "Nothing selected" : juce::String ((int) selection.size()) + " nodes selected");
-        nodeInfo.setText (selection.empty() ? "Click a node to see its settings. Drag from an output (right) to an input (left) to connect. "
-                                              "An input takes one wire (a new one replaces it); mix signals with Add or Blend. Parallel paths are lined up automatically.\n\n"
-                                              "Right-click empty space (or Add node) to add a node. Drag empty space to move around, mouse wheel to zoom, F to fit."
-                                            : "Delete removes them; Ctrl+D duplicates them.");
+        inspectorCard.setTitle (doc.inSubgraph() ? "Subgraph" : "Node");
+        nodeTitle.setText (selection.empty() ? (doc.inSubgraph() ? "Editing a subgraph" : "Nothing selected")
+                                             : juce::String ((int) selection.size()) + " nodes selected");
+        juce::String help;
+        if (! selection.empty())
+            help = "Delete removes them; Ctrl+D duplicates, Ctrl+C copies (paste into any graph with Ctrl+V), Ctrl+G makes them a subgraph.";
+        else if (doc.inSubgraph())
+            help = "Changes here apply to every use of this subgraph. Subgraph Input / Output nodes are its ports (add them from "
+                   "the Subgraphs menu; top to bottom = port order).\n\nEsc or the path at the top goes back.";
+        else
+            help = "Click a node to see its settings. Drag from an output (right) to an input (left) to connect. "
+                   "An input takes one wire (a new one replaces it); mix signals with Add or Blend. Dashed wires carry triggers "
+                   "(\"when this happens\") to actions (\"do that\").\n\n"
+                   "Right-click empty space, Add node or Ctrl+F (search) to add a node. Shift+drag selects several; Ctrl+C / Ctrl+V copy and paste, "
+                   "Ctrl+G makes a subgraph. Drag empty space to move around, mouse wheel to zoom, F to fit.";
+        nodeInfo.setText (help);
         inspector->setNode (nullptr);
         inspector->setVisible (false);
         bypassButton.setVisible (false);
         deleteButton.setVisible (! selection.empty());
+        buildNodeExtras (nullptr, nullptr);
         resized();
         return;
     }
     const auto* info = builtinNodeRegistry().find (spec->type);
     inspectorCard.setTitle (info != nullptr ? juce::String (info->category) : juce::String ("Node"));
-    nodeTitle.setText (GraphDocument::displayName (doc.graph(), *spec));
+    nodeTitle.setText (nodeLabel (view, *spec));
     juce::String text = info != nullptr ? juce::String (info->description) : juce::String();
-    if (node == nullptr)
+    if (spec->type == "subgraph")
+    {
+        const auto def = spec->props.count ("def") != 0 ? spec->props.at ("def") : std::string();
+        const int uses = doc.countInstances (def);
+        const auto* d = view.findSubgraph (def);
+        const int inside = innerNodeCount (d);
+        text = "A subgraph with " + juce::String (inside) + (inside == 1 ? " node" : " nodes") + " inside";
+        text << (uses > 1 ? ", used " + juce::String (uses) + " times (they share nodes and settings)." : juce::String ("."));
+        text << " Open it (or double-click) to change what's inside; right-click to rename or expand it.";
+    }
+    else if (node == nullptr && spec->type != "sub_in" && spec->type != "sub_out")
         text << (text.isEmpty() ? "" : "\n") << "Not running yet: fix the problem shown on the canvas to hear it.";
     nodeInfo.setText (text);
     const bool hasParams = node != nullptr && ! node->getParameterDescriptors().empty();
@@ -1204,7 +1953,208 @@ void GraphEditor::updateInspector()
     bypassButton.setVisible (node != nullptr && node->isBypassable());
     bypassButton.setButtonText (spec->bypassed ? "Switch on" : "Switch off");
     deleteButton.setVisible (true);
+    buildNodeExtras (spec, node);
     resized();
+}
+
+void GraphEditor::buildNodeExtras (const NodeSpec* spec, const std::shared_ptr<IAudioNode>& node)
+{
+    const std::string id = spec != nullptr ? spec->id : std::string();
+    if (id == extrasFor && id.empty())
+        return;
+    if (id == extrasFor)
+    {
+        // Same node: refresh values the user isn't editing (undo, other views).
+        for (auto& t : textSettings)
+            if (! t->field->hasKeyboardFocus (true))
+            {
+                auto it = spec->props.find (t->prop);
+                t->field->setText (it != spec->props.end() ? juce::String (it->second) : juce::String(), false);
+            }
+        if (fireButton != nullptr)
+            fireButton->setEnabled (node != nullptr);
+        if (recordButton != nullptr && ! recording)
+            recordButton->setEnabled (node != nullptr);
+        return;
+    }
+
+    // Rebuilt only when the selection moves to another node, never from a
+    // field's own callback (that would delete the field while it runs).
+    textSettings.clear();
+    fireButton.reset();
+    recordButton.reset();
+    openSubgraphButton.reset();
+    recording = false;
+    extrasFor = id;
+    if (spec == nullptr)
+        return;
+
+    struct Text { const char* type; const char* prop; const char* caption; const char* hint; const char* pick; };
+    static const Text texts[] = {
+        { "trig_keyword", "keyword", "Keyword or phrase", "e.g. banana, or: open the door (several: comma-separated)", nullptr },
+        { "trig_match", "sound", "Reference sound file", "a short WAV / MP3 / FLAC, or record one below", "Choose file..." },
+        { "act_sound", "pad", "Soundboard pad", "name of a pad", "Pick pad..." },
+        { "act_notify", "message", "Message", "shown as a notification", nullptr },
+        { "sub_in", "name", "Port name", "e.g. Voice, Sidechain, Trigger", nullptr },
+        { "sub_out", "name", "Port name", "e.g. Wet, Trigger", nullptr },
+    };
+    for (const auto& t : texts)
+    {
+        if (spec->type != t.type)
+            continue;
+        auto ts = std::make_unique<TextSetting>();
+        ts->prop = t.prop;
+        ts->caption = std::make_unique<TextLabel> (t.caption, TextLabel::Style::small);
+        ts->caption->setColourRole ((int) Role::textSecondary);
+        ts->field = std::make_unique<juce::TextEditor>();
+        styleTextField (*ts->field);
+        ts->field->setTextToShowWhenEmpty (t.hint, col (Role::textDisabled));
+        ts->field->setTitle (t.caption);
+        if (auto it = spec->props.find (t.prop); it != spec->props.end())
+            ts->field->setText (juce::String (it->second), false);
+        const std::string nodeId = id, prop = t.prop;
+        auto apply = [this, nodeId, prop, field = ts->field.get()]
+        {
+            if (doc.setTextProperty (nodeId, prop, field->getText().trim().toStdString()))
+                commit();
+        };
+        ts->field->onReturnKey = apply;
+        ts->field->onFocusLost = apply;
+        if (t.pick != nullptr)
+        {
+            ts->pick = std::make_unique<PushButton> (t.pick, PushButton::Kind::neutral);
+            auto* pickRaw = ts->pick.get();
+            if (spec->type == "act_sound")
+                ts->pick->onClick = [this, nodeId, pickRaw] { choosePad (pickRaw, nodeId); };
+            else
+                ts->pick->onClick = [this, nodeId] { chooseSoundFile (nodeId); };
+            inspectorCard.addAndMakeVisible (*ts->pick);
+        }
+        inspectorCard.addAndMakeVisible (*ts->caption);
+        inspectorCard.addAndMakeVisible (*ts->field);
+        textSettings.push_back (std::move (ts));
+    }
+    if (spec->type == "trig_button")
+    {
+        fireButton = std::make_unique<PushButton> ("Fire", PushButton::Kind::primary, Icon::bolt);
+        fireButton->setTooltip ("Sends one trigger now (to test what it's connected to)");
+        fireButton->onClick = [this]
+        {
+            if (auto b = engine.getGraph().getNodeAs<ButtonTriggerNode> (runtimeId (inspectedId)))
+                b->press();
+        };
+        fireButton->setEnabled (node != nullptr);
+        inspectorCard.addAndMakeVisible (*fireButton);
+    }
+    if (spec->type == "trig_match")
+    {
+        recordButton = std::make_unique<PushButton> ("Record reference (2 s)", PushButton::Kind::primary, Icon::mic);
+        recordButton->setTooltip ("Records the next 2 seconds of this node's input as the sound to listen for");
+        recordButton->onClick = [this] { recordReference(); };
+        recordButton->setEnabled (node != nullptr);
+        inspectorCard.addAndMakeVisible (*recordButton);
+    }
+    if (spec->type == "subgraph")
+    {
+        openSubgraphButton = std::make_unique<PushButton> ("Open subgraph", PushButton::Kind::primary, Icon::subgraph);
+        openSubgraphButton->onClick = [this, nodeId = id] { enterSubgraph (nodeId); };
+        inspectorCard.addAndMakeVisible (*openSubgraphButton);
+    }
+}
+
+void GraphEditor::recordReference()
+{
+    auto match = engine.getGraph().getNodeAs<SoundMatchNode> (runtimeId (inspectedId));
+    if (match == nullptr)
+    {
+        recording = false;
+        if (recordButton != nullptr)
+        {
+            recordButton->setButtonText ("Record reference (2 s)");
+            recordButton->setEnabled (false);
+        }
+        return;
+    }
+    if (! recording)
+    {
+        match->startRecording (2.0);
+        recording = true;
+        recordButton->setButtonText ("Recording... make the sound");
+        recordButton->setEnabled (false);
+        return;
+    }
+    if (match->isRecording())
+        return;
+    const auto samples = match->takeRecording();
+    if (samples.empty())
+        return;   // not finished yet (or audio stopped)
+    recording = false;
+    recordButton->setButtonText ("Record again (2 s)");
+    recordButton->setEnabled (true);
+
+    // Keep the take as a WAV next to the settings, so the voice can be saved and reloaded.
+    const auto dir = SettingsStore::getAppDataDirectory().getChildFile ("sound-match");
+    dir.createDirectory();
+    const auto file = dir.getNonexistentChildFile ("reference-" + juce::Time::getCurrentTime().formatted ("%Y%m%d-%H%M%S"), ".wav", false);
+    juce::WavAudioFormat wav;
+    {
+        std::unique_ptr<juce::OutputStream> out (file.createOutputStream().release());
+        if (out != nullptr)
+            if (auto writer = wav.createWriterFor (out, juce::AudioFormatWriterOptions {}.withSampleRate (16000.0).withNumChannels (1).withBitsPerSample (16)))
+            {
+                const float* ch[] = { samples.data() };
+                writer->writeFromFloatArrays (ch, 1, (int) samples.size());
+            }
+    }
+    if (! file.existsAsFile())
+    {
+        // Couldn't write: still use the take for this session.
+        const auto err = match->setReference (samples.data(), (int) samples.size(), 16000.0);
+        if (! err.empty())
+            dialogs.message ("Couldn't use the recording", juce::String (err));
+        return;
+    }
+    if (doc.setTextProperty (inspectedId, "sound", file.getFullPathName().toStdString()))
+        commit();
+}
+
+void GraphEditor::choosePad (juce::Component* anchor, const std::string& nodeId)
+{
+    const auto pads = engine.getSoundboard().getPads();
+    if (pads.empty())
+    {
+        dialogs.message ("No pads yet", "Add sounds on the Soundboard first; then pick one here.");
+        return;
+    }
+    auto names = std::make_shared<juce::StringArray>();
+    juce::PopupMenu menu;
+    for (const auto& p : pads)
+    {
+        names->add (p.settings.name);
+        menu.addItem (names->size(), p.settings.name);
+    }
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (anchor),
+                        [safe = juce::Component::SafePointer<GraphEditor> (this), names, nodeId] (int r)
+                        {
+                            if (safe == nullptr || r <= 0 || r > names->size())
+                                return;
+                            if (safe->doc.setTextProperty (nodeId, "pad", (*names)[r - 1].toStdString()))
+                                safe->commit();
+                        });
+}
+
+void GraphEditor::chooseSoundFile (const std::string& nodeId)
+{
+    chooser = std::make_unique<juce::FileChooser> ("Reference sound", juce::File::getSpecialLocation (juce::File::userMusicDirectory),
+                                                   "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg");
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                          [safe = juce::Component::SafePointer<GraphEditor> (this), nodeId] (const juce::FileChooser& fc)
+                          {
+                              if (safe == nullptr || fc.getResult() == juce::File())
+                                  return;
+                              if (safe->doc.setTextProperty (nodeId, "sound", fc.getResult().getFullPathName().toStdString()))
+                                  safe->commit();
+                          });
 }
 
 void GraphEditor::addNodeAt (const std::string& type, juce::Point<float> world)
@@ -1253,22 +2203,36 @@ std::unique_ptr<juce::Component> GraphEditor::createAddMenuPreview (const juce::
                 cats.addIfNotAlreadyThere (e.category);
             std::stable_sort (cats.begin(), cats.end(), [] (const juce::String& x, const juce::String& y)
                               { return categoryRank (x) < categoryRank (y); });
+            top.add (new NodeMenuRow (Icon::search, col (Role::accent), "Search...", "Find any node by name or what it does", false, true));
             for (const auto& cat : cats)
             {
                 juce::StringArray names;
                 Icon icon = Icon::graph;
                 bool anyEnabled = false;
-                for (const auto& e : entries)
-                    if (e.category == cat)
+                if (cat == "Subgraph")
+                {
+                    // As in the real menu (top level): ready-made subgraphs.
+                    icon = Icon::subgraph;
+                    anyEnabled = true;
+                    for (const auto& st : subgraphTemplates())
                     {
-                        if (names.isEmpty())
-                            icon = e.icon;
-                        names.add (e.name.upToFirstOccurrenceOf (" (", false, false));
-                        anyEnabled = anyEnabled || e.enabled;
+                        names.add (juce::String (st.name));
                         if (cat == open)
-                            sub.add (new NodeMenuRow (e.icon, t.nodeHue (e.category), e.name,
-                                                      e.description.upToFirstOccurrenceOf (". Zero latency", false, false), false, e.enabled));
+                            sub.add (new NodeMenuRow (Icon::subgraph, t.nodeHue (cat), juce::String (st.name), juce::String (st.description), false, true));
                     }
+                }
+                else
+                    for (const auto& e : entries)
+                        if (e.category == cat)
+                        {
+                            if (names.isEmpty())
+                                icon = e.icon;
+                            names.add (e.name.upToFirstOccurrenceOf (" (", false, false));
+                            anyEnabled = anyEnabled || e.enabled;
+                            if (cat == open)
+                                sub.add (new NodeMenuRow (e.icon, t.nodeHue (e.category), e.name,
+                                                          e.description.upToFirstOccurrenceOf (". Zero latency", false, false), false, e.enabled));
+                        }
                 top.add (new NodeMenuRow (icon, t.nodeHue (cat), categoryLabel (cat), names.joinIntoString (", "), true, anyEnabled));
                 if (cat == open)
                     openRow = top.size() - 1;
@@ -1428,7 +2392,7 @@ void GraphEditor::exportGraph()
 void GraphEditor::selectNode (const std::string& id)
 {
     selection.clear();
-    if (doc.graph().findNode (id) != nullptr)
+    if (doc.view().findNode (id) != nullptr)
         selection.insert (id);
     updateInspector();
     canvas->repaint();
@@ -1437,6 +2401,14 @@ void GraphEditor::selectNode (const std::string& id)
 void GraphEditor::fitToView()
 {
     canvas->fit();
+}
+
+void GraphEditor::zoomTo (float zoom, juce::Point<float> worldTopLeft)
+{
+    canvas->zoom = zoom;
+    canvas->offset = -worldTopLeft * zoom;
+    canvas->userMovedView = true;
+    canvas->repaint();
 }
 
 void GraphEditor::previewConnection (const std::string& node, int port, juce::Point<float> to)
@@ -1459,7 +2431,7 @@ juce::String GraphEditor::statusText() const
         for (const auto& e : plan->getAppliedAlignment())
             aligned += e.samples > 0 ? 1 : 0;
     juce::String s = GraphRules::hasErrors (issues) || applyError.isNotEmpty() ? "Not applied" : "Live";
-    s << "  |  " << (int) doc.graph().nodes.size() << " nodes  |  " << (lat == 0 ? juce::String ("0 ms") : msText (lat, sr));
+    s << "  |  " << (int) doc.view().nodes.size() << " nodes  |  " << (lat == 0 ? juce::String ("0 ms") : msText (lat, sr));
     if (aligned > 0)
         s << "  |  " << aligned << " aligned";
     return s;
@@ -1494,7 +2466,7 @@ void GraphEditor::resized()
     int lines = 0;   // wrapped lines per paragraph (explicit line breaks count too)
     for (const auto& para : juce::StringArray::fromLines (nodeInfo.getText()))
         lines += para.isEmpty() ? 1 : (int) std::ceil (juce::GlyphArrangement::getStringWidth (font, para) / juce::jmax (1.0f, (float) c.getWidth() * 0.92f));
-    lines = juce::jlimit (1, 10, lines + 1);
+    lines = juce::jlimit (1, 14, lines + 1);
     nodeInfo.setBounds (c.removeFromTop ((int) ((float) lines * font.getHeight() * 1.25f) + m.space1));
     c.removeFromTop (m.space2);
     if (bypassButton.isVisible() || deleteButton.isVisible())
@@ -1509,6 +2481,24 @@ void GraphEditor::resized()
             deleteButton.setBounds (row.removeFromLeft (deleteButton.getIdealWidth()));
         c.removeFromTop (m.space3);
     }
+    for (auto& t : textSettings)
+    {
+        t->caption->setBounds (c.removeFromTop (m.captionHeight));
+        auto row = c.removeFromTop (m.inputHeight);
+        if (t->pick != nullptr)
+        {
+            t->pick->setBounds (row.removeFromRight (t->pick->getIdealWidth()));
+            row.removeFromRight (m.space2);
+        }
+        t->field->setBounds (row);
+        c.removeFromTop (m.space3);
+    }
+    for (auto* b : { fireButton.get(), recordButton.get(), openSubgraphButton.get() })
+        if (b != nullptr)
+        {
+            b->setBounds (c.removeFromTop (m.rowHeight).withWidth (juce::jmin (c.getWidth(), b->getIdealWidth())));
+            c.removeFromTop (m.space3);
+        }
     inspector->setBounds (c);
 }
 

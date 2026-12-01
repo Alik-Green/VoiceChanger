@@ -31,6 +31,8 @@
 #include "app/HotkeyBackendPlatform.h"
 #include "core/HotkeyBackend.h"
 #include "app/PlatformTuning.h"
+#include "app/SpeechModel.h"
+#include "graph/GraphTemplates.h"
 #include "core/SelfTest.h"
 #include "graph/GraphRuntime.h"
 #include "nodes/ParametricEqNode.h"
@@ -217,6 +219,7 @@ public:
         }
         engine->setPowerThrottlingStatus (power);
         engine->start();
+        speechModel = app::installSpeechModelAsync();   // Keyword trigger (first run: unpacks ~10 MB)
         mainWindow = std::make_unique<MainWindow> (*engine, *lookAndFeel);
     }
 
@@ -259,6 +262,7 @@ private:
     bool renderScreenshots (const juce::File& dir)
     {
         dir.createDirectory();
+        app::installSpeechModel();   // the Keyword node's model (synchronously: the shots show it listening)
         auto laf = std::make_unique<ui::VcLookAndFeel>();
         juce::LookAndFeel::setDefaultLookAndFeel (laf.get());
         const auto tempGraph = juce::File::createTempFile (".json");
@@ -513,6 +517,57 @@ private:
                 ge->clearGraph();
                 save ("dark_graph_cleared");
 
+                // v0.3.0: triggers -> actions, text settings, subgraphs, the
+                // add menu's Triggers / Subgraphs, the minimap and a marquee-ish
+                // multi-selection, copy / paste.
+                ge->loadTemplate ("clap_sound");
+                previewEngine.renderPreviewBlock();
+                ge->refresh();
+                ge->selectNode ("act_sound_1");
+                save ("dark_graph_triggers");
+                ge->loadTemplate ("keyword_sound");
+                for (int i = 0; i < 60; ++i)   // the recogniser loads on its own thread (~1 s)
+                {
+                    previewEngine.renderPreviewBlock();
+                    juce::Thread::sleep (50);
+                }
+                ge->refresh();
+                ge->selectNode ("trig_keyword_1");
+                save ("dark_graph_keyword");
+                ge->loadTemplate ("clean_voice");
+                {
+                    // What Ctrl+G does: three nodes become one reusable subgraph.
+                    std::string why;
+                    const auto inst = d.collapseToSubgraph ({ "hum_remover_1", "voice_isolation_1", "de_esser_1" }, "Clean-up", &why);
+                    ge->commit();
+                    ge->fitToView();
+                    previewEngine.renderPreviewBlock();
+                    ge->refresh();
+                    ge->selectNode (inst);
+                    save ("dark_graph_subgraph");
+                    ge->enterSubgraph (inst);
+                    ge->fitToView();
+                    previewEngine.renderPreviewBlock();
+                    ge->refresh();
+                    save ("dark_graph_subgraph_inside");
+                    ge->leaveSubgraphTo (0);
+                }
+                for (const char* cat : { "Trigger", "Subgraph" })
+                {
+                    auto m2 = ui::GraphEditor::createAddMenuPreview (cat);
+                    mc.addAndMakeVisible (*m2);
+                    m2->setTopLeftPosition (300, 110);
+                    save (juce::String ("dark_graph_add_menu_") + (juce::String (cat) == "Trigger" ? "triggers" : "subgraphs"));
+                    mc.removeChildComponent (m2.get());
+                }
+                ge->loadTemplate ("monster");
+                previewEngine.renderPreviewBlock();
+                ge->refresh();
+                ge->zoomTo (1.25f, { 120.0f, -40.0f });
+                ge->selectNode ("pitch_shift_1");
+                save ("dark_graph_minimap");
+                ge->clearGraph();
+
                 // Tooltips, drawn the way the tooltip window draws them.
                 {
                     const juce::StringArray tips {
@@ -569,6 +624,7 @@ private:
     }
 
     std::unique_ptr<ui::VcLookAndFeel> lookAndFeel;
+    std::future<juce::File> speechModel;   // before `engine`: destroyed after it (waits for the unpack)
     std::unique_ptr<AudioEngine> engine;
     std::unique_ptr<MainWindow> mainWindow;
 };

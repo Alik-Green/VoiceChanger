@@ -161,7 +161,10 @@ Tokens makeTokens (Mode mode, const std::string& accentId, Argb customAccent)
             0xFFF07BB8u,   // modulation: pink
             0xFFFF6B6Bu,   // character: red
             0xFF3DD68Cu,   // cleanup: green
-            0xFFC792EAu    // neural: lavender
+            0xFFC792EAu,   // neural: lavender
+            0xFFC8E05Au,   // trigger: lime (events, detectors)
+            0xFFFF8F6Bu,   // action: coral (does something in the app)
+            0xFFD9C3A5u    // subgraph: sand
         };
         const double need = mode == Mode::highContrast ? 4.5 : 3.0;
         const Argb towards = mode == Mode::light ? rgb (0x000000) : rgb (0xFFFFFF);
@@ -196,6 +199,9 @@ NodeHue nodeHueFor (const std::string& c) noexcept
     if (c == "Character") return NodeHue::character;
     if (c == "Cleanup") return NodeHue::cleanup;
     if (c == "Effect") return NodeHue::neural;
+    if (c == "Trigger") return NodeHue::trigger;
+    if (c == "Action") return NodeHue::action;
+    if (c == "Subgraph") return NodeHue::subgraph;
     return NodeHue::io;
 }
 

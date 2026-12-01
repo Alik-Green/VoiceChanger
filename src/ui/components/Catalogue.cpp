@@ -20,7 +20,22 @@ Icon iconForNodeType (const std::string& type)
     if (type == "gain" || type == "monitor_send") return Icon::headphones;
     if (type == "chorus") return Icon::loop;
     if (type == "noise_reduction") return Icon::denoise;
-    if (type == "distortion" || type == "bitcrusher" || type == "robot") return Icon::waveform;
+    if (type == "distortion" || type == "bitcrusher" || type == "robot" || type == "radio" || type == "whisper"
+        || type == "vocoder" || type == "stutter") return Icon::waveform;
+    if (type == "voice_isolation" || type == "hum_remover" || type == "de_esser") return Icon::denoise;
+    if (type == "tremolo" || type == "vibrato" || type == "phaser" || type == "ring_mod" || type == "auto_wah"
+        || type == "freq_shift") return Icon::sine;
+    if (type == "filter") return Icon::eq;
+    if (type == "stereo") return Icon::headphones;
+    if (type == "act_notify") return Icon::bell;
+    if (type == "act_sound") return Icon::play;
+    if (type == "act_app") return Icon::gear;
+    if (type == "act_gate" || type == "act_switch") return Icon::power;
+    if (type == "trig_timer" || type == "trig_delay" || type == "trig_hold" || type == "trig_cooldown") return Icon::clock;
+    if (type == "trig_keyword") return Icon::mic;
+    if (type == "trig_button") return Icon::check;
+    if (type.rfind ("trig_", 0) == 0) return Icon::trigger;
+    if (type == "subgraph" || type == "sub_in" || type == "sub_out") return Icon::subgraph;
     return Icon::graph;
 }
 
@@ -40,7 +55,7 @@ std::vector<CatalogueEntry> catalogueEntries (const NodeRegistry& registry, bool
         e.icon = iconForNodeType (info->typeId);
         if (! info->available)
             e.note = "coming soon";
-        else if (info->typeId == "pitch_shift" || info->typeId == "noise_reduction")
+        else if (info->typeId == "pitch_shift" || info->typeId == "noise_reduction" || info->typeId == "voice_isolation")
             e.note = "adds latency";
         out.push_back (e);
     }

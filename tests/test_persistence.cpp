@@ -418,6 +418,9 @@ TEST (theme_tokens_meet_contrast_rules)
     CHECK (nodeHueFor ("Space") == NodeHue::space);
     CHECK (nodeHueFor ("Cleanup") == NodeHue::cleanup);
     CHECK (nodeHueFor ("Internal") == NodeHue::io);
+    CHECK (nodeHueFor ("Trigger") == NodeHue::trigger);
+    CHECK (nodeHueFor ("Action") == NodeHue::action);
+    CHECK (nodeHueFor ("Subgraph") == NodeHue::subgraph);
 
     // Content colours exist in every mode; track hues stay visible on the panel;
     // scrim/shadow are translucent; layout tokens are on the spacing grid.

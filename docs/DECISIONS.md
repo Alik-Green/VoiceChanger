@@ -310,3 +310,116 @@ Some things still need explicit approval and stay **off** until then:
   short version with the full text as a tooltip; segmented controls wrap onto two rows instead of
   truncating labels. `juce::String (x, 0)` printed every digit ("10.6458 ms"); whole numbers are
   now rounded explicitly.
+
+## D22. Delay: one echo by default
+
+The Delay fed 35 % of its output back into the line by default, so a 5 s delay repeated the voice
+every 5 s, each time quieter (reported as a bug: "it should play once"). Now:
+
+- **Repeats** (the parameter id stays `feedback`, so files keep loading) defaults to **0 %**: one
+  echo after Time. More repeats are opt-in; the tooltip says each repeat is that much quieter.
+- **Old files:** graph.json v2 -> v3 and library.json v1 -> v2 reset a Delay whose repeats are
+  *exactly* 35 % (the old default, which every saved Delay carried) to 0. A different value was
+  chosen on purpose and is kept. The usual one-time `.vN.bak` backup is written.
+- Tested: a 10 ms burst through a 500 ms Delay at defaults gives one echo and silence at 2x and
+  3x the time; Repeats 50 % still gives a decaying second echo. The migration test covers both
+  files and the "deliberate value is kept" case.
+
+## D23. Triggers and actions ("if this happens, then do that")
+
+- **A second kind of wire.** Trigger wires carry, per audio block, up to 32 events (sample offset
+  + value; >= 0.5 = on). They are drawn dashed in the trigger hue; a trigger output
+  only connects to a trigger input (GraphRules), so audio and events never mix by accident.
+- **Detectors sit inline:** audio passes through unchanged (in place, zero latency) and a second
+  output carries the events, so a detector can go anywhere in a chain. Level, Pitch (YIN-style
+  detector), Voice Activity (RNNoise's VAD), Clap / Hit (spectral flux), Sound Match (D26),
+  Keyword (D26).
+- **Logic** nodes shape events: Trigger Delay, Hold, Toggle, Every Nth, Chance, Cooldown, Logic
+  (and / or / xor / and-not / not), plus Button (manual) and Timer.
+- **Actions:** audio ones act sample-accurately (Trigger Gate, Switch). App ones (Play Sound, App
+  Action, Show Message) push an `AppAction` into a lock-free SPSC queue (256 entries; overflow is
+  dropped and counted in diagnostics) and `AudioEngine::tick()` carries them out on the message
+  thread, at most 256 per tick. So a sound starts up to ~35 ms after its trigger; good enough for
+  "say X, play a sound", and it keeps file / UI work off the audio thread.
+- **Play Sound** names a pad by id or, failing that, by name (case-insensitive), so a graph still
+  works after the pads are rearranged. App actions reuse the hotkey code path (mute, bypass,
+  next / previous voice).
+- Triggers are graph-editor nodes (not in the Voice view's effect list): they need two kinds of
+  ports. Templates ("Clap to play a sound", "Say a word to play a sound", "Robot when you
+  squeak") and ready-made subgraphs ("Scream detector", ...) are in the add menu.
+
+## D24. Subgraphs
+
+- A **definition** (`subgraphs` in graph.json, schema v3) has its own nodes and wires plus
+  **Subgraph Input / Output** nodes. Each one is a port (audio or trigger, with a name);
+  ports are ordered top to bottom by the port node's position. A **Subgraph** node is an
+  instance; edit the definition once and every instance changes.
+- **Flattened before compiling** (GraphFlatten): instances are replaced by copies of their nodes
+  with ids `<instance>/<inner id>`, so the executor, latency alignment and click-free plan swaps
+  need no nesting and node state survives edits exactly as for top-level nodes. Depth is capped
+  at 8; a definition that uses itself is an error shown on the node.
+- **Editor:** Ctrl+G turns the selection into a subgraph (wires crossing the boundary become
+  ports); Ctrl+Shift+G expands it; double-click or Enter opens it, and breadcrumbs / Esc go back.
+  Undo covers the whole graph, not just the open scope.
+
+## D25. Neural voice isolation: RNNoise 0.1.1, built from source
+
+- **Why RNNoise:** small (its weights are compiled in), BSD-licensed, real-time on one core with
+  no GPU, and it removes non-steady noise (keyboard, clicks, dogs, traffic) that the spectral
+  filter of D20 can't learn. Larger models (DeepFilterNet, etc.) need ONNX runtimes and far more
+  CPU; they can come later as an optional download.
+- **Pinned** by tag commit and SHA-256 (cmake/ThirdPartyVoice.cmake). Built as a static C library
+  with a tiny patch that adds `rnnoise_vc_reset()` (clears state without allocating), so the
+  audio thread never calls `rnnoise_create` / `free`.
+- RNNoise runs on 10 ms frames at 48 kHz. Other device rates go through a streaming resampler.
+  Latency is fixed and reported: 959 samples at 48 kHz (20 ms), 950 at 44.1 kHz, 2038 at 96 kHz.
+- Two ways in: the **Voice Isolation** node, and Noise Reduction's **Method** (Spectral / Neural /
+  Both; Both adds the latencies). Measured on white noise: ~13 dB of reduction after ~1.5 s of
+  settling; speech is kept.
+
+## D26. Keyword and Sound Match triggers: offline, on-device
+
+- **Keyword:** PocketSphinx 5.0.4 keyword spotting with its US-English model (dictionary +
+  acoustic model only; the ~5 MB zip is embedded in the exe and unpacked once to
+  `%APPDATA%/VoiceChanger/speech/`). **Nothing is sent anywhere**; a cloud service would add
+  latency, cost and a privacy problem for a voice changer. The audio thread only resamples to
+  16 kHz into a lock-free ring; recognition runs on the node's own worker thread. A detection
+  arrives ~0.2-0.5 s after the word ends. Words not in the dictionary are reported in the
+  inspector. Sensitivity maps 0..100 % to a `kws_threshold` of 1e-5..1e-50.
+- **Sound Match:** compares live audio with a reference (a file or "Record reference", 2 s) as
+  MFCC frames (16 kHz, 10 ms hop) using subsequence DTW (SPRING), which tolerates tempo changes
+  and costs O(reference length) per frame. A pause-aware cost keeps silence from matching
+  everything. Tested on PocketSphinx's sample recordings: the reference phrase fires exactly
+  once with noise ~26 dB below it, other sentences never; at ~20 dB the reference still scores
+  15+ points above the others.
+- Both are tested on a handful of sample recordings only; tuning on the user's voice is in TODO.md.
+
+## D27. Anti-alias for Distortion and Bitcrusher: opt-in 4x oversampling
+
+- Clipping and bit-reduction create harmonics above Nyquist that fold back as inharmonic noise.
+  An **Anti-alias** toggle runs the shaper at 4x the rate: linear-phase windowed-sinc filters
+  (129 taps at the 4x rate, Blackman window, flat to ~17 kHz at 48 kHz) up and down, 32 device
+  samples (0.7 ms at 48 kHz) of latency, reported to the
+  graph so parallel paths stay aligned. Measured alias level on a hard-clipped 5 kHz tone:
+  -19.4 dB -> -48.2 dB.
+- **Default off:** the effects stay zero latency unless asked, matching the "every millisecond is
+  visible" rule. The dry part of Mix is delayed by the same amount while oversampling, so Mix
+  stays phase-coherent. Switching resets the filters (one short gap, no burst).
+
+## D28. Granular pitch: pitch-synchronous splices
+
+The Granular mode used two read taps half a window apart with triangular gains. On a steady tone
+the taps' phase relation drifts, so the sum swelled and cancelled at the grain rate (~42 Hz):
+5-7 dB of level wobble ("warble").
+
+- Now one tap reads at the shifted rate; when it nears the end of its range a **splice** jumps it
+  back by about one window. The new position is chosen by **normalised cross-correlation**
+  (4 ms of signal, searched over 20 ms, coarse step 2 then +/-1) so the new grain starts in
+  phase with the old one, and a short linear crossfade (window / 4) joins them. Silence falls
+  back to the plain window jump.
+- Latency is unchanged (window / 2 = 12 ms at the 24 ms window) and at 0 semitones the tap sits
+  exactly there, so the reported latency stays exact.
+- Measured level spread (10 ms RMS frames, steady 110 / 220 Hz tones; old -> new): +5 st 5.0 ->
+  0.2 dB and 6.1 -> 0.2 dB; -5 st 5.4 -> 1.5 dB and 6.7 -> 0.7 dB; +12 st 1.3 -> 0.6 dB and
+  1.7 -> 0.2 dB. The test fails 4 of 6 cases with the old code. Listening on real voices is
+  still to do.

@@ -1,4 +1,5 @@
 #include "GraphRuntime.h"
+#include "GraphFlatten.h"
 #include "VoiceChain.h"
 
 #include <algorithm>
@@ -26,37 +27,59 @@ void GraphRuntime::prepare (double sr, int maxBlockSize)
     if (! graph.nodes.empty())
     {
         std::string error;
-        if (auto plan = CompiledPlan::compile (graph, instances, maxBlock, &error))
+        if (auto plan = CompiledPlan::compile (flat, instances, maxBlock, &error))
             engine.installWhileStopped (std::move (plan));
     }
 }
+
+namespace {
+void applyValues (IAudioNode& node, const NodeSpec& spec)
+{
+    for (const auto& d : node.getParameterDescriptors())
+    {
+        auto p = spec.params.find (d.id);
+        node.setParameter (d.id, p != spec.params.end() ? p->second : d.defaultValue);
+    }
+    for (const auto& id : node.getTextPropertyIds())
+    {
+        auto p = spec.props.find (id);
+        const std::string value = p != spec.props.end() ? p->second : std::string();
+        if (node.getTextProperty (id) != value)
+            node.setTextProperty (id, value);
+    }
+    node.setBypassed (spec.bypassed);
+}
+} // namespace
 
 std::string GraphRuntime::setGraph (const NodeGraph& newGraph)
 {
     if (auto err = newGraph.validate (registry); ! err.empty())
         return err;
+    std::string flattenError;
+    auto flattened = flattenSubgraphs (newGraph, &flattenError);
+    if (! flattened)
+        return flattenError;
+    const NodeGraph& newFlat = flattened->graph;
+    if (! newGraph.subgraphs.empty())
+        if (auto err = newFlat.validate (registry, true); ! err.empty())
+            return err;
 
     // Same nodes and wires (only values / positions differ): update in place,
     // no new plan, no swap fade.
-    if (prepared || ! graph.nodes.empty())
-        if (sameStructure (graph, newGraph) && engine.getLatestPlan() != nullptr)
+    if (prepared || ! flat.nodes.empty())
+        if (sameStructure (flat, newFlat) && engine.getLatestPlan() != nullptr)
         {
-            for (const auto& spec : newGraph.nodes)
+            for (const auto& spec : newFlat.nodes)
                 if (auto node = getNode (spec.id))
-                {
-                    for (const auto& d : node->getParameterDescriptors())
-                    {
-                        auto p = spec.params.find (d.id);
-                        node->setParameter (d.id, p != spec.params.end() ? p->second : d.defaultValue);
-                    }
-                    node->setBypassed (spec.bypassed);
-                }
+                    applyValues (*node, spec);
             graph = newGraph;
+            flat = newFlat;
+            subgraphInstances = std::move (flattened->instances);
             return {};
         }
 
     std::map<std::string, std::shared_ptr<IAudioNode>> next;
-    for (const auto& spec : newGraph.nodes)
+    for (const auto& spec : newFlat.nodes)
     {
         std::shared_ptr<IAudioNode> node;
         const bool reuse = [&]
@@ -78,12 +101,7 @@ std::string GraphRuntime::setGraph (const NodeGraph& newGraph)
         // The graph is authoritative: (re)apply params. Parameter writes are
         // atomic, so this is safe on a live node. Callers editing the running
         // graph should start from snapshotGraph() so live tweaks are kept.
-        for (const auto& d : node->getParameterDescriptors())
-        {
-            auto p = spec.params.find (d.id);
-            node->setParameter (d.id, p != spec.params.end() ? p->second : d.defaultValue);
-        }
-        node->setBypassed (spec.bypassed);
+        applyValues (*node, spec);
 
         if (! reuse && prepared)
             node->prepare (sampleRate, maxBlock); // not yet visible to the audio thread
@@ -91,14 +109,54 @@ std::string GraphRuntime::setGraph (const NodeGraph& newGraph)
     }
 
     std::string error;
-    auto plan = CompiledPlan::compile (newGraph, next, maxBlock, &error);
+    auto plan = CompiledPlan::compile (newFlat, next, maxBlock, &error);
     if (plan == nullptr)
         return error;
 
     graph = newGraph;
+    flat = newFlat;
+    subgraphInstances = std::move (flattened->instances);
     instances = std::move (next);   // old nodes stay alive inside the old plan until it is retired
     engine.submit (std::move (plan));
     return {};
+}
+
+void GraphRuntime::syncSubgraphInstances()
+{
+    for (const auto& [def, prefixes] : subgraphInstances)
+    {
+        if (prefixes.size() < 2)
+            continue;
+        const auto* d = graph.findSubgraph (def);
+        if (d == nullptr)
+            continue;
+        for (const auto& inner : d->nodes)
+        {
+            auto first = getNode (prefixes[0] + inner.id);
+            if (first == nullptr)
+                continue;
+            for (size_t i = 1; i < prefixes.size(); ++i)
+                if (auto other = getNode (prefixes[i] + inner.id); other != nullptr && other != first)
+                {
+                    for (const auto& desc : first->getParameterDescriptors())
+                    {
+                        const float v = first->getParameter (desc.id);
+                        if (other->getParameter (desc.id) != v)
+                            other->setParameter (desc.id, v);
+                    }
+                    for (const auto& id : first->getTextPropertyIds())
+                        if (auto v = first->getTextProperty (id); other->getTextProperty (id) != v)
+                            other->setTextProperty (id, v);
+                    other->setBypassed (first->isBypassed());
+                }
+        }
+    }
+}
+
+std::string GraphRuntime::firstInstancePrefix (const std::string& defId) const
+{
+    auto it = subgraphInstances.find (defId);
+    return it == subgraphInstances.end() || it->second.empty() ? std::string() : it->second.front();
 }
 
 std::shared_ptr<IAudioNode> GraphRuntime::getNode (const std::string& id) const
@@ -110,20 +168,35 @@ std::shared_ptr<IAudioNode> GraphRuntime::getNode (const std::string& id) const
 NodeGraph GraphRuntime::snapshotGraph() const
 {
     NodeGraph g = graph;
-    for (auto& spec : g.nodes)
+    auto capture = [this] (NodeSpec& spec, const std::string& liveId)
     {
-        if (auto node = getNode (spec.id))
+        auto node = getNode (liveId);
+        if (node == nullptr || spec.type != node->getTypeId())
+            return;
+        spec.params.clear();
+        for (const auto& d : node->getParameterDescriptors())
         {
-            spec.params.clear();
-            for (const auto& d : node->getParameterDescriptors())
-            {
-                const float v = node->getParameter (d.id);
-                if (v != d.defaultValue)
-                    spec.params[d.id] = v;
-            }
-            spec.bypassed = node->isBypassed();
+            const float v = node->getParameter (d.id);
+            if (v != d.defaultValue)
+                spec.params[d.id] = v;
         }
-    }
+        for (const auto& id : node->getTextPropertyIds())
+        {
+            auto v = node->getTextProperty (id);
+            if (v.empty())
+                spec.props.erase (id);
+            else
+                spec.props[id] = std::move (v);
+        }
+        spec.bypassed = node->isBypassed();
+    };
+    for (auto& spec : g.nodes)
+        capture (spec, spec.id);
+    // Definitions: the values of their first instance (all instances share them).
+    for (auto& def : g.subgraphs)
+        if (const auto prefix = firstInstancePrefix (def.id); ! prefix.empty())
+            for (auto& spec : def.nodes)
+                capture (spec, prefix + spec.id);
     return g;
 }
 

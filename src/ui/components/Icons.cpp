@@ -198,6 +198,40 @@ Shape build (Icon icon)
             break;
         }
 
+        case Icon::trigger:
+            // Radar: a dot with two rings ("listening for something").
+            f.addEllipse (10.0f, 10.0f, 4.0f, 4.0f);
+            arc (k, 12.0f, 12.0f, 5.5f, -pi * 0.35f, pi * 0.35f);
+            arc (k, 12.0f, 12.0f, 5.5f, pi * 0.65f, pi * 1.35f);
+            arc (k, 12.0f, 12.0f, 9.0f, -pi * 0.3f, pi * 0.3f);
+            arc (k, 12.0f, 12.0f, 9.0f, pi * 0.7f, pi * 1.3f);
+            break;
+
+        case Icon::bell:
+            k.startNewSubPath (5.0f, 17.0f);
+            k.lineTo (19.0f, 17.0f);
+            k.lineTo (17.5f, 14.5f);
+            k.lineTo (17.5f, 10.0f);
+            k.cubicTo (17.5f, 3.0f, 6.5f, 3.0f, 6.5f, 10.0f);
+            k.lineTo (6.5f, 14.5f);
+            k.closeSubPath();
+            arc (k, 12.0f, 18.5f, 2.2f, pi * 0.55f, pi * 1.45f);
+            break;
+
+        case Icon::subgraph:
+            // A box holding two linked nodes.
+            k.addRoundedRectangle (3.0f, 4.0f, 18.0f, 16.0f, 3.0f);
+            k.addRoundedRectangle (6.5f, 8.0f, 4.0f, 4.0f, 1.0f);
+            k.addRoundedRectangle (13.5f, 12.0f, 4.0f, 4.0f, 1.0f);
+            line (k, 10.5f, 10.0f, 13.5f, 14.0f);
+            break;
+
+        case Icon::sine:
+            k.startNewSubPath (3.0f, 12.0f);
+            k.cubicTo (6.0f, 3.0f, 9.0f, 3.0f, 12.0f, 12.0f);
+            k.cubicTo (15.0f, 21.0f, 18.0f, 21.0f, 21.0f, 12.0f);
+            break;
+
         case Icon::denoise:
         {
             // Voice in the middle, the noise either side squashed to dots.
