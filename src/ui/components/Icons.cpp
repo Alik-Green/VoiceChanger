@@ -198,6 +198,18 @@ Shape build (Icon icon)
             break;
         }
 
+        case Icon::denoise:
+        {
+            // Voice in the middle, the noise either side squashed to dots.
+            const float h[] = { 1, 1, 5, 12, 16, 10, 4, 1, 1 };
+            for (int i = 0; i < 9; ++i)
+            {
+                const float x = 3.5f + 2.1f * (float) i;
+                line (k, x, 12.0f - h[i] * 0.5f, x, 12.0f + h[i] * 0.5f);
+            }
+            break;
+        }
+
         case Icon::clock:
             k.addEllipse (3.5f, 3.5f, 17.0f, 17.0f);
             k.startNewSubPath (12.0f, 7.0f);

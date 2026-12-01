@@ -129,7 +129,7 @@ Labels used below:
 |---|---|---|---|
 | E3.1 | **Graph** workspace (Ctrl+4): **Templates** > Harmony | Your voice plus a copy a fifth higher, in time with each other (no echo or flam). The wire from Microphone to Blend shows "+20 ms aligned" | Echo between the two voices |
 | E3.2 | Select Pitch Shift, change Mode to Balanced while talking | The badge follows the new latency; no click, no echo | Clicks, flam |
-| E3.3 | Drag **Reverb** from the palette onto the canvas, then drag from its right dot to an input of Blend | Heard immediately; at most a very short dip (~6 ms) | A longer gap or a click |
+| E3.3 | Right-click empty canvas > **Space** > **Reverb**. Drag from Pitch Shift's right dot to the Reverb's left dot, then from the Reverb's right dot to Blend's **B** input (this replaces the Pitch Shift wire) | Heard immediately; at most a very short dip (~6 ms) | A longer gap or a click |
 | E3.4 | Select the **Output** node, press Delete | Red "Not applied" message; your voice keeps playing unchanged. **Ctrl+Z** brings it back | Voice stopped or changed |
 | E3.5 | Undo / Redo several edits (Ctrl+Z / Ctrl+Y), move nodes, **Arrange**, **Fit** | Each step undoes cleanly; moving nodes never changes the sound | |
 | E3.6 | **Save voice** and name it; pick another voice in the Voice view, then yours again | The graph comes back exactly; My Library shows "graph, N nodes" | |
@@ -152,6 +152,23 @@ Labels used below:
 | E4.7 | Start a game with anti-cheat (e.g. Valorant, CS2, Fortnite) with hotkeys on | No anti-cheat warning; hotkeys work in the game | Any warning; which game |
 | E4.8 | Restart the app | Hotkeys still set and active | |
 | E4.9 | While the keys field says "Press the keys...", press an existing hotkey | It is recorded as the new keys, not triggered; with push-to-talk configured your voice stays silent meanwhile | It triggered |
+
+## v0.2.0: audit, Noise Reduction, graph editor polish
+
+| Step | Do | Expected | Report if different |
+|---|---|---|---|
+| E5.1 | Hover the **Monitor** chip and the status bar at the bottom | Each tooltip shows its whole text, wrapped, nothing cut off | Cut-off text (which control) |
+| E5.2 | **Graph** > **New** > **Clear** | Microphone → Output only; your plain voice, "0 ms" in the badge (top left). **Ctrl+Z** brings the previous graph back | |
+| E5.3 | Right-click empty canvas | A menu with icons and categories; the node appears where you clicked. **Add node** (toolbar) does the same in the middle of the view | |
+| E5.4 | Connect a second wire into an input that already has one | The old wire is replaced (one Ctrl+Z restores it) | Both wires stay |
+| E5.5 | Look at the node outlines in Dark, Light and High contrast | Each category has its own colour, readable in every theme; a selected node has an extra ring | Hard-to-see colour (which theme) |
+| E5.6 | Add **Noise Reduction** (Cleanup) with a fan or hiss in the room; stay quiet for a second, then talk | After about a second the noise is much quieter, your voice clear; the badge shows ~11 ms | Voice sounds watery / underwater, noise not reduced |
+| E5.7 | Noise Reduction: turn on **Voice band only** near a rumble (desk knock, traffic) | Low rumble and high hiss quieter; voice unchanged | |
+| E5.8 | **Delay** node: drag Time to the right end | Up to 10 s; echoes keep their timing, no glitch while dragging | |
+| E5.9 | **Gain**: drag to +36 dB / −60 dB; double-click resets to 0 dB | Range reached; 0 dB is in the middle of the knob | |
+| E5.10 | **Noise Gate**: threshold just at your speaking level, talk softly | No rapid fluttering on/off while you hold a soft vowel | Fluttering |
+| E5.11 | **Chorus / Flanger** while talking: switch Chorus ↔ Flanger; **Robot**: move Pitch quickly | Smooth sweep, no click | Click |
+| E5.12 | Windows Narrator (Ctrl+Win+Enter) on Settings and the Pitch Shift settings | Narrator reads the Mode choice and its value; Up / Down changes it | Silent or wrong |
 
 ---
 

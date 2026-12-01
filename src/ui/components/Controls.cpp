@@ -264,8 +264,32 @@ void SegmentedControl::setSelectedIndex (int i, juce::NotificationType n)
         return;
     selected = i;
     repaint();
+    if (auto* h = getAccessibilityHandler())
+        h->notifyAccessibilityEvent (juce::AccessibilityEvent::valueChanged);
     if (n != juce::dontSendNotification && onChange)
         onChange (selected);
+}
+
+int SegmentedControl::getRowsForWidth (int width) const
+{
+    if (! segmentIcons.empty() || items.size() <= 1)
+        return 1;
+    const float avail = (float) width - 6.0f;
+    for (int rows = 1; rows < items.size(); ++rows)
+    {
+        const int cols = (items.size() + rows - 1) / rows;
+        bool fits = true;
+        for (int r = 0; r < rows && fits; ++r)
+        {
+            float w = 0.0f;
+            for (int k = r * cols; k < juce::jmin (items.size(), (r + 1) * cols); ++k)
+                w += textWidth (Theme::get().body (true), items[k]) + 24.0f;
+            fits = w <= avail;
+        }
+        if (fits)
+            return rows;
+    }
+    return items.size();
 }
 
 bool SegmentedControl::isIconsOnly() const
@@ -276,6 +300,8 @@ bool SegmentedControl::isIconsOnly() const
 juce::String SegmentedControl::getTooltip()
 {
     // Labels are hidden in icons-only mode, so name the hovered segment.
+    if (juce::isPositiveAndBelow (hovered, itemTips.size()) && itemTips[hovered].isNotEmpty())
+        return itemTips[hovered];
     if (isIconsOnly() && juce::isPositiveAndBelow (hovered, items.size()))
         return items[hovered];
     return juce::SettableTooltipClient::getTooltip();
@@ -289,18 +315,24 @@ juce::Rectangle<float> SegmentedControl::segmentBounds (int i) const
         const float w = r.getWidth() / (float) juce::jmax (1, items.size());
         return { r.getX() + w * (float) i, r.getY(), w, r.getHeight() };
     }
-    // Widths proportional to text so long labels fit.
+    // Rows (when the labels don't fit on one), then widths proportional to
+    // text within each row so long labels fit.
+    const int rows = getRowsForWidth (getWidth());
+    const int cols = (items.size() + rows - 1) / rows;
+    const int row = i / cols;
+    const float rowH = r.getHeight() / (float) rows;
+    const int first = row * cols, last = juce::jmin (items.size(), first + cols);
     float total = 0.0f;
     std::vector<float> widths;
-    for (int k = 0; k < items.size(); ++k)
+    for (int k = first; k < last; ++k)
     {
         widths.push_back (textWidth (Theme::get().body (true), items[k]) + 24.0f + ((size_t) k < segmentIcons.size() ? 20.0f : 0.0f));
         total += widths.back();
     }
     float x = r.getX();
-    for (int k = 0; k < i; ++k)
-        x += r.getWidth() * widths[(size_t) k] / total;
-    return { x, r.getY(), r.getWidth() * widths[(size_t) i] / total, r.getHeight() };
+    for (int k = first; k < i; ++k)
+        x += r.getWidth() * widths[(size_t) (k - first)] / total;
+    return { x, r.getY() + rowH * (float) row, r.getWidth() * widths[(size_t) (i - first)] / total, rowH };
 }
 
 int SegmentedControl::indexAt (juce::Point<int> p) const
@@ -389,8 +421,8 @@ void SegmentedControl::mouseDown (const juce::MouseEvent& e)
 
 bool SegmentedControl::keyPressed (const juce::KeyPress& k)
 {
-    if (k == juce::KeyPress::leftKey) { setSelectedIndex (selected - 1); return true; }
-    if (k == juce::KeyPress::rightKey) { setSelectedIndex (selected + 1); return true; }
+    if (k == juce::KeyPress::leftKey || k == juce::KeyPress::upKey) { setSelectedIndex (selected - 1); return true; }
+    if (k == juce::KeyPress::rightKey || k == juce::KeyPress::downKey) { setSelectedIndex (selected + 1); return true; }
     return false;
 }
 
@@ -496,6 +528,60 @@ void TextLabel::paint (juce::Graphics& g)
     g.setFont (f);
     g.setColour (colourRole >= 0 ? col ((Role) colourRole) : col (role));
     g.drawFittedText (s, getLocalBounds(), just, juce::jmax (1, getHeight() / (int) (f.getHeight() + 2.0f)), 0.9f);
+}
+
+//==============================================================================
+// Accessibility (Phase 8): the custom-drawn controls expose a role and value.
+
+namespace {
+class SegmentValue final : public juce::AccessibilityTextValueInterface
+{
+public:
+    explicit SegmentValue (SegmentedControl& c) : control (c) {}
+    bool isReadOnly() const override { return false; }
+    juce::String getCurrentValueAsString() const override { return control.getItems()[control.getSelectedIndex()]; }
+    void setValueAsString (const juce::String& v) override
+    {
+        const int i = control.getItems().indexOf (v, true);
+        if (i >= 0)
+            control.setSelectedIndex (i);
+    }
+
+private:
+    SegmentedControl& control;
+};
+
+class LabelValue final : public juce::AccessibilityTextValueInterface
+{
+public:
+    explicit LabelValue (TextLabel& l) : label (l) {}
+    bool isReadOnly() const override { return true; }
+    juce::String getCurrentValueAsString() const override { return label.getText(); }
+    void setValueAsString (const juce::String&) override {}
+
+private:
+    TextLabel& label;
+};
+} // namespace
+
+std::unique_ptr<juce::AccessibilityHandler> SegmentedControl::createAccessibilityHandler()
+{
+    auto next = [this]
+    {
+        if (items.size() > 0)
+            setSelectedIndex ((selected + 1) % items.size());
+    };
+    return std::make_unique<juce::AccessibilityHandler> (
+        *this, juce::AccessibilityRole::comboBox,
+        juce::AccessibilityActions().addAction (juce::AccessibilityActionType::press, next),
+        juce::AccessibilityHandler::Interfaces { std::make_unique<SegmentValue> (*this) });
+}
+
+std::unique_ptr<juce::AccessibilityHandler> TextLabel::createAccessibilityHandler()
+{
+    return std::make_unique<juce::AccessibilityHandler> (
+        *this, juce::AccessibilityRole::staticText, juce::AccessibilityActions(),
+        juce::AccessibilityHandler::Interfaces { std::make_unique<LabelValue> (*this) });
 }
 
 } // namespace vc::ui

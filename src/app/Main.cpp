@@ -478,6 +478,82 @@ private:
                 ge->refresh();
                 ge->selectNode ("pitch_shift_2");
                 save ("light_graph_monster");
+
+                // v0.2.0: category-coloured nodes, Noise Reduction, the add
+                // menu (a static rendering: pop-up menus are separate windows),
+                // New, and long tooltips (the tooltip-fit fix).
+                UiSettings dark;
+                mc.applyUiSettings (dark, false);
+                mc.setPreviewMode (true);
+                ge->loadTemplate ("chain");
+                for (const auto* type : { "noise_reduction", "compressor", "distortion", "delay" })
+                    d.addNode (type, 0.0f, 0.0f);
+                d.connect ({ "mic", 0 }, { "noise_reduction_1", 0 });
+                d.connect ({ "noise_reduction_1", 0 }, { "compressor_1", 0 });
+                d.connect ({ "compressor_1", 0 }, { "distortion_1", 0 });
+                d.connect ({ "distortion_1", 0 }, { "delay_1", 0 });
+                d.connect ({ "delay_1", 0 }, { "mixer", 0 });   // replaces mic -> mixer (one wire per input)
+                d.autoArrange (ui::metrics().graphNodeWidth + ui::metrics().graphGrid * 2.0f, ui::metrics().graphNodeHeight + ui::metrics().graphGrid * 2.0f);
+                ge->commit();
+                ge->fitToView();
+                previewEngine.renderPreviewBlock();
+                ge->refresh();
+                ge->selectNode ("noise_reduction_1");
+                save ("dark_graph_categories");
+                ge->selectNode ({});
+                auto menu = ui::GraphEditor::createAddMenuPreview ("Cleanup");
+                mc.addAndMakeVisible (*menu);
+                menu->setTopLeftPosition (300, 150);
+                save ("dark_graph_add_menu");
+                mc.removeChildComponent (menu.get());
+                menu.reset();
+                ge->newGraph();
+                save ("dark_graph_new");
+                mc.closeDialogs();
+                ge->clearGraph();
+                save ("dark_graph_cleared");
+
+                // Tooltips, drawn the way the tooltip window draws them.
+                {
+                    const juce::StringArray tips {
+                        "Skip every voice effect: clean, zero-latency path. Each effect's own on/off is kept.",
+                        "Windows Audio (Low Latency Mode) | Mic: Microphone (USB Audio Device) (1 ch) | 48000 Hz | 64 smp\n"
+                        "Latency 29.00 ms (1392 smp): in 3.00 ms + app 20.00 ms + out 6.00 ms (in/out reported by the driver)\n\n"
+                        "Preferred: Windows Audio (Low Latency Mode), Auto rate\nActual: Windows Audio (Low Latency Mode), 48000 Hz, buffer 64\n\n"
+                        "Details: Settings > Audio > Why this latency?",
+                        "Input: takes one wire. Connecting another replaces it; drag from here to move the wire. To mix signals, use an Add or Blend node.",
+                        "Monitoring on Headphones (USB Audio): about 36.3 ms from mic to ears (estimate). That's above 30 ms and may feel distracting: "
+                        "a smaller main buffer or fewer latency-adding effects help. (Ctrl+H; set up in Settings > Monitor)" };
+                    auto& lf = mc.getLookAndFeel();
+                    const juce::Rectangle<int> screen (0, 0, 1280, 800);
+                    std::vector<juce::Rectangle<int>> boxes;
+                    int y = 16, width = 0;
+                    for (const auto& tip : tips)
+                    {
+                        auto b = lf.getTooltipBounds (tip, { 16, 16 }, screen).withPosition (16, y);
+                        boxes.push_back (b);
+                        y = b.getBottom() + 16;
+                        width = juce::jmax (width, b.getRight() + 16);
+                    }
+                    juce::Image img (juce::Image::ARGB, width, y, true);
+                    {
+                        juce::Graphics g (img);
+                        g.fillAll (ui::col (ui::Role::window));
+                        for (size_t i = 0; i < boxes.size(); ++i)
+                        {
+                            juce::Graphics::ScopedSaveState st (g);
+                            g.setOrigin (boxes[i].getPosition());
+                            g.reduceClipRegion (0, 0, boxes[i].getWidth(), boxes[i].getHeight());
+                            lf.drawTooltip (g, tips[(int) i], boxes[i].getWidth(), boxes[i].getHeight());
+                        }
+                    }
+                    juce::PNGImageFormat png;
+                    const auto f = dir.getChildFile ("dark_tooltips.png");
+                    f.deleteFile();
+                    juce::FileOutputStream out (f);
+                    ok = ok && out.openedOk() && png.writeImageToStream (img, out);
+                    console::write ("wrote " + f.getFullPathName().toStdString() + "\n");
+                }
             }
         }
         tempGraph.deleteFile();

@@ -706,9 +706,9 @@ juce::String AudioEngine::monitorSummary() const
     if (st.state != MonitorOutput::State::running)
         return "on, " + p.device + ": " + st.message;
     const auto& b = st.bridge;
-    return "on, " + p.device + " [" + st.deviceType + "] " + juce::String (st.sampleRate, 0) + " Hz/" + juce::String (st.bufferSize)
+    return "on, " + p.device + " [" + st.deviceType + "] " + juce::String (juce::roundToInt (st.sampleRate)) + " Hz/" + juce::String (st.bufferSize)
            + ", level " + juce::String (p.levelDb, 1) + " dB, ~" + juce::String (st.totalMs, 1) + " ms mic-to-ears, fill "
-           + juce::String (b.fillMs, 1) + "/" + juce::String (b.targetMs, 1) + " ms, drift " + juce::String (b.correctionPpm, 0)
+           + juce::String (b.fillMs, 1) + "/" + juce::String (b.targetMs, 1) + " ms, drift " + juce::String (juce::roundToInt (b.correctionPpm))
            + " ppm, underruns " + juce::String ((int) b.underruns) + ", overruns " + juce::String ((int) b.overruns)
            + ", resyncs " + juce::String ((int) b.resyncs) + ", reconnects " + juce::String (st.reopens);
 }
@@ -1213,7 +1213,7 @@ juce::String AudioEngine::getDiagnostics() const
       << "Mic muted: " << (muted ? "yes" : "no") << (autoMutedForFeedback ? " (auto-muted: no virtual cable found)" : "") << "\n"
       << "Effect bypassed: " << (isBypassed() ? "yes" : "no") << "\n"
       << "Dropouts: " << s.xruns << ", CPU " << juce::String (s.cpuLoad * 100.0, 1) << "% (average "
-      << juce::String (overload.getAverage() * 100.0, 0) << "%, "
+      << juce::String (juce::roundToInt (overload.getAverage() * 100.0)) << "%, "
       << (s.overload == OverloadPolicy::State::overloaded ? "OVERLOADED" : s.overload == OverloadPolicy::State::high ? "high" : "ok")
       << ", overload events " << overload.getOverloadEvents() << ")\n"
       << "Graph: " << (customGraph ? "custom" : "chain") << ", " << (int) graph.getGraph().nodes.size() << " nodes, "
@@ -1224,7 +1224,7 @@ juce::String AudioEngine::getDiagnostics() const
       << "Automatic reopens: " << automaticReopens << "\n"
       << "UI thread: slowest frame " << juce::String (slowestUiFrameMs, 1) << " ms, frames over 50 ms: " << slowUiFrames
       << ", slowest engine tick " << juce::String (slowestTickMs, 1) << " ms, slowest device open "
-      << juce::String (slowestOpenMs, 0) << " ms\n"
+      << juce::String (juce::roundToInt (slowestOpenMs)) << " ms\n"
       << "Power throttling: " << powerStatus << "\n"
       << "Monitor: " << monitorSummary() << "\n"
       << "Hotkeys: " << [this]
@@ -1253,7 +1253,7 @@ juce::String AudioEngine::getDiagnostics() const
 
     r << "Recent device opens (newest last):\n";
     for (const auto& e : openLog)
-        r << "  " << e.time << "  " << juce::String (e.ms, 0) << " ms  " << e.what << "  ->  " << e.result << "\n";
+        r << "  " << e.time << "  " << juce::String (juce::roundToInt (e.ms)) << " ms  " << e.what << "  ->  " << e.result << "\n";
     r << "\n";
 
     r << "Available devices:\n";

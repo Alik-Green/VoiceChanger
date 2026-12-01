@@ -142,4 +142,38 @@ void Meter::paint (juce::Graphics& g)
     }
 }
 
+//==============================================================================
+juce::String Meter::describeLevels() const
+{
+    auto db = [] (const Channel& c)
+    {
+        return c.displayDb <= floorDb ? juce::String ("silent") : juce::String (juce::roundToInt (c.displayDb)) + " dB";
+    };
+    juce::String s = stereo ? "Left " + db (left) + ", right " + db (right) : db (left);
+    if (left.clipped || (stereo && right.clipped))
+        s << " (clipped)";
+    return s;
+}
+
+namespace {
+class MeterValue final : public juce::AccessibilityTextValueInterface
+{
+public:
+    explicit MeterValue (const Meter& m) : meter (m) {}
+    bool isReadOnly() const override { return true; }
+    juce::String getCurrentValueAsString() const override { return meter.describeLevels(); }
+    void setValueAsString (const juce::String&) override {}
+
+private:
+    const Meter& meter;
+};
+} // namespace
+
+std::unique_ptr<juce::AccessibilityHandler> Meter::createAccessibilityHandler()
+{
+    return std::make_unique<juce::AccessibilityHandler> (
+        *this, juce::AccessibilityRole::progressBar, juce::AccessibilityActions(),
+        juce::AccessibilityHandler::Interfaces { std::make_unique<MeterValue> (*this) });
+}
+
 } // namespace vc::ui

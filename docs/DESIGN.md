@@ -34,6 +34,16 @@ src/ui/components/*               the design system's components (buttons, chips
 In code, use `col (Role::panel)`. A new role means four small edits: the field in `Palette`, the
 value in `makeTokens`, the enum entry in `Theme.h` and the `case` in `Theme::c()`.
 
+**Graph node colours** (`Palette::nodeHues`, one per `NodeHue`: io, eq, mix, source, dynamics,
+pitch, utility, space, modulation, character, cleanup, neural) colour node outlines, node icons and
+the add-menu rows. `nodeHueFor (category)` maps a registry category to its hue (unknown →
+io). A new node category needs a `NodeHue` entry, a value per theme in `makeTokens`, and a line in
+`nodeHueFor`. Tests require at least 3:1 contrast against `panel` (4.5:1 in high contrast) and
+distinct hues within a theme.
+
+**Tooltips** wrap at 340 px (or the screen width) and the box is measured with the same text
+layout that draws it, so long tooltips are never cut off (`VcLookAndFeel::getTooltipBounds`).
+
 **Clip blocks** tint the track hue. The `Metrics` values `clipFillDark/Light` (brightness) and
 `clipSatDark/Light` (saturation multiplier) control how strong the tint is.
 
@@ -82,7 +92,7 @@ These are also in `Metrics`. All values are in px at 100 % UI size.
 | Dialogs | `dialogMinWidth`, `dialogTitleHeight`, `dialogFooterHeight`, `settingsWidth`, `settingsBodyHeight`, `tabsHeight` |
 | Mixer | `trackHeaderWidth`, `trackRowMin/Max` (rows share the height between these), `mixerSidePanelMin/Max`, `latencyCardMax` |
 | Voice | `chainRowHeight`, `chainEndpointHeight`, `chainConnectorGap`, `knobWidth`, `knobHeight` |
-| Graph | `graphPaletteWidth`, `graphInspectorWidth`, `graphNodeWidth/Height`, `graphGrid` (snap and dot grid), `graphPortRadius`, `graphPortHit`, `graphWireWidth`, `graphZoomMin/Max`, `graphFitMinZoom` (Fit stops here on wide graphs, pan for the rest), `graphMinTextPx` (node text never gets smaller than this when zoomed out) |
+| Graph | `graphInspectorWidth`, `graphNodeWidth/Height`, `graphGrid` (snap and dot grid), `graphPortRadius`, `graphPortHit`, `graphWireWidth`, `graphZoomMin/Max`, `graphFitMinZoom` (Fit stops here on wide graphs, pan for the rest), `graphMinTextPx` (node text never gets smaller than this when zoomed out) |
 | Soundboard | `padMinWidth`, `padHeight`, `padNumberBadge`, `padHueStep` (pad colours are hues of the accent palette), `padEditorWidth`, `padEditorWaveHeight`, `trimHandleWidth` |
 | My Library | `libraryStripHeight`, `libraryChipMaxWidth` |
 | Effect catalogue | `catalogueWidth`, `catalogueHeight`, `catalogueRowHeight` |

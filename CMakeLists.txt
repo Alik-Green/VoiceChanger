@@ -200,6 +200,7 @@ add_library(vc_core STATIC
   src/nodes/ParametricEqNode.cpp
   src/nodes/EffectNode.cpp
   src/nodes/Effects.cpp
+  src/nodes/NoiseReduction.cpp
   src/nodes/PitchShifters.cpp
   src/nodes/PitchShiftNode.cpp
   src/nodes/PitchBufferAdvice.cpp

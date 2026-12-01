@@ -1,5 +1,7 @@
 #include "Theme.h"
 
+#include "graph/NodeRegistry.h"
+
 namespace vc::ui {
 
 Theme& Theme::get()
@@ -49,6 +51,17 @@ juce::Colour Theme::c (Role r) const noexcept
         case Role::onColourOutline: return toColour (p.onColourOutline);
     }
     return toColour (p.text);
+}
+
+juce::Colour Theme::nodeHue (const juce::String& category) const noexcept
+{
+    return toColour (current.colours.nodeHues[(std::size_t) theme::nodeHueFor (category.toStdString())]);
+}
+
+juce::Colour Theme::nodeTypeHue (const std::string& typeId) const noexcept
+{
+    const auto* info = builtinNodeRegistry().find (typeId);
+    return toColour (current.colours.nodeHues[(std::size_t) theme::nodeHueFor (info != nullptr ? info->category : std::string())]);
 }
 
 juce::String Theme::uiTypefaceName()

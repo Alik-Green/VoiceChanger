@@ -146,11 +146,57 @@ Tokens makeTokens (Mode mode, const std::string& accentId, Argb customAccent)
     t.colours.onColour = rgb (0xFFFFFF);
     t.colours.onColourOutline = withAlpha (rgb (0x000000), 0.5f);
 
+    // Node category hues: one base hue per category, nudged per mode until it
+    // reads against the panel (3:1, 4.5:1 in high contrast).
+    {
+        constexpr std::array<Argb, (std::size_t) NodeHue::count> base {
+            0xFF98A2B3u,   // io: slate
+            0xFF5B8CFFu,   // eq: blue
+            0xFF4FC3C9u,   // mix: teal
+            0xFFF59E5Bu,   // source: orange (soundboard)
+            0xFFF2C14Eu,   // dynamics: amber
+            0xFFA98BFAu,   // pitch: violet
+            0xFF8FB7A2u,   // utility: sage
+            0xFF5CB8F2u,   // space: sky
+            0xFFF07BB8u,   // modulation: pink
+            0xFFFF6B6Bu,   // character: red
+            0xFF3DD68Cu,   // cleanup: green
+            0xFFC792EAu    // neural: lavender
+        };
+        const double need = mode == Mode::highContrast ? 4.5 : 3.0;
+        const Argb towards = mode == Mode::light ? rgb (0x000000) : rgb (0xFFFFFF);
+        for (std::size_t i = 0; i < base.size(); ++i)
+        {
+            Argb c = base[i];
+            if (mode == Mode::light)
+                c = mix (c, rgb (0x000000), 0.18f);   // light mode: deeper shades read better on white
+            for (int k = 0; k < 12 && contrastRatio (c, t.colours.panel) < need; ++k)
+                c = mix (c, towards, 0.12f);
+            t.colours.nodeHues[i] = c;
+        }
+    }
+
     if (mode == Mode::highContrast)
     {
         t.metrics.divider = 1.5f;
     }
     return t;
+}
+
+NodeHue nodeHueFor (const std::string& c) noexcept
+{
+    if (c == "EQ") return NodeHue::eq;
+    if (c == "Mix") return NodeHue::mix;
+    if (c == "Source") return NodeHue::source;
+    if (c == "Dynamics") return NodeHue::dynamics;
+    if (c == "Pitch") return NodeHue::pitch;
+    if (c == "Utility") return NodeHue::utility;
+    if (c == "Space") return NodeHue::space;
+    if (c == "Modulation") return NodeHue::modulation;
+    if (c == "Character") return NodeHue::character;
+    if (c == "Cleanup") return NodeHue::cleanup;
+    if (c == "Effect") return NodeHue::neural;
+    return NodeHue::io;
 }
 
 const char* modeId (Mode m) noexcept

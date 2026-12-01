@@ -30,6 +30,10 @@ struct GraphTemplate
       reverb_send  Dry voice + 100 % wet reverb, blended
 */
 const std::vector<GraphTemplate>& graphTemplates (const NodeRegistry& registry = builtinNodeRegistry());
+/** The Graph editor's "New > Clear" graph: just Microphone -> Output (ids
+    mic / out). Passes GraphRules without errors. */
+NodeGraph blankGraph();
+
 const GraphTemplate* findGraphTemplate (const std::string& id, const NodeRegistry& registry = builtinNodeRegistry());
 
 } // namespace vc

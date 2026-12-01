@@ -5,6 +5,7 @@
 // converts them to juce::Colour. Nothing in the UI may hard-code a colour,
 // radius or spacing value: everything comes from here.
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -14,6 +15,13 @@ namespace vc::theme {
 using Argb = std::uint32_t;
 
 enum class Mode { dark, light, highContrast };
+
+/** Node category hues (Graph editor node outlines and icons, the add-node
+    menu). One per registry category (NodeRegistry: "IO", "EQ", ...). */
+enum class NodeHue { io, eq, mix, source, dynamics, pitch, utility, space, modulation, character, cleanup, neural, count };
+
+/** Registry category name -> hue ("Internal" / unknown -> io). */
+NodeHue nodeHueFor (const std::string& category) noexcept;
 
 /** Colour roles. */
 struct Palette
@@ -31,6 +39,8 @@ struct Palette
     Argb brandA, brandB, brandC;  // the "add effect" gradient + brand mark
     Argb onColour;                // icons/handles drawn on top of saturated colour (gradients, the colour picker)
     Argb onColourOutline;         // outline that keeps a handle visible on light colours
+    // Node category hues, indexed by NodeHue (>= 3:1 against the panel in every mode)
+    std::array<Argb, (std::size_t) NodeHue::count> nodeHues {};
 };
 
 /**
@@ -103,7 +113,7 @@ struct Metrics
     int catalogueWidth = 560, catalogueHeight = 480, catalogueRowHeight = 50;
 
     // Graph
-    float graphPaletteWidth = 210.0f, graphNodeWidth = 132.0f, graphNodeHeight = 56.0f, graphGrid = 24.0f;
+    float graphNodeWidth = 132.0f, graphNodeHeight = 56.0f, graphGrid = 24.0f;
     int graphInspectorWidth = 300;
     float graphPortRadius = 5.5f, graphPortHit = 11.0f, graphWireWidth = 1.8f, graphZoomMin = 0.35f, graphZoomMax = 1.6f, graphMinTextPx = 9.0f,
           graphFitMinZoom = 0.55f;   // Fit never shrinks nodes below this (wide graphs: pan for the rest)

@@ -415,6 +415,9 @@ TEST (theme_tokens_meet_contrast_rules)
     CHECK (modeFromId ("high_contrast") == Mode::highContrast);
     CHECK (modeFromId ("bogus") == Mode::dark);
     CHECK (makeTokens (Mode::dark, "nonexistent").accentId == "blue");
+    CHECK (nodeHueFor ("Space") == NodeHue::space);
+    CHECK (nodeHueFor ("Cleanup") == NodeHue::cleanup);
+    CHECK (nodeHueFor ("Internal") == NodeHue::io);
 
     // Content colours exist in every mode; track hues stay visible on the panel;
     // scrim/shadow are translucent; layout tokens are on the spacing grid.
@@ -423,6 +426,13 @@ TEST (theme_tokens_meet_contrast_rules)
         const auto t = makeTokens (mode, "blue");
         for (auto c : { t.colours.trackMic, t.colours.trackSoundboard, t.colours.trackOutput })
             CHECK (contrastRatio (c, t.colours.panel) >= 2.0);
+        // Node category hues (graph outlines): readable on the panel, all distinct.
+        for (size_t i = 0; i < t.colours.nodeHues.size(); ++i)
+        {
+            CHECK (contrastRatio (t.colours.nodeHues[i], t.colours.panel) >= (mode == Mode::highContrast ? 4.5 : 3.0));
+            for (size_t j = 0; j < i; ++j)
+                CHECK (t.colours.nodeHues[i] != t.colours.nodeHues[j]);
+        }
         CHECK ((t.colours.scrim >> 24) > 0 && (t.colours.scrim >> 24) < 255);
         CHECK ((t.colours.shadow >> 24) > 0 && (t.colours.shadow >> 24) < 255);
         CHECK (t.metrics.trackRowMin <= t.metrics.trackRowMax);

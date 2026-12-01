@@ -43,8 +43,9 @@ public:
     /** Removes nodes and their connections (one step). */
     bool removeNodes (const std::vector<std::string>& ids);
     /** Connects an output port to an input port. `why` explains a refusal in
-        plain language (cycle, port, duplicate). Connecting an input that is
-        already fed is allowed: the signals are summed. */
+        plain language (cycle, port, duplicate). An input takes ONE wire:
+        connecting an input that is already fed replaces its wire (one undo
+        step). Mixing is done with an Add / Blend / Mixer node. */
     bool connect (const PortRef& from, const PortRef& to, std::string* why = nullptr);
     bool disconnect (const Connection& c);
     /** Removes every connection to or from `id` (one step). */

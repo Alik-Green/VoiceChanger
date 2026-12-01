@@ -68,8 +68,8 @@ private:
     float mix = 0.0f;           // 0 = off, 1 = on (audio thread)
     float mixStep = 0.0f;
     int preRoll = 0;
-    bool restartPending = true;
-    int silentRun = 0;            // audio thread: samples of silent tail output   // audio thread: next 'on' block restarts (clear + pre-roll)
+    bool restartPending = true;   // audio thread: next 'on' block restarts (clear + pre-roll)
+    int silentRun = 0;            // audio thread: samples of silent tail output
     std::atomic<bool> fullyOff { true };
     std::atomic<bool> tailRinging { false };
 };

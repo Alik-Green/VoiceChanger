@@ -887,7 +887,7 @@ juce::String MainComponent::buildFeedbackReport() const
       << "Display scale: " << juce::String (juce::Desktop::getInstance().getDisplays().getPrimaryDisplay() != nullptr
                                                  ? juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->scale * 100.0
                                                  : 100.0, 0)
-      << "% (Windows), UI size " << juce::String (ui.uiScale * 100.0, 0) << "%\n\n";
+      << "% (Windows), UI size " << juce::String (juce::roundToInt (ui.uiScale * 100.0)) << "%\n\n";
 
     r << "--- Settings summary ---\n";
     const auto& d = engine.getChosenDevices();
@@ -905,7 +905,7 @@ juce::String MainComponent::buildFeedbackReport() const
         r << (i > 0 ? " > " : "") << fx[i].type << (fx[i].bypassed ? " (off)" : "");
         if (fx[i].type == "pitch_shift")
             if (auto it = fx[i].params.find ("mode"); it != fx[i].params.end())
-                r << " [mode " << juce::String (it->second, 0) << "]";
+                r << " [mode " << juce::String (juce::roundToInt (it->second)) << "]";
     }
     r << "\nUI: theme " << ui.themeMode << ", accent " << ui.accent << ", workspace " << ui.workspace << ", toolbar "
       << ui.toolbar.joinIntoString (",") << "\n\n";

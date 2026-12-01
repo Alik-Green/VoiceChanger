@@ -27,6 +27,8 @@ struct ParamDescriptor
     std::vector<std::string> choices;   // for ParamKind::choice; value = index
     bool requiresRebuild = false;       // changing it needs a new node instance (off the audio thread)
     bool logScale = false;              // UI hint (frequencies)
+    bool hasCentre = false;             // UI hint: value at the knob's mid position (wide ranges)
+    float centre = 0.0f;
     std::string group;                  // UI grouping hint, e.g. "Peak 1"
 
     float clamp (float v) const noexcept { return v < minValue ? minValue : (v > maxValue ? maxValue : v); }
@@ -64,6 +66,8 @@ struct ParamDescriptor
     }
 
     ParamDescriptor& withLog() { logScale = true; return *this; }
+    /** Knob mid position shows `c` (finer control below it); min < c < max. */
+    ParamDescriptor& withCentre (float c) { hasCentre = true; centre = c; return *this; }
 };
 
 /**

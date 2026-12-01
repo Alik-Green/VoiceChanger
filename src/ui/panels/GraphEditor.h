@@ -14,30 +14,29 @@
 
 namespace vc::ui {
 
-class CatalogueBrowser;
 class EffectInspector;
 
 /**
     The Graph workspace: a node editor for the live voice.
 
-    Left: palette (search + categories; drag a node onto the canvas or
-    double-click it). Centre: canvas with nodes and wires - drag nodes to move
-    them, drag from an output port (right side) to an input port (left side) to
-    connect, click a wire or node and press Delete to remove it, right-click
-    for more. Wheel zooms, dragging the background pans. Right: the selected
+    Centre: canvas with nodes and wires. Right-click (or double-click) the
+    background, or use Add node, for the add menu (categories, icons in the
+    category hue). Drag nodes to move them, drag from an output port (right
+    side) to an input port (left side) to connect - an input takes one wire, a
+    new one replaces it - click a wire or node and press Delete to remove it,
+    right-click a node or wire for more. Node outlines use the category hue. Wheel zooms, dragging the background pans. Right: the selected
     node's settings (the same inspector as the Voice view).
 
     Edits are LIVE: after each change the graph is checked (GraphRules) and, if
     it has no errors, applied with a click-free swap (nodes keep their state).
     While it has errors the previous working graph keeps playing and the
     problem is shown. Undo / Redo (Ctrl+Z / Ctrl+Y) cover structure, moves,
-    switching nodes on/off, templates and imports. Templates, JSON import and
-    export are in the toolbar.
+    switching nodes on/off, templates, New (clear / simple chain) and imports.
+    Add node, New, templates, JSON import and export are in the toolbar.
 
     Message thread only.
 */
-class GraphEditor final : public juce::Component,
-                          public juce::DragAndDropContainer
+class GraphEditor final : public juce::Component
 {
 public:
     GraphEditor (AudioEngine& engine, DialogHost& dialogs);
@@ -58,6 +57,12 @@ public:
     GraphDocument& getDocument() noexcept { return doc; }
     /** Applies a template like the toolbar menu (undoable). */
     void loadTemplate (const std::string& templateId);
+    /** "New > Clear": replaces the graph with Microphone -> Output (undoable). */
+    void clearGraph();
+    /** The toolbar's New: asks Clear / Simple chain / Cancel. */
+    void newGraph();
+    /** Screenshots: a static rendering of the add-node menu with `openCategory`'s submenu open. */
+    static std::unique_ptr<juce::Component> createAddMenuPreview (const juce::String& openCategory);
     /** Shows a rubber-band connection from (node, output port) to a canvas point (screenshots). */
     void previewConnection (const std::string& node, int port, juce::Point<float> to);
     /** Checks the document and applies it if it has no errors (after any edit). */
@@ -85,12 +90,13 @@ private:
     std::vector<GraphIssue> issues;
     juce::String applyError;          // engine refused (rare)
     std::set<std::string> selection;
-    int paletteAdds = 0;
+    int addCount = 0;
 
     std::unique_ptr<Canvas> canvas;
-    std::unique_ptr<CatalogueBrowser> palette;
     std::unique_ptr<EffectInspector> inspector;
-    Card paletteCard { "Nodes" }, inspectorCard { "Node" };
+    Card inspectorCard { "Node" };
+    PushButton addButton { "Add node", PushButton::Kind::primary, Icon::plus };
+    PushButton newButton { "New", PushButton::Kind::ghost, Icon::edit };
     PushButton undoButton { "Undo", PushButton::Kind::ghost, Icon::reset };
     PushButton redoButton { "Redo", PushButton::Kind::ghost };
     PushButton templatesButton { "Templates", PushButton::Kind::neutral, Icon::layers };
@@ -105,6 +111,7 @@ private:
     PushButton deleteButton { "Delete", PushButton::Kind::danger, Icon::trash };
     std::unique_ptr<juce::FileChooser> chooser;
     std::string inspectedId;
+    juce::String lastStatus;
 };
 
 } // namespace vc::ui

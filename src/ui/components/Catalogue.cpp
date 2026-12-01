@@ -19,6 +19,7 @@ Icon iconForNodeType (const std::string& type)
     if (type == "delay" || type == "delay_comp" || type == "reverb" || type == "offset") return Icon::clock;
     if (type == "gain" || type == "monitor_send") return Icon::headphones;
     if (type == "chorus") return Icon::loop;
+    if (type == "noise_reduction") return Icon::denoise;
     if (type == "distortion" || type == "bitcrusher" || type == "robot") return Icon::waveform;
     return Icon::graph;
 }
@@ -39,7 +40,7 @@ std::vector<CatalogueEntry> catalogueEntries (const NodeRegistry& registry, bool
         e.icon = iconForNodeType (info->typeId);
         if (! info->available)
             e.note = "coming soon";
-        else if (info->typeId == "pitch_shift")
+        else if (info->typeId == "pitch_shift" || info->typeId == "noise_reduction")
             e.note = "adds latency";
         out.push_back (e);
     }
@@ -161,7 +162,7 @@ void CatalogueBrowser::paintListBoxItem (int row, juce::Graphics& g, int w, int 
     auto top = r.removeFromTop (h / 2);
     g.setFont (th.small());
     const auto tag = e.category + (e.note.isNotEmpty() ? "  |  " + e.note : juce::String());
-    // Narrow lists (the Graph palette) drop the tag; the category chips filter instead.
+    // Narrow lists drop the tag; the category chips filter instead.
     if (w >= 300 || e.note.isNotEmpty())
     {
         const auto shown = w >= 300 ? tag : e.note;

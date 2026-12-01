@@ -101,11 +101,13 @@ private:
 };
 
 /**
-    Time offset: a plain delay of 0-250 ms with no feedback (doubling, slapback,
+    Time offset: a plain delay of 0-2000 ms with no feedback (doubling, slapback,
     manual alignment). The delay is CREATIVE (getCreativeDelaySamples), so it is
     never counted as latency and never compensated. Changing the time crossfades
     between the old and new read positions (no clicks, also to and from 0 ms).
-    Bypassable; after a bypass the delay line starts empty (no stale audio).
+    Bypassable; after a bypass the delay line starts empty (no stale audio):
+    "empty" is O(1) - samples older than the restart read as silence - because
+    zeroing a 2 s line on the audio thread would cost MBs of writes.
 */
 class OffsetNode final : public IAudioNode
 {
@@ -128,13 +130,14 @@ public:
     void process (const std::vector<AudioView>& inputs, std::vector<AudioView>& outputs, int n) noexcept override;
 
     enum Param { timeMs };
-    static constexpr float kMaxMs = 250.0f;
+    static constexpr float kMaxMs = 2000.0f;
 
 private:
     int targetSamples() const noexcept;
     double sr = 48000.0;
     std::vector<float> line;    // kGraphChannels * capacity
     int capacity = 0, writePos = 0;
+    int valid = 0;              // samples written since the last (O(1)) clear, <= capacity
     int delay = 0, prevDelay = 0, fadePos = 0;
     long long silentAge = 1LL << 40;
     mutable std::atomic<bool> skipped { false };
