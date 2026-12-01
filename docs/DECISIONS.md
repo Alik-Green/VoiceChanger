@@ -462,4 +462,77 @@ the taps' phase relation drifts, so the sum swelled and cancelled at the grain r
   graph editor work on the channel picked in the Graph view. Channels persist in
   `channels.json` (schema 1) next to `graph.json`, which stays `out_1`'s graph (older versions
   keep working).
-- **Not done (owner's decision):** assigning running apps to channels.
+- Assigning running apps to channels was first declined, then wanted after all: see D32.
+
+## D31. Standalone graphs, saved automatically
+
+- **Graphs are My Library entries** (`library.json`, unchanged schema 2). Every channel *runs*
+  one (`Channel::libraryVoice`), and several channels can run the same graph. The graph editor
+  has no input / output modes any more: its row picks which graph is edited and shows where it
+  runs (**Use on...** assigns it). The Mixer's channel list picks each channel's graph.
+- **Autosave.** Once a second (`AudioEngine::autosaveEdited`, in `tick()`), and at once before
+  switching graph, channel or voice, the edited graph's snapshot (without the Mute switch) is
+  compared with what was last saved. A user graph is updated in place. A starter is a read-only
+  template, so its first edit becomes a new entry "My <name>" ("My voice" / "<channel> graph"
+  for unsaved graphs), the channel switches to it and a toast says so. **Save as** copies to a
+  new name and continues on the copy. There is no "Modified" state, no Save button and no
+  "discard changes?" question; Ctrl+S saves at once. Undo stays per editing session.
+- **Follow.** Other channels running a changed user graph re-apply it within a second
+  (`followLibrary`), keeping their own mixer / limiter values.
+- **Offline editing.** A graph no channel runs is edited on a private runtime (`scratch`, empty
+  `NodeContext`: its triggers can't act) that the audio thread never touches; the message thread
+  pumps a few silent blocks after each change so parameter values and the plan settle. The editor
+  says "Not running on any channel". Assigning it to a channel continues the edit live there.
+- **Soundboard row gone from the Mixer.** Pads are mixed per channel by the graph (Soundboard
+  node / Play Sound sends, D30); the Mixer shows the channel list instead.
+- Hotkeys: voice hotkeys assign to `out_1`; the edited graph is autosaved first, so nothing is
+  lost (it used to be kept as "<name> (unsaved)").
+
+## D32. Input sends and apps as input channels (like SteelSeries Sonar)
+
+- **Sends.** An input channel can be mixed into any output channel after that output's graph
+  (`Channel::sendMask`, one bit per output slot, read by the audio thread; summed before the
+  output's bridge / device). This is Sonar's model: Game / Chat / Media channels mixed into your
+  headphones and your stream. The main microphone is still heard through the Microphone node.
+- **How Sonar does it:** its channels are virtual playback *devices* (a driver), and it moves each
+  app to one with Windows' per-app output device setting (the hidden `IAudioPolicyConfig`
+  interface that Settings > Volume mixer and EarTrumpet use). We can't create devices (that needs
+  a signed kernel driver), so the app's sound is **captured** instead: WASAPI process loopback
+  (`ActivateAudioInterfaceAsync` with `AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK`, include the
+  process tree, Windows 10 2004+) records one app and its child processes on whatever device it
+  plays. `ChannelInput` treats a device named `app:<exe>` as such a source; packets go through the
+  same `MonitorBridge` as a device (the capture has its own clock). An app that isn't running is
+  retried every few seconds and picked up when it starts; a quiet app sends no packets (not an
+  error).
+- **Not heard twice.** "Mute app in Windows" (on by default for app channels) mutes the app's
+  sessions in the Windows volume mixer (`ISimpleAudioVolume`); process loopback still records a
+  muted app (tested by OBS users). It is re-applied every 2 s (new sessions start unmuted) and
+  undone when switched off, when the source changes, when the channel is removed and on exit. As
+  an alternative the row menu can move the app itself to another device with the
+  `IAudioPolicyConfig` per-app default (Sonar's mechanism; EarTrumpet's interface layout, 21H2+
+  and downlevel IIDs).
+- `channels.json` gains optional `sends` and `muteApp` per input channel (schema stays 1).
+- Not done: per-app capture on Windows older than 10 2004 (the menu says so).
+
+## D33. The virtual microphone's name
+
+- A microphone called "VoiceChanger Mic" out of the box would need our own audio driver: a
+  kernel-mode (WDM/AVStream) driver that must be EV-signed and attested by Microsoft. That can't
+  be built or signed in this project's CI, and an unsigned / test-signed driver needs test mode.
+  Open-source virtual drivers exist but are beta and test-signed only.
+- Instead the app keeps using VB-CABLE and **renames its recording endpoint**, which is what
+  Windows' own Sound settings > Rename does: `PKEY_Device_DeviceDesc` in the endpoint's property
+  store. Discord, OBS and games then list "VoiceChanger Mic (VB-Audio Virtual Cable)". Writing it
+  needs administrator rights, so the app starts itself elevated with `--rename-endpoint <id>
+  <name>` (one UAC prompt), which writes the name and exits. The original name is remembered in
+  `virtual-mic.json` to restore it.
+- The Mixer shows the routing on the main output's row: "plays into CABLE Input; in Discord, OBS
+  or games choose <recording side> as the microphone", or that the output is not a virtual cable.
+  The cable's recording side is found by its device interface name (exactly one match, else none).
+
+## D34. System tray
+
+- Closing the window hides it and keeps the app (and the voice) running in the tray
+  (`juce::SystemTrayIconComponent`, icon drawn in code). Click = open; right-click = Open, Mute
+  mic, Bypass effects, Quit. A notice explains it the first time. Settings > General >
+  "Keep running in the system tray" turns it off (then closing quits).

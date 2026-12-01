@@ -248,8 +248,10 @@ void VoicePanel::refresh()
         effects = engine.getVoiceEffects();
     }
     // Another channel's graph is being edited (picked in the Graph view): say whose.
-    const auto channel = engine.getEditChannel();
-    const juce::String whose = channel == "out_1" ? juce::String() : " - " + engine.getChannelName (channel);
+    const auto channel = engine.getEditChannelOrEmpty();
+    const juce::String whose = channel == "out_1" ? juce::String()
+                             : channel.empty()    ? juce::String (" - not running on a channel")
+                                                  : " - " + engine.getChannelName (channel);
     if (wasCustom != customMode || addButton.getButtonText().isEmpty() || whose != shownChannel)
     {
         shownChannel = whose;

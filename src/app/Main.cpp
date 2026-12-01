@@ -20,10 +20,14 @@
 //   VoiceChanger.exe --screenshot <dir>
 //                                 renders every workspace/theme offscreen to PNGs
 //                                 (UI review; opens no audio device, saves nothing)
+//   VoiceChanger.exe --rename-endpoint <id> <name>
+//                                 (started elevated by the app) renames the virtual
+//                                 cable's recording side, exit 0 = renamed
 //   VoiceChanger.exe --help
 
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <juce_gui_extra/juce_gui_extra.h>
 
 #include "app/AudioEngine.h"
 #include "app/ConsoleOutput.h"
@@ -32,6 +36,7 @@
 #include "core/HotkeyBackend.h"
 #include "app/PlatformTuning.h"
 #include "app/SpeechModel.h"
+#include "app/VirtualMic.h"
 #include "graph/GraphTemplates.h"
 #include "core/SelfTest.h"
 #include "graph/GraphRuntime.h"
@@ -41,6 +46,7 @@
 #include "ui/panels/VoicePanel.h"
 #include "ui/panels/EffectInspector.h"
 #include "ui/panels/GraphEditor.h"
+#include "ui/panels/ChannelsPanel.h"
 #include "ui/theme/Theme.h"
 #include "ui/theme/VcLookAndFeel.h"
 #include "version.h"
@@ -81,7 +87,26 @@ public:
     void closeButtonPressed() override
     {
         content->setWindowState (getWindowStateAsString());
+        // Close = keep running in the system tray (the voice keeps working);
+        // Quit is in the tray menu. Off in Settings > General.
+        if (onCloseToTray && onCloseToTray())
+        {
+            setVisible (false);
+            return;
+        }
         juce::JUCEApplication::getInstance()->systemRequestedQuit();
+    }
+
+    /** Returns true if the window was hidden to the tray instead of quitting. */
+    std::function<bool()> onCloseToTray;
+    ui::MainComponent& getContent() noexcept { return *content; }
+
+    void showAgain()
+    {
+        if (isMinimised())
+            setMinimised (false);
+        setVisible (true);
+        toFront (true);
     }
 
     static constexpr int minWidth = 960, minHeight = 620;
@@ -99,6 +124,79 @@ private:
     }
 
     ui::MainComponent* content = nullptr;
+};
+
+/** The system tray icon: the app keeps running there when the window is
+    closed. Click = show the window; right-click = Open / Mute mic / Bypass /
+    Quit. */
+class TrayIcon final : public juce::SystemTrayIconComponent
+{
+public:
+    TrayIcon (AudioEngine& e, std::function<void()> show, std::function<void()> quitApp)
+        : engine (e), onShow (std::move (show)), onQuit (std::move (quitApp))
+    {
+        const auto image = drawIcon();
+        setIconImage (image, image);
+        setIconTooltip ("VoiceChanger");
+    }
+
+    static juce::Image drawIcon()
+    {
+        // A microphone in the accent colour on a dark disc (no icon file needed).
+        juce::Image img (juce::Image::ARGB, 64, 64, true);
+        juce::Graphics g (img);
+        g.setColour (juce::Colour (0xFF1B1F2A));
+        g.fillEllipse (2.0f, 2.0f, 60.0f, 60.0f);
+        g.setColour (juce::Colour (0xFF5B8CFF));
+        g.fillRoundedRectangle (24.0f, 12.0f, 16.0f, 26.0f, 8.0f);
+        juce::Path arc;
+        arc.addCentredArc (32.0f, 30.0f, 14.0f, 14.0f, 0.0f, juce::MathConstants<float>::pi * 0.5f,
+                           juce::MathConstants<float>::pi * 1.5f, true);
+        g.strokePath (arc, juce::PathStrokeType (4.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.fillRect (30.0f, 44.0f, 4.0f, 8.0f);
+        g.fillRoundedRectangle (22.0f, 50.0f, 20.0f, 4.0f, 2.0f);
+        return img;
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (! e.mods.isPopupMenu())
+        {
+            if (onShow)
+                onShow();
+            return;
+        }
+        juce::PopupMenu menu;
+        menu.addItem (1, "Open VoiceChanger");
+        menu.addSeparator();
+        menu.addItem (2, "Mute mic", true, engine.isMuted());
+        menu.addItem (3, "Bypass effects", true, engine.isBypassed());
+        menu.addSeparator();
+        menu.addItem (4, "Quit VoiceChanger");
+        // Windows: the tray menu needs the app in the foreground to close properly.
+        juce::Process::makeForegroundProcess();
+        menu.showMenuAsync (juce::PopupMenu::Options(), [this] (int r)
+        {
+            if (r == 1 && onShow)
+                onShow();
+            else if (r == 2)
+                engine.setMuted (! engine.isMuted());
+            else if (r == 3)
+                engine.setBypassed (! engine.isBypassed());
+            else if (r == 4 && onQuit)
+                onQuit();
+        });
+    }
+
+    void mouseDoubleClick (const juce::MouseEvent&) override
+    {
+        if (onShow)
+            onShow();
+    }
+
+private:
+    AudioEngine& engine;
+    std::function<void()> onShow, onQuit;
 };
 
 class VoiceChangerApplication final : public juce::JUCEApplication
@@ -131,6 +229,13 @@ public:
                             "  --diagnostics-live   open the audio devices for ~4 s and print a device/mic report\n"
                             "  --screenshot <dir>   render the UI offscreen to PNG files (no audio device)\n");
             finishHeadless (0);
+            return;
+        }
+
+        if (const int i = args.indexOf ("--rename-endpoint"); i >= 0)
+        {
+            // The elevated helper (VirtualMic.h): rename and exit, no window.
+            finishHeadless (vmic::runRenameCommand (args[i + 1].unquoted(), args[i + 2].unquoted()));
             return;
         }
 
@@ -221,11 +326,34 @@ public:
         engine->start();
         speechModel = app::installSpeechModelAsync();   // Keyword trigger (first run: unpacks ~10 MB)
         mainWindow = std::make_unique<MainWindow> (*engine, *lookAndFeel);
+        tray = std::make_unique<TrayIcon> (*engine, [this] { if (mainWindow != nullptr) mainWindow->showAgain(); },
+                                           [this] { quitting = true; systemRequestedQuit(); });
+        mainWindow->onCloseToTray = [this]
+        {
+            auto ui = engine->getUiSettings();
+            if (quitting || tray == nullptr || ! ui.closeToTray)
+                return false;
+            if (! ui.trayHintShown)
+            {
+                ui.trayHintShown = true;
+                mainWindow->getContent().applyUiSettings (ui, true);   // its copy of the settings too
+                tray->showInfoBubble ("VoiceChanger is still running",
+                                      "Your voice keeps working. Click the tray icon to open the window, right-click to quit.");
+            }
+            return true;
+        };
+    }
+
+    void anotherInstanceStarted (const juce::String&) override
+    {
+        if (mainWindow != nullptr)
+            mainWindow->showAgain();
     }
 
     void shutdown() override
     {
         diagnosticsRunner = nullptr;
+        tray = nullptr;
         mainWindow = nullptr;
         engine = nullptr;
         juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
@@ -256,6 +384,8 @@ private:
     };
 
     std::unique_ptr<DiagnosticsRunner> diagnosticsRunner;
+    std::unique_ptr<TrayIcon> tray;
+    bool quitting = false;
 
     /** Offscreen UI render for design review. Uses a throwaway graph file and
         preview mode (no settings are written, no device is opened). */
@@ -320,6 +450,16 @@ private:
             // The library shows a starter voice that's been changed ("Modified").
             previewEngine.getLibrary().setActiveId ("starter:deep_voice");
 
+            {
+                // The Mixer's virtual-mic line: a renamed VB-CABLE (no Windows calls).
+                vmic::Cable cable;
+                cable.found = true;
+                cable.playbackName = "CABLE Input (VB-Audio Virtual Cable)";
+                cable.recordingName = "VoiceChanger Mic (VB-Audio Virtual Cable)";
+                cable.recordingDesc = "VoiceChanger Mic";
+                cable.interfaceName = "VB-Audio Virtual Cable";
+                vmic::setPreview (cable);
+            }
             ui::MainComponent mc (previewEngine);
             mc.setPreviewMode (true);
             mc.setSize (1280, 800);
@@ -591,6 +731,71 @@ private:
                     ge->refresh();
                 }
 
+                // v0.5.0: standalone graphs (D31) with the graph row and the
+                // Graph menu, a switched-off node, Subtract, keyword
+                // diagnostics, an offline graph; the Mixer's channel list
+                // with an app input, sends and the virtual-mic routing (D32).
+                {
+                    previewEngine.setEditChannel ("out_1");
+                    ge->loadTemplate ("chain");
+                    auto& doc2 = ge->getDocument();
+                    const auto sub = doc2.addNode ("subtract", 0.0f, 0.0f);
+                    const auto fx = doc2.addNode ("pitch_shift", 0.0f, 0.0f);
+                    doc2.connect ({ "mic", 0 }, { fx, 0 });
+                    doc2.connect ({ fx, 0 }, { sub, 0 });
+                    doc2.connect ({ "mic", 0 }, { sub, 1 });
+                    doc2.connect ({ sub, 0 }, { "mixer", 0 });
+                    doc2.autoArrange (ui::metrics().graphNodeWidth + ui::metrics().graphGrid * 2.0f, ui::metrics().graphNodeHeight + ui::metrics().graphGrid * 2.0f);
+                    doc2.setBypassed (fx, true);
+                    ge->commit();
+                    ge->fitToView();
+                    previewEngine.renderPreviewBlock();
+                    ge->refresh();
+                    ge->selectNode (fx);
+                    save ("dark_graph_node_off");
+                    ge->selectNode (sub);
+                    save ("dark_graph_subtract");
+                    ge->loadTemplate ("keyword_sound");
+                    for (int i = 0; i < 40; ++i)
+                    {
+                        previewEngine.renderPreviewBlock();
+                        juce::Thread::sleep (50);
+                    }
+                    ge->refresh();
+                    ge->selectNode ("trig_keyword_1");
+                    save ("dark_graph_keyword_log");
+                    NodeGraph offline;
+                    offline.addNode (chain::mic, "input", 0.0f, 0.0f);
+                    offline.addNode ("reverb_1", "reverb", 220.0f, 0.0f);
+                    offline.addNode (chain::out, "output", 440.0f, 0.0f);
+                    offline.connect (chain::mic, 0, "reverb_1", 0);
+                    offline.connect ("reverb_1", 0, chain::out, 0);
+                    const auto offlineId = previewEngine.createGraph ("Cave echo", offline);
+                    ge->refresh();
+                    ge->fitToView();
+                    ge->selectNode ({});
+                    save ("dark_graph_offline");
+                    previewEngine.getLibrary().remove (offlineId);
+                    previewEngine.setEditChannel ("out_1");
+                    ge->refresh();
+
+                    const auto app = previewEngine.addChannel (true, "Spotify");
+                    previewEngine.setChannelDevice (app, AudioEngine::appSource ("Spotify.exe"));
+                    previewEngine.setChannelSend (app, "out_1", true);
+                    previewEngine.setChannelMuteApp (app, true);
+                    const auto phones = previewEngine.addChannel (false, "Headphones");
+                    previewEngine.setChannelSend (app, phones, true);
+                    if (auto* cp = mc.getChannelsPanel())
+                        cp->setPreview ({ "Spotify.exe", "Discord.exe", "chrome.exe" }, vmic::find ({}));
+                    mc.setWorkspace (ui::MainComponent::Workspace::mixer, false);
+                    if (auto* cp = mc.getChannelsPanel())
+                        cp->tick();
+                    save ("dark_mixer_channels");
+                    previewEngine.removeChannel (app);
+                    previewEngine.removeChannel (phones);
+                    mc.setWorkspace (ui::MainComponent::Workspace::graph, false);
+                }
+
                 // Tooltips, drawn the way the tooltip window draws them.
                 {
                     const juce::StringArray tips {
@@ -635,6 +840,7 @@ private:
             }
         }
         tempGraph.deleteFile();
+        vmic::setPreview (std::nullopt);
         juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("vc_shot_clips").deleteRecursively();
         juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
         return ok;

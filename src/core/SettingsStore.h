@@ -55,6 +55,8 @@ struct UiSettings
     juce::StringArray toolbar;              // ordered toolbar item ids; empty = default set
     double uiScale = 1.0;                   // 0.75 .. 2.0
     juce::String windowState;               // juce::DocumentWindow state string (size, position, maximised)
+    bool closeToTray = true;                // closing the window keeps the app running in the system tray
+    bool trayHintShown = false;             // the "still running in the tray" notice was shown once
 
     bool operator== (const UiSettings&) const = default;
 };

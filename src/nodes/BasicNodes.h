@@ -94,6 +94,29 @@ public:
 };
 
 /**
+    Subtract: out = A - (B gain) x B. Zero latency, in place on A. Typical
+    use: the same signal through effects on A and dry on B (the graph aligns
+    the branches' latency), so only what the effects changed is heard - a
+    "difference" listen. B gain 0 % passes A untouched (bit-exact).
+*/
+class SubtractNode final : public IAudioNode
+{
+public:
+    SubtractNode();
+    const char* getTypeId() const noexcept override { return "subtract"; }
+    int getNumInputPorts() const noexcept override { return 2; }
+    int getNumOutputPorts() const noexcept override { return 1; }
+    void prepare (double sampleRate, int maxBlockSize) override;
+    void reset() noexcept override;
+    void process (const std::vector<AudioView>& inputs, std::vector<AudioView>& outputs, int n) noexcept override;
+
+    enum Param { amount };
+
+private:
+    dsp::GainSmoother gainB;
+};
+
+/**
     Blend: A/B crossfade of two inputs, out = (1 - mix) * A + mix * B (smoothed,
     zero latency). In place on A. Mix 0 % passes A untouched (bit-exact).
     Typical use: dry voice on A, processed branch on B (wet/dry in a graph).

@@ -3,6 +3,7 @@
 #include <juce_audio_devices/juce_audio_devices.h>
 
 #include "monitor/MonitorBridge.h"
+#include "app/AppAudio.h"
 
 #include <atomic>
 #include <functional>
@@ -45,8 +46,14 @@ public:
     explicit ChannelInput (MonitorBridge& bridge, DeviceTypeFactory types = {});
     ~ChannelInput() override;
 
-    /** "" = no device chosen (the channel is silent). */
+    /** "" = no device chosen (the channel is silent). "app:<exe>" records
+        that app instead of a device (D32, Windows process loopback). */
     void setDevice (const juce::String& name);
+    /** App sources: keep the app's own sound muted in the Windows volume
+        mixer (re-applied every few seconds, undone when turned off, when the
+        source changes and on close). */
+    void setMuteApp (bool mute);
+    bool isAppSource() const noexcept { return device.startsWith ("app:"); }
     const juce::String& getDevice() const noexcept { return device; }
     /** Message thread, regularly: opens / watches / retries. `mainInput` is the
         main input device (opening it twice is refused), `mainRate` its rate. */
@@ -61,6 +68,15 @@ private:
     void audioDeviceAboutToStart (juce::AudioIODevice* device) override;
     void audioDeviceStopped() override;
     juce::String open (const juce::String& type, const juce::String& device, double mainRate);
+    void tickApp (double now, double mainRate);
+    juce::String appExe() const { return device.fromFirstOccurrenceOf ("app:", false, false); }
+    apps::ProcessCapture appCapture;
+    juce::String appOpen;          // exe being captured
+    bool muteApp = false;
+    juce::String mutedApp;         // exe whose sound we muted
+    double nextMuteCheck = 0.0;
+    std::uint32_t lastPackets = 0;
+    double lastPacketAt = 0.0;
     juce::String chooseTypeName();
 
     class Manager final : public juce::AudioDeviceManager

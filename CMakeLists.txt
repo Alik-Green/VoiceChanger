@@ -131,7 +131,8 @@ if(VC_BUILD_APP)
     juce::juce_events
     juce::juce_audio_devices
     juce::juce_graphics
-    juce::juce_gui_basics)
+    juce::juce_gui_basics
+    juce::juce_gui_extra)
 endif()
 
 target_link_libraries(vc_juce
@@ -254,6 +255,8 @@ if(VC_BUILD_APP)
     src/app/AudioEngine.cpp
     src/app/MonitorOutput.cpp
     src/app/ChannelInput.cpp
+    src/app/AppAudioPlatform.cpp
+    src/app/VirtualMic.cpp
     src/app/HotkeyBackendPlatform.cpp
     src/app/EngineSelfTest.cpp
     src/app/ConsoleOutput.cpp
@@ -279,6 +282,7 @@ if(VC_BUILD_APP)
     src/ui/panels/SettingsDialog.cpp
     src/ui/panels/VoicePanel.cpp
     src/ui/panels/LibraryStrip.cpp
+    src/ui/panels/ChannelsPanel.cpp
     src/ui/panels/SoundboardPanel.cpp
     src/ui/panels/EffectInspector.cpp
   )

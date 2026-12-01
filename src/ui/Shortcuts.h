@@ -22,7 +22,7 @@ inline const std::vector<ShortcutInfo>& inAppShortcuts()
         { "Ctrl+B", "Bypass effects on / off" },
         { "Ctrl+M", "Mute microphone on / off" },
         { "Ctrl+H", "Monitor (hear yourself) on / off" },
-        { "Ctrl+S", "Save the current voice to My Library" },
+        { "Ctrl+S", "Save now (every change is saved to My Library automatically)" },
         { "Ctrl+,", "Settings" },
         { "F1", "This list" },
     };

@@ -1092,6 +1092,42 @@ TEST (keyword_spotting_hears_the_word_and_ignores_others)
     useTestSpeechModel();
 }
 
+TEST (keyword_fires_every_time_the_word_is_repeated)
+{
+    // The user's report (0.4.0): "hello" worked the first time, not the next
+    // few. Three repeats, 1.5 s apart: three triggers, and every match the
+    // node saw is listed with a reason.
+    if (! speech::isAvailable())
+        return;
+    useTestSpeechModel();
+    auto speech16 = loadSpeech ("goforward.raw");
+    if (speech16.empty())
+        return;
+    const auto once = resample (speech16, 16000.0, 48000.0);
+    std::vector<float> x;
+    for (int i = 0; i < 3; ++i)
+    {
+        x.insert (x.end(), once.begin(), once.end());
+        x.insert (x.end(), (size_t) (1.5 * 48000.0), 0.0f);
+    }
+    const auto r = runKeyword ("forward", x);
+    std::printf ("    3 x \"forward\": %d trigger(s), %d turned down\n", r.triggers, r.rejected);
+    CHECK_EQ (r.triggers, 3);
+    const auto m = runKeyword ("meters", x);
+    CHECK_EQ (m.triggers, 3);
+
+    // Plain-language reasons.
+    KeywordTriggerNode::Match match;
+    match.verdict = speech::KeywordVerify::Verdict::tooShort;
+    match.details.seconds = 0.12;
+    match.details.minSeconds = 0.27;
+    CHECK (juce::String (KeywordTriggerNode::describe (match)).startsWith ("Too short: 0.12 s"));
+    match.verdict = speech::KeywordVerify::Verdict::lowScore;
+    match.score = -9.0;
+    match.threshold = -5.0;
+    CHECK (juce::String (KeywordTriggerNode::describe (match)).contains ("needs -5"));
+}
+
 TEST (keyword_ignores_noise_breath_clicks_and_hum)
 {
     using V = speech::KeywordVerify;

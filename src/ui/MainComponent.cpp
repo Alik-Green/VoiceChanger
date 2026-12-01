@@ -3,6 +3,7 @@
 #include "core/DeviceModePolicy.h"
 #include "core/Redact.h"
 #include "nodes/ParametricEqNode.h"
+#include "ui/panels/ChannelsPanel.h"
 #include "ui/panels/DevicePanel.h"
 #include "graph/VoiceChain.h"
 #include "ui/panels/GraphEditor.h"
@@ -91,66 +92,6 @@ public:
     std::function<void()> onOpen;
 };
 
-class MainComponent::SoundboardContent final : public juce::Component
-{
-public:
-    explicit SoundboardContent (SoundboardEngine& e) : engine (e)
-    {
-        empty.setBody ("No sounds yet. Open the soundboard to add MP3, WAV, FLAC, OGG or AIFF files. "
-                       "Sounds mix in with zero added mic latency.");
-        empty.setDashed (true);
-        addAndMakeVisible (empty);
-        open.onClick = [this] { if (onOpen) onOpen(); };
-        addAndMakeVisible (open);
-    }
-    void update()
-    {
-        const auto pads = engine.getPads();
-        const int shown = std::min ((int) pads.size(), maxTiles());
-        if (shown != tiles.size())
-        {
-            tiles.clear();
-            for (int i = 0; i < shown; ++i)
-            {
-                auto* t = tiles.add (new PadTile (i + 1));
-                t->setCompact (true);
-                t->onPlay = [this, i] { const auto p = engine.getPads(); if (i < (int) p.size()) engine.play (p[(size_t) i].settings.id); };
-                addAndMakeVisible (t);
-            }
-            resized();
-        }
-        for (int i = 0; i < shown; ++i)
-            tiles[i]->setInfo (pads[(size_t) i]);
-        empty.setVisible (pads.empty());
-    }
-    int maxTiles() const
-    {
-        const auto& m = metrics();
-        return std::max (1, (getWidth() - open.getIdealWidth() - m.space2) / (m.padMinWidth * 3 / 4 + m.space2));
-    }
-    void resized() override
-    {
-        const auto& m = metrics();
-        auto r = getLocalBounds();
-        open.setBounds (r.removeFromRight (open.getIdealWidth()).withSizeKeepingCentre (open.getIdealWidth(), m.rowHeight));
-        r.removeFromRight (m.space2);
-        empty.setBounds (r);
-        const int n = std::max (1, tiles.size());
-        const int w = std::min (m.padMinWidth, (r.getWidth() - (n - 1) * m.space2) / n);
-        const int h = std::min (r.getHeight(), m.padHeight);
-        for (auto* t : tiles)
-        {
-            t->setBounds (r.removeFromLeft (w).withSizeKeepingCentre (w, h));
-            r.removeFromLeft (m.space2);
-        }
-    }
-    SoundboardEngine& engine;
-    ClipBlock empty { "Soundboard", Role::trackSoundboard };
-    PushButton open { "Open soundboard", PushButton::Kind::ghost, Icon::grid };
-    juce::OwnedArray<PadTile> tiles;
-    std::function<void()> onOpen;
-};
-
 class MainComponent::OutputContent final : public juce::Component
 {
 public:
@@ -195,7 +136,6 @@ public:
 MainComponent::MainComponent (AudioEngine& e)
     : engine (e),
       micHeader ("Microphone", Icon::mic, Role::trackMic),
-      sbHeader ("Soundboard", Icon::grid, Role::trackSoundboard),
       outHeader ("Output", Icon::speaker, Role::trackOutput)
 {
     setOpaque (true);
@@ -277,31 +217,25 @@ MainComponent::MainComponent (AudioEngine& e)
             safe->refreshMicList();
         });
     };
-    sbContent = std::make_unique<SoundboardContent> (engine.getSoundboard());
-    sbContent->onOpen = [this] { setWorkspace (Workspace::soundboard); };
     outContent = std::make_unique<OutputContent>();
 
     micHeader.meter().setSource (&engine.getInputMeter());
-    sbHeader.meter().setSource (&engine.getSoundboardMeter());
     outHeader.meter().setSource (&engine.getOutputMeter());
     micHeader.setSubtitle ("Input level");
     micHeader.muteButton().setTooltip ("Mute the microphone (the soundboard still plays)");
-    sbHeader.setSubtitle ("Sound level");
     outHeader.setSubtitle ("Master level");
-    sbHeader.setShowMute (false);
     outHeader.setShowMute (false);
     micHeader.muteButton().onClick = [this] { engine.setMuted (micHeader.muteButton().getToggleState()); };
     bindFader (micHeader.fader(), "mic_db");
-    bindFader (sbHeader.fader(), "sb_db");
     bindFader (outHeader.fader(), "master_db");
     micHeader.setSelected (true);
 
     micRow = std::make_unique<TrackRow> (micHeader, *micContent);
-    sbRow = std::make_unique<TrackRow> (sbHeader, *sbContent);
     outRow = std::make_unique<TrackRow> (outHeader, *outContent);
     mixerPage.addAndMakeVisible (*micRow);
-    mixerPage.addAndMakeVisible (*sbRow);
     mixerPage.addAndMakeVisible (*outRow);
+    channelsPanel = std::make_unique<ChannelsPanel> (engine, dialogs);
+    mixerPage.addAndMakeVisible (*channelsPanel);
 
     // --- Voice workspace ---------------------------------------------------
     voicePanel = std::make_unique<VoicePanel> (engine, dialogs);
@@ -355,7 +289,14 @@ MainComponent::MainComponent (AudioEngine& e)
         updateTrackContent();
     };
     voicePanel->onOpenGraph = [this] { setWorkspace (Workspace::graph); };
-    graphView->onSave = [this] { voicePanel->saveToLibrary(); };
+    channelsPanel->onOpenGraph = [this] { setWorkspace (Workspace::graph); };
+    channelsPanel->onGraphChanged = [this]
+    {
+        voicePanel->voiceReplaced();
+        graphView->refresh();
+        updateTrackContent();
+    };
+    seenAutosaveNotes = engine.getAutosaveNoteCount();
     graphPage.addAndMakeVisible (*graphView);
 
     for (auto* page : { &mixerPage, &voicePage, &soundboardPage, &graphPage })
@@ -495,7 +436,7 @@ void MainComponent::setWorkspace (Workspace w, bool persist)
     if (w == Workspace::soundboard)
         soundboardPanel->tick();
     if (w == Workspace::mixer)
-        sbContent->update();
+        channelsPanel->tick();
     if (persist && ui.workspace != workspaceId (w))
     {
         ui.workspace = workspaceId (w);
@@ -653,7 +594,6 @@ void MainComponent::setPreviewMode (bool p)
         inMeter.setDemoLevels (-14.0f, -15.5f);
         outMeter.setDemoLevels (-9.0f, -10.0f);
         micHeader.meter().setDemoLevels (-14.0f, -15.5f);
-        sbHeader.meter().setDemoLevels (-100.0f, -100.0f);
         outHeader.meter().setDemoLevels (-9.0f, -10.0f);
         const auto st = currentStatus();
         updateStatus (st);
@@ -712,7 +652,7 @@ void MainComponent::timerCallback()
     updateStatus (s);
     logEvents (s);
 
-    for (auto* m : { &inMeter, &outMeter, &micHeader.meter(), &sbHeader.meter(), &outHeader.meter() })
+    for (auto* m : { &inMeter, &outMeter, &micHeader.meter(), &outHeader.meter() })
         m->tick();
 
     if (tickCount % 2 == 0)
@@ -720,8 +660,15 @@ void MainComponent::timerCallback()
         stopAllButton.setEnabled (engine.getSoundboard().isAnyPlaying());
         if (workspace == Workspace::soundboard)
             soundboardPanel->tick();
-        if (workspace == Workspace::mixer)
-            sbContent->update();
+        if (workspace == Workspace::mixer && tickCount % 6 == 0)
+            channelsPanel->tick();
+    }
+    if (engine.getAutosaveNoteCount() != seenAutosaveNotes)
+    {
+        // Autosave (D31) did something worth knowing: a starter's edit became "My <name>".
+        seenAutosaveNotes = engine.getAutosaveNoteCount();
+        const auto note = engine.getAutosaveNote();
+        toasts.show (note, note.startsWith ("My Library is full") ? ToastHost::Kind::warning : ToastHost::Kind::info);
     }
 
     if (++tickCount % 6 == 0)
@@ -1185,10 +1132,11 @@ void MainComponent::resized()
     {
         // Rows share the height (between the min and max row tokens).
         auto p = mixerPage.getLocalBounds();
-        const int rowH = juce::jlimit (m.trackRowMin, m.trackRowMax, p.getHeight() / 3);
+        const int rowH = juce::jlimit (m.trackRowMin, m.trackRowMax, p.getHeight() / 4);
         micRow->setBounds (p.removeFromTop (rowH));
-        sbRow->setBounds (p.removeFromTop (rowH));
         outRow->setBounds (p.removeFromTop (rowH));
+        p.removeFromTop (m.space2);
+        channelsPanel->setBounds (p);
     }
     // Voice
     voicePanel->setBounds (voicePage.getLocalBounds());
@@ -1238,9 +1186,14 @@ bool MainComponent::keyPressed (const juce::KeyPress& k)
         }
         if (code == 'S' || code == 's')
         {
-            if (workspace != Workspace::graph)   // the graph editor saves in place
-                setWorkspace (Workspace::voice);
-            voicePanel->saveToLibrary();
+            // Edits are saved automatically (D31); Ctrl+S saves at once and says so.
+            if (workspace == Workspace::graph)
+                graphView->saveNow();
+            else
+                voicePanel->saveToLibrary();
+            const auto* v = engine.getLibrary().find (engine.getEditGraph());
+            toasts.show (v != nullptr ? "Saved "" + v->name + "" (changes are saved automatically)" : juce::String ("Saved"),
+                         ToastHost::Kind::info);
             return true;
         }
         if (code == ',')

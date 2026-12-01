@@ -72,6 +72,8 @@ private:
         toolbarLabel { "Toolbar", TextLabel::Style::caps }, sizeLabel { "UI size", TextLabel::Style::caps },
         feedbackLabel { "Feedback", TextLabel::Style::caps };
     SegmentedControl sizeControl { { "90%", "100%", "125%", "150%" } };
+    TextLabel closeLabel { "Closing the window", TextLabel::Style::caps };
+    juce::ToggleButton closeToTray { "Keep running in the system tray (your voice keeps working)" };
     PushButton copyFeedback { "Copy feedback report", PushButton::Kind::neutral, Icon::copy };
     TextLabel feedbackHint { "Version, Windows, audio diagnostics, settings and recent warnings in one block, "
                              "with personal paths and names removed. Paste it into a GitHub issue or chat.",

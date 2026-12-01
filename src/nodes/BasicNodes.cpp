@@ -186,6 +186,47 @@ void AddNode::process (const std::vector<AudioView>& inputs, std::vector<AudioVi
 }
 
 //==============================================================================
+SubtractNode::SubtractNode()
+{
+    addParameter (ParamDescriptor::number ("amount", "B gain", 0.0f, 200.0f, 100.0f, 1.0f, "%"));
+}
+
+void SubtractNode::prepare (double sampleRate, int)
+{
+    gainB.prepare (sampleRate, 10.0);
+    reset();
+}
+
+void SubtractNode::reset() noexcept
+{
+    gainB.reset (-param (amount) * 0.01f);
+}
+
+void SubtractNode::process (const std::vector<AudioView>& inputs, std::vector<AudioView>& outputs, int n) noexcept
+{
+    // REAL-TIME CRITICAL
+    const auto& a = inputs[0];
+    const auto& b = inputs[1];
+    auto& out = outputs[0];
+    gainB.setTarget (-param (amount) * 0.01f);
+    out.copyFrom (a, n);   // no-op when in place
+    bool silent = a.silent;
+    if (! b.silent)
+    {
+        if (silent)
+            for (int c = 0; c < out.numChannels; ++c)
+                std::fill (out.channels[c], out.channels[c] + n, 0.0f);
+        gainB.addScaled (out.channels, b.channels, out.numChannels, n);
+        silent = silent && gainB.isZero();
+    }
+    else
+    {
+        gainB.advance (n);
+    }
+    out.silent = silent;
+}
+
+//==============================================================================
 BlendNode::BlendNode()
 {
     addParameter (ParamDescriptor::number ("mix", "Mix (A to B)", 0.0f, 100.0f, 50.0f, 1.0f, "%"));

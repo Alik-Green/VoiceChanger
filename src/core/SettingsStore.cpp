@@ -86,6 +86,8 @@ juce::var SettingsStore::toVar (const AppSettings& a)
     ui->setProperty ("toolbar", toolbar);
     ui->setProperty ("uiScale", a.ui.uiScale);
     ui->setProperty ("windowState", a.ui.windowState);
+    ui->setProperty ("closeToTray", a.ui.closeToTray);
+    ui->setProperty ("trayHintShown", a.ui.trayHintShown);
 
     const auto& l = a.lastOpened;
     auto* last = new juce::DynamicObject();
@@ -206,6 +208,8 @@ AppSettings SettingsStore::fromVar (const juce::var& v)
         u.workspace    = ui.getProperty ("workspace", u.workspace).toString();
         u.uiScale      = (double) ui.getProperty ("uiScale", u.uiScale);
         u.windowState  = ui.getProperty ("windowState", u.windowState).toString();
+        u.closeToTray  = (bool) ui.getProperty ("closeToTray", u.closeToTray);
+        u.trayHintShown = (bool) ui.getProperty ("trayHintShown", u.trayHintShown);
         if (! juce::StringArray { "mixer", "voice", "soundboard", "graph" }.contains (u.workspace))
             u.workspace = "mixer";
         if (auto* arr = ui.getProperty ("toolbar", {}).getArray())

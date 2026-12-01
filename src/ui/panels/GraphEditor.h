@@ -7,6 +7,7 @@
 #include "app/AudioEngine.h"
 #include "graph/GraphDocument.h"
 #include "graph/GraphRules.h"
+#include "ui/components/Chrome.h"
 #include "ui/components/Controls.h"
 #include "ui/components/Overlays.h"
 
@@ -34,7 +35,13 @@ class EffectInspector;
     While it has errors the previous working graph keeps playing and the
     problem is shown. Undo / Redo (Ctrl+Z / Ctrl+Y) cover structure, moves,
     switching nodes on/off, templates, New (clear / simple chain) and imports.
-    Add node, New, templates, JSON import and export are in the toolbar.
+    Everything else (Add node, New graph, templates, saved graphs, Save /
+    Save as, import, export, arrange, subgraphs) is in the Graph menu.
+
+    Graphs are standalone (D31): the row at the top picks which My Library
+    graph is edited and shows the channels that run it ("Use on..." assigns
+    it). Every edit is saved automatically; a graph no channel runs is edited
+    offline (not heard), which the row says.
 
     Message thread only.
 */
@@ -50,8 +57,12 @@ public:
 
     /** After the editor changed the running voice (other views refresh). */
     std::function<void()> onGraphChanged;
-    /** "Save voice" (stores the graph in My Library, like Ctrl+S). */
-    std::function<void()> onSave;
+    /** Ctrl+S / Graph > Save: saves now (edits are saved automatically anyway). */
+    void saveNow();
+    /** Graph > Save as: a copy under a new name, which is then edited. */
+    void saveAs();
+    /** Opens the Graph menu (screenshots: shows nothing offscreen). */
+    void showGraphMenu();
 
     // Screenshot / test hooks
     void selectNode (const std::string& id);
@@ -96,10 +107,11 @@ private:
         (or the middle of the view) and opens it. */
     void newEmptySubgraph (std::optional<juce::Point<float>> world = std::nullopt);
     // Channels (D30): one graph per input and output channel.
-    void updateChannels();
-    void switchChannel (const std::string& id);
-    void showAddChannelMenu();
-    void showChannelMenu();
+    /** The graph row: which graph, where it runs, saved state. */
+    void updateGraphRow();
+    void showUseOnMenu();
+    /** Asks for a name and creates a new My Library graph from `g`, then edits it. */
+    void createNamedGraph (const juce::String& suggested, const NodeGraph& g);
     void importGraph();
     void exportGraph();
     void addNodeAt (const std::string& type, juce::Point<float> world);
@@ -123,30 +135,22 @@ private:
     std::unique_ptr<Canvas> canvas;
     std::unique_ptr<EffectInspector> inspector;
     Card inspectorCard { "Node" };
-    PushButton addButton { "Add node", PushButton::Kind::primary, Icon::plus };
-    PushButton newButton { "New", PushButton::Kind::ghost, Icon::edit };
+    PushButton menuButton { "Graph", PushButton::Kind::primary, Icon::menu };
     PushButton undoButton { "Undo", PushButton::Kind::ghost, Icon::reset };
     PushButton redoButton { "Redo", PushButton::Kind::ghost };
-    PushButton templatesButton { "Templates", PushButton::Kind::neutral, Icon::layers };
-    PushButton importButton { "Import", PushButton::Kind::ghost, Icon::folder };
-    PushButton exportButton { "Export", PushButton::Kind::ghost, Icon::copy };
-    PushButton arrangeButton { "Arrange", PushButton::Kind::ghost, Icon::grid };
-    PushButton fitButton { "Fit", PushButton::Kind::ghost, Icon::search };
-    PushButton saveButton { "Save voice", PushButton::Kind::primary, Icon::star };
-    PushButton subgraphButton { "Subgraph", PushButton::Kind::ghost, Icon::subgraph };
-    TextLabel channelCaption { "Graph for", TextLabel::Style::secondary };
-    SegmentedControl channelTabs;
-    PushButton addChannelButton { "Add channel", PushButton::Kind::ghost, Icon::plus };
-    PushButton channelMenuButton { "Channel", PushButton::Kind::ghost, Icon::gear };
-    TextLabel channelStatus { {}, TextLabel::Style::small };
-    std::vector<std::string> channelIds;   // channelTabs order
-    std::string channelShown;              // the channel the document belongs to
-    std::uint64_t channelsKey = ~std::uint64_t {};
-    juce::String channelsStatusKey;
+    TextLabel graphCaption { "Graph", TextLabel::Style::secondary };
+    Dropdown graphBox;
+    PushButton useOnButton { "Use on...", PushButton::Kind::ghost, Icon::speaker };
+    PushButton saveAsButton { "Save as...", PushButton::Kind::ghost, Icon::star };
+    StatusChip saveState;
+    TextLabel runsOn { {}, TextLabel::Style::small };
+    std::uint64_t graphRowKey = ~std::uint64_t {};
+    juce::String graphRowText;
+    int seenAutosaveNotes = 0;
+    std::string channelShown;              // the channel the document belongs to ("graph_edit" = offline)
     TextLabel nodeTitle { {}, TextLabel::Style::body };
     TextLabel nodeInfo { {}, TextLabel::Style::small };
     PushButton bypassButton { "Switch off", PushButton::Kind::neutral, Icon::power };
-    PushButton deleteButton { "Delete", PushButton::Kind::danger, Icon::trash };
     std::unique_ptr<juce::FileChooser> chooser;
     std::string inspectedId;
     juce::String lastStatus;
@@ -171,6 +175,9 @@ private:
     void flushTextSettings();
     bool flushingText = false;
     std::unique_ptr<PushButton> fireButton, recordButton, openSubgraphButton;
+    /** Keyword trigger: the recent matches and why each did or didn't fire. */
+    std::unique_ptr<TextLabel> matchLog;
+    void updateMatchLog();
     std::string extrasFor;         // node id the extras were built for
     int extrasHeight = 0;
     bool recording = false;

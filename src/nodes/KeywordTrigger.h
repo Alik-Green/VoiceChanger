@@ -2,6 +2,7 @@
 
 #include "nodes/TriggerNodes.h"
 #include "dsp/StreamResampler.h"
+#include "nodes/KeywordVerify.h"
 
 #include <atomic>
 #include <cstdint>
@@ -59,9 +60,26 @@ public:
     Status getStatus() const noexcept { return (Status) status.load (std::memory_order_acquire); }
     /** Detections so far (tests). */
     int getDetections() const noexcept { return detections.load (std::memory_order_relaxed); }
-    /** Decoder matches the second check (KeywordVerify) turned down: too short,
-        not voiced or not louder than the background. */
+    /** Matches that were turned down: near misses (score under the
+        threshold), or the second check (KeywordVerify) said too short, not
+        voiced or not louder than the background. */
     int getRejected() const noexcept { return rejected.load (std::memory_order_relaxed); }
+    /** One match of the recogniser and what became of it (the inspector lists
+        the recent ones, so the user can see WHY a word didn't fire). */
+    struct Match
+    {
+        std::int64_t timeMs = 0;              // juce::Time::currentTimeMillis()
+        speech::KeywordVerify::Verdict verdict = speech::KeywordVerify::Verdict::accepted;
+        bool cooldown = false;                // accepted, but within Cooldown of the last fire
+        double score = 0.0, threshold = 0.0;  // log10 (keyword / phone loop), needed
+        speech::KeywordVerify::Details details;
+    };
+    static constexpr int kMaxMatches = 8;
+    /** Newest last. */
+    std::vector<Match> getRecentMatches() const;
+    /** Plain-language line for one match ("Too short: 0.15 s, a word this
+        long takes at least 0.27 s"). */
+    static std::string describe (const Match& m);
     /** Tests: block until the worker has decoded everything queued so far (or timeout). */
     bool waitUntilIdle (int timeoutMs) const;
 
@@ -95,13 +113,16 @@ private:
     std::atomic<bool> quit { false };
     std::atomic<bool> busy { false };
     std::atomic<std::uint32_t> dropped { 0 };
+    mutable std::mutex matchLock;
+    std::vector<Match> matches;   // newest last, at most kMaxMatches
+    void addMatch (const Match& m);
+    std::atomic<std::int64_t> lastFireMs { 0 };
     std::thread worker;
 
     // Audio thread.
     dsp::StreamResampler resampler;
     std::vector<float> resampled;
     int seenDetections = 0;
-    int samplesSinceFire = 1 << 30;
     PulseGenerator pulse;
 };
 

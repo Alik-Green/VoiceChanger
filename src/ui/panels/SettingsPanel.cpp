@@ -175,8 +175,16 @@ SettingsPanel::SettingsPanel (UiSettings initial) : settings (std::move (initial
     for (auto* c : std::initializer_list<juce::Component*> { &themeLabel, &accentLabel, &toolbarLabel, &themeControl,
                                                              &customSwatch, &picker, &customHint, &resetToolbar,
                                                              &sizeLabel, &sizeControl, &feedbackLabel, &copyFeedback,
-                                                             &feedbackHint })
+                                                             &feedbackHint, &closeLabel, &closeToTray })
         addAndMakeVisible (c);
+    closeToTray.setToggleState (settings.closeToTray, juce::dontSendNotification);
+    closeToTray.setTooltip ("On: closing the window hides it; the app stays in the tray (click its icon to open it, "
+                            "right-click > Quit to exit). Off: closing the window quits.");
+    closeToTray.onClick = [this]
+    {
+        settings.closeToTray = closeToTray.getToggleState();
+        emit();
+    };
 
     {
         int best = 1;
@@ -363,6 +371,9 @@ void SettingsPanel::resized()
 
     caption (sizeLabel, left);
     sizeControl.setBounds (left.removeFromTop (m.inputHeight + m.space1).withWidth (juce::jmin (left.getWidth(), sizeControl.getIdealWidth())));
+    left.removeFromTop (m.space5);
+    caption (closeLabel, left);
+    closeToTray.setBounds (left.removeFromTop (m.inputHeight));
 
     caption (toolbarLabel, r);
     for (auto* row : toolbarRows)

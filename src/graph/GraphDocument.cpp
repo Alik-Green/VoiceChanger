@@ -874,7 +874,7 @@ std::string GraphDocument::inputPortName (const std::string& type, int port)
 {
     if (type == "mixer")
         return port == 0 ? "Voice" : "Soundboard";
-    if (type == "add" || type == "blend")
+    if (type == "add" || type == "blend" || type == "subtract")
         return port == 0 ? "A" : "B";
     return {};
 }
