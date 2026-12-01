@@ -281,7 +281,7 @@ TEST (graph_json_round_trip)
     CHECK (back.has_value());
     if (back)
         CHECK (*back == g);
-    CHECK (json.contains ("\"schemaVersion\": 2") || json.contains ("\"schemaVersion\":2"));
+    CHECK (json.contains ("\"schemaVersion\": 3") || json.contains ("\"schemaVersion\":3"));
     CHECK (json.contains ("mixer:out0"));
 
     // Live values are captured by snapshotGraph().

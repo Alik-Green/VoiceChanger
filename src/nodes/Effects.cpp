@@ -135,7 +135,9 @@ void CompressorEffect::processEffect (float* const* ch, int nc, int n) noexcept
 DelayEffect::DelayEffect()
 {
     addParameter (ParamDescriptor::number ("time_ms", "Time", 1.0f, maxTimeMs, 250.0f, 1.0f, "ms").withCentre (500.0f));
-    addParameter (ParamDescriptor::number ("feedback", "Feedback", 0.0f, 95.0f, 35.0f, 1.0f, "%"));
+    // Default 0: ONE echo (D22). Repeats feed the echo back into the line;
+    // each repeat is that much quieter (35 % = about 4 audible repeats).
+    addParameter (ParamDescriptor::number ("feedback", "Repeats", 0.0f, 95.0f, 0.0f, 1.0f, "%"));
     addParameter (ParamDescriptor::number ("tone_hz", "Tone", 500.0f, 20000.0f, 6000.0f, 1.0f, "Hz").withLog());
     addParameter (ParamDescriptor::toggle ("ping_pong", "Ping-pong", false));
     addParameter (ParamDescriptor::number ("mix", "Mix", 0.0f, 100.0f, 35.0f, 1.0f, "%"));
@@ -343,13 +345,34 @@ DistortionEffect::DistortionEffect()
     addParameter (ParamDescriptor::number ("tone_hz", "Tone", 500.0f, 12000.0f, 5000.0f, 1.0f, "Hz").withLog());
     addParameter (ParamDescriptor::number ("output_db", "Output", -36.0f, 12.0f, -6.0f, 0.1f, "dB"));
     addParameter (ParamDescriptor::number ("mix", "Mix", 0.0f, 100.0f, 100.0f, 1.0f, "%"));
+    addParameter (ParamDescriptor::toggle ("antialias", "Anti-alias (adds 0.7 ms)", false));
+}
+
+void DistortionEffect::prepareEffect (double, int maxBlockSize)
+{
+    for (auto& o : os) o.prepare (maxBlockSize);
+    for (auto& d : dryDelay) d.prepare (dsp::Oversampler4x::kLatency + 4);
+    wet.assign ((size_t) maxBlockSize, 0.0f);
 }
 
 void DistortionEffect::clearState() noexcept
 {
     for (auto& t : tones) t.clear();
     for (auto& d : dc) d.clear();
+    for (auto& o : os) o.reset();
+    for (auto& d : dryDelay) d.clear();
 }
+
+namespace {
+inline float shapeSample (int type, float d, dsp::DcBlocker& dc) noexcept
+{
+    if (type == 1)
+        return std::clamp (d, -1.0f, 1.0f);
+    if (type == 2)
+        return dc.process (d > 0.0f ? 1.0f - std::exp (-d) : -0.6f * (1.0f - std::exp (d / 0.6f)));
+    return std::tanh (d);
+}
+} // namespace
 
 void DistortionEffect::processEffect (float* const* ch, int nc, int n) noexcept
 {
@@ -357,23 +380,37 @@ void DistortionEffect::processEffect (float* const* ch, int nc, int n) noexcept
     const float drive = dsp::dbToGain (param (DistortionEffect::drive));
     const float outGain = dsp::dbToGain (param (output));
     const float mix = pct (param (DistortionEffect::mix));
+    const bool aa = param (antiAlias) >= 0.5f && (int) wet.size() >= n;
+    if (aa != wasOversampling)
+    {
+        clearState();   // different rate inside: start the filters clean
+        wasOversampling = aa;
+    }
     for (auto& tn : tones)
-        tn.setCutoff (param (tone), sampleRate);
+        tn.setCutoff (param (tone), sampleRate * (aa ? dsp::Oversampler4x::kFactor : 1));
     for (int c = 0; c < nc; ++c)
     {
+        auto& tn = tones[(size_t) c];
+        auto& blocker = dc[(size_t) c];
+        if (! aa)
+        {
+            for (int i = 0; i < n; ++i)
+            {
+                const float x = ch[c][i];
+                const float y = tn.process (shapeSample (t, std::clamp (x * drive, -50.0f, 50.0f), blocker)) * outGain;
+                ch[c][i] = x * (1.0f - mix) + y * mix;
+            }
+            continue;
+        }
+        float* high = os[(size_t) c].up (ch[c], n);
+        for (int i = 0; i < n * dsp::Oversampler4x::kFactor; ++i)
+            high[i] = tn.process (shapeSample (t, std::clamp (high[i] * drive, -50.0f, 50.0f), blocker)) * outGain;
+        os[(size_t) c].down (high, wet.data(), n);
+        auto& dl = dryDelay[(size_t) c];
         for (int i = 0; i < n; ++i)
         {
-            const float x = ch[c][i];
-            const float d = std::clamp (x * drive, -50.0f, 50.0f);
-            float y;
-            if (t == 1)
-                y = std::clamp (d, -1.0f, 1.0f);
-            else if (t == 2)
-                y = dc[(size_t) c].process (d > 0.0f ? 1.0f - std::exp (-d) : -0.6f * (1.0f - std::exp (d / 0.6f)));
-            else
-                y = std::tanh (d);
-            y = tones[(size_t) c].process (y) * outGain;
-            ch[c][i] = x * (1.0f - mix) + y * mix;
+            dl.push (ch[c][i]);
+            ch[c][i] = dl.read (dsp::Oversampler4x::kLatency) * (1.0f - mix) + wet[(size_t) i] * mix;
         }
     }
 }
@@ -384,6 +421,22 @@ BitcrusherEffect::BitcrusherEffect()
     addParameter (ParamDescriptor::number ("bits", "Bits", 1.0f, 16.0f, 8.0f, 1.0f, "bit"));
     addParameter (ParamDescriptor::number ("downsample", "Downsample", 1.0f, 64.0f, 4.0f, 1.0f, "x").withCentre (8.0f));
     addParameter (ParamDescriptor::number ("mix", "Mix", 0.0f, 100.0f, 100.0f, 1.0f, "%"));
+    addParameter (ParamDescriptor::toggle ("antialias", "Anti-alias (adds 0.7 ms)", false));
+}
+
+void BitcrusherEffect::prepareEffect (double, int maxBlockSize)
+{
+    for (auto& o : os) o.prepare (maxBlockSize);
+    for (auto& d : dryDelay) d.prepare (dsp::Oversampler4x::kLatency + 4);
+    wet.assign ((size_t) maxBlockSize, 0.0f);
+}
+
+void BitcrusherEffect::clearState() noexcept
+{
+    held = {};
+    phase = 1.0;
+    for (auto& o : os) o.reset();
+    for (auto& d : dryDelay) d.clear();
 }
 
 void BitcrusherEffect::processEffect (float* const* ch, int nc, int n) noexcept
@@ -393,9 +446,38 @@ void BitcrusherEffect::processEffect (float* const* ch, int nc, int n) noexcept
     // sound doesn't change when Auto picks 96 kHz (a sample counter would halve
     // the effect). Phase accumulator, so non-integer ratios (44.1 kHz) work.
     const double factor = std::max (1.0, (double) std::lround (param (downsample)));
-    const double step = std::min (1.0, (48000.0 / factor) / sampleRate);
+    const bool aa = param (antiAlias) >= 0.5f && (int) wet.size() >= n;
+    if (aa != wasOversampling)
+    {
+        clearState();
+        wasOversampling = aa;
+    }
+    const int over = aa ? dsp::Oversampler4x::kFactor : 1;
+    const double step = std::min (1.0, (48000.0 / factor) / (sampleRate * over));
     const float mix = pct (param (BitcrusherEffect::mix));
-    for (int i = 0; i < n; ++i)
+    if (! aa)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            const bool take = phase >= 1.0;
+            if (take)
+                phase -= 1.0;
+            phase += step;
+            for (int c = 0; c < nc; ++c)
+            {
+                if (take)
+                    held[(size_t) c] = std::round (std::clamp (ch[c][i], -1.0f, 1.0f) * levels) / levels;
+                ch[c][i] = ch[c][i] * (1.0f - mix) + held[(size_t) c] * mix;
+            }
+        }
+        return;
+    }
+    // Oversampled: the same sample-and-hold clock, run at 4x, so the steps
+    // land between device samples and the images above Nyquist are filtered.
+    float* high[2] = { nullptr, nullptr };
+    for (int c = 0; c < nc; ++c)
+        high[c] = os[(size_t) c].up (ch[c], n);
+    for (int i = 0; i < n * over; ++i)
     {
         const bool take = phase >= 1.0;
         if (take)
@@ -404,8 +486,18 @@ void BitcrusherEffect::processEffect (float* const* ch, int nc, int n) noexcept
         for (int c = 0; c < nc; ++c)
         {
             if (take)
-                held[(size_t) c] = std::round (std::clamp (ch[c][i], -1.0f, 1.0f) * levels) / levels;
-            ch[c][i] = ch[c][i] * (1.0f - mix) + held[(size_t) c] * mix;
+                held[(size_t) c] = std::round (std::clamp (high[c][i], -1.0f, 1.0f) * levels) / levels;
+            high[c][i] = held[(size_t) c];
+        }
+    }
+    for (int c = 0; c < nc; ++c)
+    {
+        os[(size_t) c].down (high[c], wet.data(), n);
+        auto& dl = dryDelay[(size_t) c];
+        for (int i = 0; i < n; ++i)
+        {
+            dl.push (ch[c][i]);
+            ch[c][i] = dl.read (dsp::Oversampler4x::kLatency) * (1.0f - mix) + wet[(size_t) i] * mix;
         }
     }
 }

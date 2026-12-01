@@ -1,5 +1,6 @@
 #include "VoiceLibrary.h"
 
+#include "GraphPersistence.h"
 #include "GraphTemplates.h"
 
 #include "VoiceChain.h"
@@ -83,6 +84,17 @@ std::vector<NodeSpec> effectsFromVar (const juce::var& list)
 
 } // namespace
 
+namespace {
+VersionedJsonFile makeLibraryFile (const juce::File& f)
+{
+    return VersionedJsonFile (f, VoiceLibrary::schemaVersion, { { 1, [] (juce::DynamicObject& o)
+                                                                 {
+                                                                     juce::var v (&o);
+                                                                     resetLegacyDelayRepeats (v);
+                                                                 } } });
+}
+} // namespace
+
 //==============================================================================
 const std::vector<VoicePreset>& VoiceLibrary::starterPresets()
 {
@@ -119,14 +131,14 @@ juce::File VoiceLibrary::defaultFile()
 
 void VoiceLibrary::load()
 {
-    const auto l = VersionedJsonFile (file, schemaVersion).load();
+    const auto l = makeLibraryFile (file).load();
     if (l.valid)
         fromVar (l.data);
 }
 
 bool VoiceLibrary::save() const
 {
-    return VersionedJsonFile (file, schemaVersion).save (toVar());
+    return makeLibraryFile (file).save (toVar());
 }
 
 std::vector<const VoicePreset*> VoiceLibrary::all() const

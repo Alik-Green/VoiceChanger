@@ -3,9 +3,11 @@
 A low-latency desktop voice changer and soundboard for Windows, written in C++20 with
 [JUCE](https://juce.com) 8 and CMake.
 
-> **Status: Stage 2 complete (`v0.2.0`).** The microphone runs through a node graph inside the audio
-> callback with **zero added latency** when no latency-adding effect is on. There are 12 voice effects
-> (including a 4-mode pitch shifter and noise reduction), automatic device and rate selection with explained
+> **Status: Stage 3 (`v0.3.0`).** The microphone runs through a node graph inside the audio
+> callback with **zero added latency** when no latency-adding effect is on. There are 27 voice effects
+> (including a 4-mode pitch shifter, noise reduction and neural **voice isolation**), **triggers**
+> ("say a word / clap / go above a pitch → play a sound, mute, switch voice"), reusable
+> **subgraphs**, automatic device and rate selection with explained
 > fallbacks, a themeable UI (Dark, Light, High contrast; accent; UI size), and a one-click
 > feedback report, a soundboard (pads, trim, fades, loop, resampled to the device rate off the
 > audio thread), **My Library** with starter voices and an optional **monitor** output to hear
@@ -348,6 +350,9 @@ commercially, check for yourself.
   [`THIRD_PARTY_LICENSES.txt`](THIRD_PARTY_LICENSES.txt). Regenerate it with
   `scripts/gen_third_party_licenses.py`.
 - Signalsmith Stretch (pitch engine, Phase 4) and Signalsmith Linear are MIT-licensed.
+- RNNoise (voice isolation, `v0.3.0`) is BSD-3-Clause; PocketSphinx and its US-English model
+  (Keyword trigger) are under BSD-style licences. Both are built from pinned source archives
+  (`cmake/ThirdPartyVoice.cmake`). Speech recognition runs **on your PC**; no audio leaves it.
 
 ---
 
@@ -375,9 +380,33 @@ The live path is a small node graph, compiled into a flat plan for the audio thr
   ([D14](docs/DECISIONS.md)).
 
 Built-in node types: `input`, `output`, `eq`, `mixer`, `add`, `blend` (A/B crossfade), `offset`
-(Time offset: a plain delay, never compensated), `limiter`, the voice effects below, and
-`soundboard_source` (at most one per graph). A disabled "Neural Voice (coming soon)" entry is in
-the add menu.
+(Time offset: a plain delay, never compensated), `limiter`, the voice effects below,
+`soundboard_source` (at most one per graph), the trigger and action nodes, and subgraphs (below).
+A disabled "Neural Voice (coming soon)" entry is in the add menu.
+
+### Triggers and actions ("if this happens, then do that")
+
+Trigger wires (dashed) carry events instead of audio ([D23](docs/DECISIONS.md)). **Detectors**
+sit inline: audio passes through unchanged (zero latency) and a second output, *Trigger*, fires.
+
+| Detectors | Logic | Actions |
+|---|---|---|
+| Level, Pitch (above / below / between), Voice Activity (neural), Clap / Hit, **Sound Match** (sounds like a recorded or chosen reference), **Keyword** (offline speech recognition, English) | Button, Timer, Trigger Delay, Hold, Toggle, Every Nth, Chance, Cooldown, Logic (and / or / xor / not) | **Play Sound** (a soundboard pad: play, stop, play while on, stop all), **App Action** (mute, bypass, next / previous voice), **Show Message**, **Trigger Gate** and **Switch** (act on the audio, sample-accurate) |
+
+App actions run on the message thread (up to ~35 ms after the trigger); audio actions are
+sample-accurate. Templates: "Clap to play a sound", "Say a word to play a sound", "Robot when you
+squeak". The Keyword model (~5 MB) is embedded in the exe and unpacked once to
+`%APPDATA%/VoiceChanger/speech/` ([D26](docs/DECISIONS.md)).
+
+### Subgraphs
+
+Select nodes and press **Ctrl+G**: they become one **Subgraph** node whose inputs and outputs are
+the wires that crossed the selection. Double-click to open it (breadcrumbs / Esc to go back),
+Ctrl+Shift+G to expand it. Every instance shares one definition, so editing it changes them all;
+the add menu's **Subgraphs** has ready-made ones (Walkie-talkie, Giant, Alien, Clean-up, Scream
+detector) and the ones in the current graph. Inside, **Subgraph Input / Output** nodes are the
+ports (audio or trigger; ordered top to bottom). At run time subgraphs are flattened, so they
+cost nothing extra ([D24](docs/DECISIONS.md)).
 
 **One wire per input.** Connecting a second wire to an input replaces the old one (one undo
 step); to mix signals, use `add`, `blend` or the mixer. Graphs saved by earlier versions with
@@ -391,13 +420,19 @@ catalogue (node types with `isUserEffect`), and the same effects work in custom 
 is state-preserving (unchanged effects keep their instance and filter state). The global
 **Bypass** skips every effect without touching each effect's own on/off switch.
 
-Graph JSON (`schemaVersion` 2):
+Graph JSON (`schemaVersion` 3):
 
 ```json
-{"schemaVersion": 2,
- "nodes": [{"id": "eq_1", "type": "eq", "params": {"p1_on": 1, "p1_gain": 4.5}, "pos": [160, 0], "bypassed": false}],
- "connections": [{"from": "mic:out0", "to": "eq_1:in0"}, {"from": "eq_1:out0", "to": "mixer:in0"}]}
+{"schemaVersion": 3,
+ "nodes": [{"id": "eq_1", "type": "eq", "params": {"p1_on": 1, "p1_gain": 4.5}, "pos": [160, 0], "bypassed": false},
+           {"id": "trig_keyword_1", "type": "trig_keyword", "props": {"keyword": "banana"}, "pos": [320, 0]}],
+ "connections": [{"from": "mic:out0", "to": "eq_1:in0"}, {"from": "eq_1:out0", "to": "mixer:in0"}],
+ "subgraphs": [{"id": "sg_1", "name": "Radio", "nodes": [], "connections": []}]}
 ```
+
+Schema 3 (`v0.3.0`) added text properties (`props`) and subgraph definitions; v2 files load
+unchanged except that a Delay with the old default of 35 % repeats is reset to one echo
+([D22](docs/DECISIONS.md)).
 
 Schema 1 had fixed `in_eq` / `out_eq` nodes. The v1 → v2 migration keeps each one that had a
 band switched on as an Equalizer effect (`eq_1`, `eq_2`, in that order) and drops flat ones (they
@@ -411,15 +446,30 @@ empty soundboard.
 | Equalizer | 0 | 6 bands (HPF, low shelf, 3 peaks, high shelf); flat = skipped |
 | Gain | 0 | −60 to +36 dB (0 dB at the knob's centre) |
 | Noise Gate | 0 | threshold, attack, hold, release, range; 6 dB hysteresis (no chatter at the threshold) |
-| Noise Reduction | ~11 ms | steady background noise (fans, hiss, hum): STFT with a Wiener gain from a continuously learned noise floor; Reduction 0–40 dB, Threshold, Release, "Voice band only" (also cuts rumble below 100 Hz and hiss above 9 kHz). 511 samples at 44.1/48 kHz, 1023 at 88.2/96 kHz, 2047 at 192 kHz, **measured in CI** at every rate ([D20](docs/DECISIONS.md)) |
+| Noise Reduction | ~11 ms (Neural +20 ms) | **Method**: Spectral, Neural (RNNoise) or Both. Spectral: steady background noise (fans, hiss, hum): STFT with a Wiener gain from a continuously learned noise floor; Reduction 0–40 dB, Threshold, Release, "Voice band only" (also cuts rumble below 100 Hz and hiss above 9 kHz). 511 samples at 44.1/48 kHz, 1023 at 88.2/96 kHz, 2047 at 192 kHz, **measured in CI** at every rate ([D20](docs/DECISIONS.md)) |
 | Compressor | 0 | feed-forward, soft knee, **no lookahead**; make-up up to +36 dB |
-| Delay | 0 | **up to 10 s** (500 ms at the knob's centre), feedback ≤ 95 % (soft-clipped loop), tone, ping-pong. Creative delay = time |
+| Delay | 0 | **one echo** after Time, up to 10 s (500 ms at the knob's centre); **Repeats** 0–95 % (default 0, soft-clipped loop), tone, ping-pong. Creative delay = time |
 | Reverb | 0 | Freeverb-style (8 combs + 4 allpasses), pre-delay up to 500 ms, width |
 | Chorus / Flanger | 0 | creative delay 12 ms / 1 ms (part of the sound); rate 0.05–10 Hz; mode and depth changes glide (no click) |
-| Distortion | 0 | soft / hard / fuzz, **no oversampling** (oversampling adds latency; some aliasing at high drive) |
-| Bitcrusher | 0 | bits + sample-rate reduction (down to 1/64) |
+| Distortion | 0 (0.7 ms with Anti-alias) | soft / hard / fuzz; opt-in **Anti-alias** = 4x oversampling, 32 samples, aliasing −19 → −48 dB ([D27](docs/DECISIONS.md)) |
+| Bitcrusher | 0 (0.7 ms with Anti-alias) | bits + sample-rate reduction (down to 1/64); same Anti-alias option |
 | Robot | 0 | comb resonator (40–800 Hz, glides on change) + ring modulator |
-| Pitch Shift | per mode | Lowest latency 20 ms, Balanced 50 ms, Best quality 120 ms (Signalsmith Stretch), Fast (granular) 12 ms. Values at 48 kHz, **measured in CI** by cross-correlation and equal to the reported value |
+| Pitch Shift | per mode | Lowest latency 20 ms, Balanced 50 ms, Best quality 120 ms (Signalsmith Stretch), Fast (granular) 12 ms with pitch-synchronous splices ([D28](docs/DECISIONS.md)). Values at 48 kHz, **measured in CI** by cross-correlation and equal to the reported value |
+| Voice Isolation | 20 ms | RNNoise neural network: keeps speech, removes keyboard, clicks, fans, traffic, music. 959 samples at 48 kHz, measured in CI at every rate ([D25](docs/DECISIONS.md)) |
+| De-esser | 0 | turns down harsh S / SH only when they are loud |
+| Hum Remover | 0 | 50 / 60 Hz and harmonics (notches) + rumble filter |
+| Filter | 0 | low / high / band-pass, notch; resonance |
+| Tremolo / Auto-pan | 0 | volume wobble or left-right movement |
+| Vibrato | 0 | pitch wobble (short modulated delay, reported as creative delay) |
+| Phaser | 0 | allpass sweep |
+| Auto-wah | 0 | envelope-following band-pass |
+| Ring Modulator | 0 | Dalek / alien / bell |
+| Frequency Shifter | 0 | single-sideband shift by Hz (inharmonic) |
+| Vocoder | 0 | your words on a built-in synth carrier (8–32 IIR bands) |
+| Whisper | 0 | breathy, unvoiced (the vocoder with a noise carrier) |
+| Radio / Telephone | 0 | telephone, AM radio, walkie-talkie, megaphone, old record |
+| Stutter | 0 | glitchy slice repeats; a trigger input can fire it |
+| Stereo Width | 0 | width, pan, Haas widening |
 
 - `getLatencySamples()` is real processing latency (counted in the chain/plan latency).
   `getCreativeDelaySamples()` is delay that *is* the effect (echo time); it is shown separately
@@ -473,11 +523,12 @@ radii and spacing come from design tokens (`src/ui/theme/ThemeTokens.*`); nothin
   **Soundboard** (pads with waveforms; drop files or **Add sounds**; per pad: name, trim, fades,
   volume, restart / overlap / toggle, loop, colour; keys 1-9 and 0 play the first ten, Esc stops
   all) and **Graph** (node editor for the live voice: right-click, double-click or **Add node**
-  opens a menu with icons, recently used types first and one submenu per category; node
+  opens a menu with icons, **Search...** (also Ctrl+F) and one submenu per category; node
   outlines are coloured by category; drag to connect, undo/redo, **New** (Clear: Microphone →
   Output, or Simple chain; undoable), templates, JSON import/export, Save voice; edits apply
-  live; a graph with errors is not applied and the reason is shown on the canvas; see
-  [TESTING E3](docs/TESTING.md)).
+  live; a graph with errors is not applied and the reason is shown on the canvas; Shift+drag
+  marquee selection, Ctrl+C / X / V copy and paste between graphs, a minimap when the graph is
+  bigger than the view, knob drags as undo steps, subgraphs; see [TESTING E3, E6](docs/TESTING.md)).
 - **My Library** (top of the Voice view): starter voices (Clean, Deep Voice, Chipmunk, Subtle
   Shift, Off-pitch, and the graph voice Harmony; read-only, values untuned estimates) and your own
   voices (chains or graphs). "Modified" shows
@@ -508,6 +559,7 @@ files from older versions are migrated on load (a one-time `.v<N>.bak` copy is k
 | 2 (done, `v0.1.0-alpha.1`) | Graph core: `IAudioNode`, `NodeGraph`, compiled plan, registry, JSON, branching test |
 | 3 (done) | Parametric EQ UI (curve + bands), graph values persisted |
 | 4 (done) | Pitch Shift (Signalsmith Stretch) with latency/quality modes |
+| Stage 3 (`v0.3.0`) | Delay plays once, voice isolation (RNNoise), 15 new effects, triggers and actions (keyword, sound match, pitch, clap, ...), subgraphs, graph editor search / marquee / copy-paste / minimap / knob undo, anti-alias, pitch-synchronous granular, pad-editor hotkeys, "use a larger buffer" offer |
 | Stage 2 (done, `v0.2.0`) | Effects (`v0.2.0-alpha.1`), devices (`alpha.2`), design system (`alpha.3`), pitch worst case (`alpha.4`), soundboard + My Library + catalogue (`alpha.5`), monitor output (`alpha.6`), graph engine + editor (`alpha.7`), global hotkeys (`alpha.8`), audit + Noise Reduction + graph editor polish (`v0.2.0`). Next ideas in [docs/TODO.md](docs/TODO.md) |
 
 Ideas for later, such as multi-channel routing and per-app input channels, are in

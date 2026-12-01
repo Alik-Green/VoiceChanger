@@ -16,6 +16,9 @@ class SoundboardEngine;
 struct NodeContext
 {
     SoundboardEngine* soundboard = nullptr;
+    /** Where trigger action nodes send app actions (play a pad, mute...).
+        Null in tests and probes: the actions are then counted but not sent. */
+    AppActionQueue* actions = nullptr;
 };
 
 /** Registration record for a node type. */
@@ -23,7 +26,7 @@ struct NodeTypeInfo
 {
     std::string typeId;            // stable string id used in JSON
     std::string displayName;
-    std::string category;          // "IO", "EQ", "Effect", "Mix", "Dynamics", "Source", "Internal"
+    std::string category;          // "IO", "EQ", "Effect", "Mix", "Dynamics", "Source", "Trigger", "Action", "Subgraph", "Internal"
     std::string description;
     bool isUserEffect = false;     // shows in the effect catalogue
     bool available = true;         // false = visible but disabled (e.g. "coming soon")

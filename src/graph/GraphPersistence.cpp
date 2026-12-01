@@ -38,9 +38,39 @@ void migrateV1ToV2 (juce::DynamicObject& o)
 
 VersionedJsonFile makeFile (const juce::File& file)
 {
-    return VersionedJsonFile (file, NodeGraph::schemaVersion, { { 1, migrateV1ToV2 } });
+    return VersionedJsonFile (file, NodeGraph::schemaVersion, { { 1, migrateV1ToV2 },
+                                                                   // v3 (0.3.0) adds optional "props" and
+                                                                   // "subgraphs"; the Delay's old default
+                                                                   // repeats are reset (D22).
+                                                                   { 2, [] (juce::DynamicObject& o)
+                                                                     {
+                                                                         juce::var v (&o);
+                                                                         resetLegacyDelayRepeats (v);
+                                                                     } } });
 }
 } // namespace
+
+void resetLegacyDelayRepeats (juce::var& v)
+{
+    if (auto* arr = v.getArray())
+    {
+        for (auto& item : *arr)
+            resetLegacyDelayRepeats (item);
+        return;
+    }
+    auto* o = v.getDynamicObject();
+    if (o == nullptr)
+        return;
+    if (o->getProperty ("type").toString() == "delay")
+        if (auto* p = o->getProperty ("params").getDynamicObject(); p != nullptr && p->hasProperty ("feedback"))
+            if (std::abs ((double) p->getProperty ("feedback") - 35.0) < 1.0e-3)
+                p->setProperty ("feedback", 0.0);
+    for (auto& prop : o->getProperties())
+    {
+        auto child = prop.value;   // shares the referenced object / array
+        resetLegacyDelayRepeats (child);
+    }
+}
 
 juce::File GraphPersistence::defaultFile()
 {

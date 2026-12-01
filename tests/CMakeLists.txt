@@ -13,10 +13,18 @@ add_executable(vc_tests
   test_monitor.cpp
   test_graph_engine.cpp
   test_hotkeys.cpp
+  test_triggers.cpp
 )
 target_link_libraries(vc_tests PRIVATE VoiceChanger::vc_core)
 target_include_directories(vc_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(vc_tests PRIVATE VC_TEST_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+if(VC_ENABLE_SPEECH)
+  # The en-us model and PocketSphinx's own recordings ("go forward ten
+  # meters") come from the pinned PocketSphinx archive - nothing is copied
+  # into this repository.
+  target_compile_definitions(vc_tests PRIVATE VC_SPEECH_MODEL_DIR="${VC_SPEECH_MODEL_DIR}"
+                                              VC_SPEECH_TEST_DATA="${pocketsphinx_SOURCE_DIR}/test/data")
+endif()
 
 # Register each test case separately with CTest. The list is kept here (rather
 # than discovered at build time) so `ctest -N` works right after configure.
@@ -56,6 +64,7 @@ set(VC_TEST_CASES
   effects_survive_nan_inf_and_extreme_parameter_fuzz
   effect_bypass_is_crossfaded_then_skipped_and_tails_ring_out
   pitch_shift_latency_measured_equals_reported_in_every_mode
+  granular_pitch_has_little_grain_wobble
   pitch_shift_moves_the_pitch
   tier_a_voice_with_every_zero_latency_effect_has_zero_latency
   compressor_gain_computer_and_gate_behave
@@ -84,6 +93,7 @@ set(VC_TEST_CASES
   library_user_voices_add_rename_duplicate_remove_and_protect_starters
   library_same_effects_ignores_ids_and_default_values
   library_json_round_trip_graph_voices_and_hostile_input
+  old_files_reset_the_delays_previous_default_repeats
   monitor_bridge_tracks_clock_drift_without_underruns
   monitor_bridge_converts_other_monitor_rates
   monitor_bridge_recovers_from_stalls_jitter_and_restarts
@@ -138,6 +148,27 @@ set(VC_TEST_CASES
   graph_document_edits_undo_redo_and_gestures
   graph_document_import_export_and_arrange
   voice_adjustable_nodes_cover_branches
+  delay_default_plays_one_echo_and_repeats_are_opt_in
+  new_effects_are_bounded_and_change_the_sound
+  new_effects_do_not_allocate_on_the_audio_thread
+  voice_isolation_latency_measured_equals_reported_at_every_rate
+  voice_isolation_removes_noise_and_keeps_speech
+  noise_reduction_method_changes_latency_and_stays_finite
+  rnnoise_stream_never_underruns_with_odd_blocks
+  anti_alias_oversampling_reports_its_latency_and_reduces_aliasing
+  dsp_resampler_pitch_detector_and_mfcc_behave
+  trigger_wires_route_events_through_the_plan
+  detectors_fire_on_level_pitch_onset_and_voice
+  trigger_logic_nodes_shape_events
+  action_nodes_send_app_actions_and_audio_actions_act_sample_accurately
+  sound_match_finds_the_reference_in_speech
+  keyword_spotting_hears_the_word_and_ignores_others
+  subgraphs_flatten_run_share_values_and_round_trip
+  graph_v2_files_load_into_schema_v3
+  trigger_and_action_nodes_survive_fuzz
+  graph_document_collapses_edits_and_expands_subgraphs
+  graph_document_parameter_drags_are_single_undo_steps
+  templates_use_real_parameters_and_copy_paste_works_between_graphs
 )
 
 foreach(test_case IN LISTS VC_TEST_CASES)

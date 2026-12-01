@@ -113,6 +113,10 @@ public:
         NO stream and writes nothing. Call instead of start(). */
     LatencyReportData diagnoseWithoutOpening();
     void setBufferSize (int samples);   // disables auto-tuning
+    /** The size to offer after dropouts / overload: the smallest available
+        buffer at least twice the current one (else the next larger), 0 if
+        there is none or no device is open. */
+    int getLargerBufferSize();
     void setAutoBufferSize (bool shouldAutoTune);
     bool isAutoBufferSize() const noexcept { return settings.autoBufferSize; }
 
@@ -199,6 +203,14 @@ public:
     juce::String runHotkeyAction (const hotkeys::Binding& b);
     /** After a hotkey action ran (message thread): refresh the UI, show `what`. */
     std::function<void (const hotkeys::Binding&, const juce::String& what)> onHotkeyAction;
+    /** After graph trigger actions ran (D23, message thread, at most once per
+        tick): `what` describes the last one ("Sound: Airhorn", or a Notify
+        message). */
+    std::function<void (const juce::String& what)> onTriggerAction;
+    /** Runs one trigger action now (tick() does this for the graph's queue). */
+    juce::String runTriggerAction (const AppAction& a);
+    /** Actions the graph sent but the queue couldn't hold (diagnostics). */
+    int getDroppedTriggerActions() const noexcept { return actionQueue.getDropped(); }
 
     /** The live voice differs from the active My Library voice (or isn't saved). */
     bool isVoiceModified() const;
@@ -224,6 +236,8 @@ public:
 
     /** UI timer duration (ms), for the diagnostics' "UI thread" line. */
     void noteUiFrame (double ms) noexcept;
+    /** Duration of the last tick() (the UI frame subtracts it: tick time is reported separately). */
+    double getLastTickMs() const noexcept { return lastTickMs; }
 
 private:
     // juce::AudioIODeviceCallback (audio thread)
@@ -302,6 +316,8 @@ private:
     void applyBypassToEffects();
 
     SoundboardEngine soundboard;   // before `graph`: its soundboard node points here
+    AppActionQueue actionQueue;    // before `graph`: trigger action nodes push here (audio thread)
+    void drainTriggerActions();
     VoiceLibrary library;
     std::uint64_t savedLibraryChange = 0;
     juce::File soundboardFile;
@@ -349,9 +365,13 @@ private:
     {
         juce::String time, what, result;
         double ms = 0.0;
+        juce::String breakdown;          // close / driver open / check (openExactly only)
     };
+    juce::String lastOpenBreakdown;
     std::vector<OpenLogEntry> openLog;   // newest last, capped
     double slowestOpenMs = 0.0, slowestUiFrameMs = 0.0, slowestTickMs = 0.0;
+    double lastTickMs = 0.0, slowestPhaseMs = 0.0;
+    const char* slowestPhase = nullptr;  // the part of tick() that took longest (diagnostics)
     int slowUiFrames = 0;                // UI timer callbacks over 50 ms
     bool started = false;
     bool autoMutedForFeedback = false;

@@ -312,6 +312,40 @@ MainComponent::MainComponent (AudioEngine& e)
     // --- Soundboard workspace ---------------------------------------------
     soundboardPanel = std::make_unique<SoundboardPanel> (engine.getSoundboard(), dialogs);
     soundboardPage.addAndMakeVisible (*soundboardPanel);
+    // Pad editor: its own global hotkey (the same binding as Settings > Hotkeys > Play sound).
+    soundboardPanel->getPadHotkey = [this] (const std::string& padId)
+    {
+        for (const auto& b : engine.getHotkeySettings().bindings)
+            if (b.action == "pad" && b.target == padId)
+                return b.chord;
+        return hotkeys::KeyChord {};
+    };
+    soundboardPanel->setPadHotkey = [this] (const std::string& padId, const hotkeys::KeyChord& chord) -> juce::String
+    {
+        auto settings = engine.getHotkeySettings();
+        auto& list = settings.bindings;
+        list.erase (std::remove_if (list.begin(), list.end(), [&] (const hotkeys::Binding& b) { return b.action == "pad" && b.target == padId; }),
+                    list.end());
+        if (! chord.isEmpty())
+        {
+            if ((int) list.size() >= hotkeys::Settings::maxBindings)
+                return "You already have " + juce::String (hotkeys::Settings::maxBindings) + " hotkeys; remove one in Settings > Hotkeys first.";
+            hotkeys::Binding b;
+            b.action = "pad";
+            b.target = padId;
+            b.chord = chord;
+            list.push_back (b);
+            for (const auto& issue : hotkeys::check (list))
+                if (issue.binding == (int) list.size() - 1 && issue.severity == hotkeys::Severity::error)
+                    return juce::String (issue.message);
+        }
+        engine.setHotkeySettings (settings);
+        return {};
+    };
+    soundboardPanel->isKeyDown = engine.getHotkeys().isSupported()
+                                     ? std::function<bool (int)> ([this] (int code) { return engine.getHotkeys().getBackend().isKeyDown (code); })
+                                     : std::function<bool (int)> {};
+    soundboardPanel->onHotkeyListening = [this] (bool on) { engine.pauseHotkeys (on); };
 
     // --- Graph workspace ---------------------------------------------------
     graphView = std::make_unique<GraphEditor> (engine, dialogs);
@@ -366,6 +400,23 @@ MainComponent::MainComponent (AudioEngine& e)
                                                                                          : ToastHost::Kind::info);
     };
 
+    // Trigger nodes ("when this happens, do that") act on the app; mirror the
+    // states they change and show what happened.
+    engine.onTriggerAction = [this] (const juce::String& what)
+    {
+        if (bypassChip.getToggleState() != engine.isBypassed())
+            setGlobalBypass (engine.isBypassed());
+        if (const auto id = engine.getLibrary().getActiveId(); id != lastTriggerVoice)
+        {
+            lastTriggerVoice = id;
+            voicePanel->voiceReplaced();
+            updateTrackContent();
+        }
+        if (what.isNotEmpty() && ! what.startsWith ("Sound: "))   // sounds show on the soundboard
+            toasts.show (what, what.startsWith ("Trigger: no ") ? ToastHost::Kind::warning : ToastHost::Kind::info);
+    };
+    lastTriggerVoice = engine.getLibrary().getActiveId();
+
     setSize (metrics().windowWidth, metrics().windowHeight);
     startTimerHz (30);
 }
@@ -375,6 +426,39 @@ MainComponent::~MainComponent()
     Theme::get().removeChangeListener (this);
     stopTimer();
     engine.onHotkeyAction = nullptr;
+    engine.onTriggerAction = nullptr;
+}
+
+void MainComponent::mouseMove (const juce::MouseEvent& e)
+{
+    setMouseCursor (offerBufferSize > 0 && statusDropRect.contains (e.getPosition()) ? juce::MouseCursor::PointingHandCursor
+                                                                                       : juce::MouseCursor::NormalCursor);
+}
+
+void MainComponent::mouseUp (const juce::MouseEvent& e)
+{
+    if (offerBufferSize > 0 && e.mouseWasClicked() && statusDropRect.contains (e.getPosition()))
+        offerLargerBuffer();
+}
+
+void MainComponent::offerLargerBuffer()
+{
+    const auto st = engine.getStatus();
+    const int size = engine.getLargerBufferSize();
+    if (size <= 0 || st.sampleRate <= 0.0)
+        return;
+    const auto ms = [&] (int samples) { return juce::String (samples * 1000.0 / st.sampleRate, 1) + " ms"; };
+    dialogs.confirm ("Use a larger buffer?",
+                     "Dropouts mean the computer can't keep up at " + juce::String (st.bufferSize) + " samples (" + ms (st.bufferSize)
+                         + "). A " + juce::String (size) + "-sample buffer (" + ms (size) + ") gives it more time per block: about "
+                         + ms (size - st.bufferSize) + " more latency each way, usually no more dropouts.\n\n"
+                         "This turns automatic buffer size off; change it any time in Settings > Audio.",
+                     "Use " + juce::String (size) + " samples",
+                     [this, size]
+                     {
+                         engine.setBufferSize (size);
+                         toasts.show ("Buffer size: " + juce::String (size) + " samples.", ToastHost::Kind::success);
+                     });
 }
 
 //==============================================================================
@@ -619,7 +703,8 @@ void MainComponent::timerCallback()
     {
         AudioEngine& e;
         double t0;
-        ~FrameTimer() { e.noteUiFrame (juce::Time::getMillisecondCounterHiRes() - t0); }
+        // UI work only: engine.tick() (saves, device changes) is timed by the engine.
+        ~FrameTimer() { e.noteUiFrame (juce::Time::getMillisecondCounterHiRes() - t0 - e.getLastTickMs()); }
     } frameTimer { engine, frameStart };
 
     engine.tick();
@@ -708,11 +793,13 @@ void MainComponent::updateStatus (const AudioEngine::Status& s)
     statusTier = statusTierZero ? "Zero app latency" : "+" + fmtMs (l.appMs()) + " from effect";
     statusDropouts = "Dropouts: " + juce::String (s.xruns) + (s.xrunsSupported ? "" : " (estimated)");
     statusDropoutsBad = s.xrunsRecently;
-    if (s.xrunsRecently)
-        statusDropouts << " - increase buffer size";
-    else if (s.overload == OverloadPolicy::State::overloaded)
+    const bool overloaded = s.overload == OverloadPolicy::State::overloaded;
+    // Dropouts / overload: offer a larger buffer right here (one click + confirm).
+    offerBufferSize = (s.xrunsRecently || overloaded) && s.deviceOpen ? engine.getLargerBufferSize() : 0;
+    if (s.xrunsRecently || overloaded)
     {
-        statusDropouts << " - CPU overloaded, increase buffer size";
+        statusDropouts << (overloaded && ! s.xrunsRecently ? " - CPU overloaded" : "");
+        statusDropouts << (offerBufferSize > 0 ? " - use a larger buffer..." : " - increase buffer size");
         statusDropoutsBad = true;
     }
 
@@ -1007,8 +1094,12 @@ void MainComponent::paint (juce::Graphics& g)
     // shown in full; the device summary on the left gets what is left and is
     // elided (the full text is in the status bar's tooltip).
     auto dropRect = status.removeFromRight (textWidth (statusDropouts));
+    statusDropRect = dropRect;
     g.setColour (statusDropoutsBad ? col (Role::danger) : col (Role::textSecondary));
     g.drawText (statusDropouts, dropRect, juce::Justification::centredRight);
+    if (offerBufferSize > 0)   // underline: it's a link
+        g.fillRect (dropRect.getRight() - textWidth (statusDropouts) + 2, dropRect.getCentreY() + (int) (t.small().getHeight() * 0.5f) + 1,
+                    textWidth (statusDropouts) - 4, 1);
     status.removeFromRight (m.space4);
 
     const int tierW = textWidth (statusTier) + m.space4;

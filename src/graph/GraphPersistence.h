@@ -50,4 +50,10 @@ struct GraphPersistence
     static void mergeValues (NodeGraph& target, const NodeGraph& saved);
 };
 
+/** 0.3.0 (D22): the Delay's "Repeats" (feedback) default changed from 35 %
+    to 0 (one echo). Files written by older versions stored the old default
+    on every Delay, so a Delay whose repeats are exactly 35 % is reset to 0
+    (anywhere in `v`: graph nodes, voice effects, graph voices). */
+void resetLegacyDelayRepeats (juce::var& v);
+
 } // namespace vc

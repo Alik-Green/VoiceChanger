@@ -65,6 +65,8 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseMove (const juce::MouseEvent&) override;
     /** In-app shortcuts (see Shortcuts.h); keys bubble up here from focused children. */
     bool keyPressed (const juce::KeyPress&) override;
     void parentHierarchyChanged() override;
@@ -160,6 +162,10 @@ private:
     /** Status bar tooltip: preferred vs actual mode/rate and any fallback reason. */
     juce::String getTooltip() override;
     bool statusDeviceOpen = false, statusTierZero = true, statusDropoutsBad = false;
+    juce::Rectangle<int> statusDropRect;   // the dropouts text (a link when a larger buffer is offered)
+    int offerBufferSize = 0;
+    std::string lastTriggerVoice;          // active voice when a trigger last ran               // "use a larger buffer" offer (0 = none)
+    void offerLargerBuffer();
 
     // Overlays (last = on top)
     ToastHost toasts;

@@ -617,6 +617,30 @@ EngineSelfTestResult runEngineSelfTest()
     }
 
     {
+        r.section ("9b. Triggers on a running device: Timer -> Mute (app action), reaction via tick()");
+        Rig rig (savedPreference (DeviceModePolicy::shared, sonarMic, sonarGaming));
+        rig.engine->start();
+        rig.run (0.5);
+        auto g = voice::buildGraph ({});
+        g.addNode ("trig_timer_1", "trig_timer");
+        g.findNode ("trig_timer_1")->params["interval_s"] = 0.5f;
+        g.addNode ("act_app_1", "act_app");
+        g.findNode ("act_app_1")->params["action"] = 2.0f;   // "Mute mic"
+        g.connect ("trig_timer_1", 0, "act_app_1", 0);
+        int reported = 0;
+        rig.engine->onTriggerAction = [&reported] (const juce::String&) { ++reported; };
+        const auto error = rig.engine->setCustomGraph (g);
+        r.check (error.isEmpty(), "graph with a Timer trigger and an App Action applied", error);
+        r.check (! rig.engine->isMuted(), "mic not muted before the timer fires");
+        rig.run (1.5);
+        r.check (rig.engine->isMuted(), "the Timer's trigger muted the mic through the action queue", rig.engine->getDiagnostics());
+        r.check (reported > 0, "the UI is told about the action (" + std::to_string (reported) + "x)");
+        r.check (rig.engine->getDroppedTriggerActions() == 0, "no trigger actions dropped");
+        r.check (rig.engine->getStatus().mutedBlocks == 0 && rig.engine->getStatus().deviceOpen, "device kept running, no NaN blocks");
+        rig.engine->onTriggerAction = nullptr;
+    }
+
+    {
         r.section ("10. Global hotkeys (simulated keys): push-to-talk gate, toggles, voice switching");
         Rig rig (savedPreference (DeviceModePolicy::shared, sonarMic, sonarGaming));
         auto owned = std::make_unique<FakeHotkeyBackend>();

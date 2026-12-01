@@ -2,6 +2,7 @@
 
 #include "TestHarness.h"
 
+#include "graph/GraphPersistence.h"
 #include "graph/GraphRuntime.h"
 #include "graph/VoiceChain.h"
 #include "graph/GraphRules.h"
@@ -20,7 +21,12 @@ struct TempFile
 {
     juce::File f = juce::File::getSpecialLocation (juce::File::tempDirectory)
                        .getChildFile ("vc_lib_" + juce::String (juce::Random::getSystemRandom().nextInt64()) + ".json");
-    ~TempFile() { f.deleteFile(); f.getSiblingFile (f.getFileName() + ".v0.bak").deleteFile(); }
+    ~TempFile()
+    {
+        f.deleteFile();
+        for (const auto* v : { ".v0.bak", ".v1.bak", ".v2.bak" })
+            f.getSiblingFile (f.getFileName() + v).deleteFile();
+    }
 };
 
 } // namespace
@@ -138,7 +144,7 @@ TEST (library_json_round_trip_graph_voices_and_hostile_input)
         lib.setActiveId (id);
         CHECK (lib.save());
     }
-    CHECK (tmp.f.loadFileAsString().contains ("\"schemaVersion\": 1"));
+    CHECK (tmp.f.loadFileAsString().contains ("\"schemaVersion\": 2"));
     VoiceLibrary back (tmp.f);
     back.load();
     CHECK_EQ (back.getUserVoices().size(), (size_t) 2);
@@ -170,4 +176,43 @@ TEST (library_json_round_trip_graph_voices_and_hostile_input)
     CHECK (voices[0].effects.size() == 2);   // gain + robot; the bare 7 is skipped
     CHECK (voices[1].name == "A 2");
     CHECK (h.getActiveId().empty());
+}
+
+TEST (old_files_reset_the_delays_previous_default_repeats)
+{
+    // v0.2.0 saved the Delay's old default (35 % feedback: the voice kept
+    // repeating). Loading resets exactly that value to 0 = one echo (D22);
+    // a different, deliberately chosen amount is kept.
+    TempFile graphFile, libFile;
+    {
+        auto old = voice::buildGraph ({ { "delay_1", "delay", { { "time_ms", 5000.0f }, { "feedback", 35.0f }, { "mix", 35.0f } } },
+                                        { "delay_2", "delay", { { "time_ms", 300.0f }, { "feedback", 60.0f } } } });
+        auto v = old.toVar();
+        v.getDynamicObject()->setProperty ("schemaVersion", 2);
+        graphFile.f.replaceWithText (juce::JSON::toString (v));
+    }
+    const auto live = GraphPersistence::loadLive (graphFile.f);
+    const auto* d1 = live.graph.findNode ("delay_1");
+    const auto* d2 = live.graph.findNode ("delay_2");
+    CHECK (d1 != nullptr && d2 != nullptr);
+    if (d1 != nullptr && d2 != nullptr)
+    {
+        CHECK_NEAR (d1->params.at ("feedback"), 0.0, 0.0);
+        CHECK_NEAR (d1->params.at ("time_ms"), 5000.0, 0.0);
+        CHECK_NEAR (d2->params.at ("feedback"), 60.0, 0.0);
+    }
+
+    libFile.f.replaceWithText (R"({"schemaVersion":1,"active":"user_1","voices":[
+        {"id":"user_1","name":"Echo","effects":[{"id":"delay_1","type":"delay","params":{"feedback":35}}]}]})");
+    VoiceLibrary lib (libFile.f);
+    lib.load();
+    const auto* v = lib.find ("user_1");
+    CHECK (v != nullptr && v->effects.size() == 1);
+    if (v != nullptr && v->effects.size() == 1)
+        CHECK_NEAR (v->effects[0].params.at ("feedback"), 0.0, 0.0);
+
+    juce::var plain (new juce::DynamicObject());
+    resetLegacyDelayRepeats (plain);   // harmless on unrelated objects
+    juce::var nothing;
+    resetLegacyDelayRepeats (nothing);
 }

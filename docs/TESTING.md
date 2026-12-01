@@ -170,6 +170,31 @@ Labels used below:
 | E5.11 | **Chorus / Flanger** while talking: switch Chorus ↔ Flanger; **Robot**: move Pitch quickly | Smooth sweep, no click | Click |
 | E5.12 | Windows Narrator (Ctrl+Win+Enter) on Settings and the Pitch Shift settings | Narrator reads the Mode choice and its value; Up / Down changes it | Silent or wrong |
 
+
+## v0.3.0: delay fix, voice isolation, triggers, subgraphs, Stage 3
+
+| Step | Do | Expected | Report if different |
+|---|---|---|---|
+| E6.1 | Voice with a **Delay**, Time 5 s; say one word | You hear it once, 5 s later, then nothing. A Delay saved by v0.2.0 also plays once now | It repeats |
+| E6.2 | Delay: turn **Repeats** up to 40 % | Several echoes, each quieter | |
+| E6.3 | Add **Voice Isolation** (Cleanup); type, click the mouse, play music in the room while talking | Keyboard, clicks and music mostly gone after a second or two, voice clear; the badge shows +20 ms | Voice cut out mid-word, robotic, or noise not reduced |
+| E6.4 | **Noise Reduction** > Method **Neural** and **Both** | Neural behaves like E6.3; Both removes a steady fan too; the badge shows ~20 / ~31 ms | |
+| E6.5 | **Templates** > "Clap to play a sound"; in **Play Sound** pick a pad; clap | The pad plays within a moment; "Triggered N times" counts up. Talking doesn't set it off | Missed claps; false triggers when talking |
+| E6.6 | Templates > "Say a word to play a sound"; say "banana", then other sentences | The inspector says "Listening for "banana""; the sound plays about half a second after the word, not on other words. Try Sensitivity if it misses | Never fires; fires on other words (which) |
+| E6.7 | Add a **Sound Match** trigger, **Record reference** (2 s: a whistle or a short word), connect to Play Sound; repeat it, then say other things | Fires on the reference only | |
+| E6.8 | Add a **Pitch Trigger** ("Above 300 Hz") → **App Action** (Mute) | Squeaking above the pitch mutes the mic (status bar) | |
+| E6.9 | Select three nodes (Shift+drag on empty canvas), **Ctrl+G** | They become one Subgraph node with the same sound; double-click opens it, the path at the top goes back; Ctrl+Shift+G expands it again | Sound changes; wires lost |
+| E6.10 | Make a second instance of the subgraph (Add node > Subgraphs), change a knob inside | Both instances change | |
+| E6.11 | Copy nodes (Ctrl+C), load another template or **New**, paste (Ctrl+V) | The nodes and the wires between them arrive with their settings | |
+| E6.12 | Drag a knob, then **Ctrl+Z** | One undo step restores the old value (the Undo tooltip names it) | Several steps; nothing undone |
+| E6.13 | Right-click the canvas | No "recent" nodes at the top; Search... is first. **Ctrl+F** opens search too; typing filters | |
+| E6.14 | Zoom in until nodes are off-screen | A minimap appears top-right; click or drag in it to move the view | |
+| E6.15 | **Distortion**: turn on **Anti-alias**, high Drive, sing a high note | Less harsh "fizz"; the badge shows +0.7 ms | |
+| E6.16 | **Pitch Shift** > Fast (granular) at -5 / +5 st on a held vowel | Steadier than v0.2.0 (less fast warble) | Warble, clicks |
+| E6.17 | Soundboard: edit a pad > **Hotkey** field, press a key | The key plays that pad (also in Settings > Hotkeys) | |
+| E6.18 | Small buffer (32) with heavy effects until the status bar says Overloaded | "use a larger buffer..." appears; clicking asks, then the buffer doubles and dropouts stop | |
+| E6.19 | Change the output device, then **Settings > Audio > Copy diagnostics** | "Recent device opens" shows close / driver open / check times; "UI thread" shows the slowest engine tick and its phase. Please send it | |
+
 ---
 
 **Still unverified until you run it:** real device latency on your hardware, how each effect

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/Hotkeys.h"
+
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "sound/SoundboardEngine.h"
@@ -69,6 +71,14 @@ public:
     /** Triggers the n-th pad (0-based, keyboard 1..9, 0). */
     void triggerPad (int index);
     void addFiles (const juce::StringArray& paths);
+
+    /** Pad editor "Hotkey" row (global hotkey, the same as Settings >
+        Hotkeys > Play sound). Wired by the main window; unset = no row. */
+    std::function<hotkeys::KeyChord (const std::string& padId)> getPadHotkey;
+    /** Sets (empty chord: removes) the pad's hotkey; returns "" or why not. */
+    std::function<juce::String (const std::string& padId, const hotkeys::KeyChord&)> setPadHotkey;
+    std::function<bool (int vkCode)> isKeyDown;
+    std::function<void (bool listening)> onHotkeyListening;
 
     void paint (juce::Graphics&) override;
     void resized() override;

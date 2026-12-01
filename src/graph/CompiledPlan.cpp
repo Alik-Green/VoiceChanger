@@ -45,11 +45,13 @@ std::unique_ptr<CompiledPlan> CompiledPlan::compile (const NodeGraph& graph, con
     }
 
     // Validate ports and gather incoming connections per (node, input port).
-    std::vector<std::vector<std::vector<std::pair<int, int>>>> incoming (n); // [node][port] -> (srcNode, srcPort)
+    std::vector<std::vector<std::vector<std::pair<int, int>>>> incoming (n); // [node][port] -> (srcNode, srcPort), audio
+    std::vector<std::vector<std::vector<std::pair<int, int>>>> evIncoming (n); // same, trigger wires
     std::vector<std::vector<int>> lastReaderStep (n);                        // [node][outPort]
     for (size_t i = 0; i < n; ++i)
     {
         incoming[i].resize ((size_t) instance[i]->getNumInputPorts());
+        evIncoming[i].resize ((size_t) instance[i]->getNumInputPorts());
         lastReaderStep[i].assign ((size_t) instance[i]->getNumOutputPorts(), -1);
     }
 
@@ -62,6 +64,15 @@ std::unique_ptr<CompiledPlan> CompiledPlan::compile (const NodeGraph& graph, con
             return fail ("bad output port " + NodeGraph::formatPort (c.from, true));
         if (c.to.port < 0 || c.to.port >= instance[(size_t) b]->getNumInputPorts())
             return fail ("bad input port " + NodeGraph::formatPort (c.to, false));
+        const auto kindFrom = instance[(size_t) a]->getOutputPortKind (c.from.port);
+        const auto kindTo = instance[(size_t) b]->getInputPortKind (c.to.port);
+        if (kindFrom != kindTo)
+            return fail ("a trigger wire can only join trigger ports (" + NodeGraph::formatPort (c.from, true) + ")");
+        if (kindFrom == PortKind::event)
+        {
+            evIncoming[(size_t) b][(size_t) c.to.port].push_back ({ a, c.from.port });
+            continue;
+        }
         incoming[(size_t) b][(size_t) c.to.port].push_back ({ a, c.from.port });
         auto& lr = lastReaderStep[(size_t) a][(size_t) c.from.port];
         lr = std::max (lr, stepOfNode[(size_t) b]);
@@ -109,6 +120,18 @@ std::unique_ptr<CompiledPlan> CompiledPlan::compile (const NodeGraph& graph, con
     int outputNodeCount = 0;
     int outputStep = -1;
 
+    // Trigger ports get a shared placeholder audio buffer (never freed, never
+    // read: nodes take their events from EventIo) and pool event buffers.
+    int dummyBuffer = -1;
+    auto dummy = [&]
+    {
+        if (dummyBuffer < 0)
+            dummyBuffer = bufferCount++;
+        return dummyBuffer;
+    };
+    int eventCount = 0;
+    std::vector<std::vector<int>> evOutOf (n);   // [node][outPort] -> pool index
+
     for (size_t s = 0; s < topo->size(); ++s)
     {
         const int ni = (*topo)[s];
@@ -153,8 +176,22 @@ std::unique_ptr<CompiledPlan> CompiledPlan::compile (const NodeGraph& graph, con
         };
         std::vector<int> slotSrcNode;   // parallel to the slots created for this step
 
+        step.evInSources.resize ((size_t) numIn);
+        step.evInMerge.assign ((size_t) numIn, -1);
+        step.evOut.assign ((size_t) numOut, -1);
+
         for (int p = 0; p < numIn; ++p)
         {
+            if (node->getInputPortKind (p) == PortKind::event)
+            {
+                step.hasEvents = true;
+                step.inputBuffer[(size_t) p] = dummy();
+                for (auto& [sn, sp] : evIncoming[(size_t) ni][(size_t) p])
+                    step.evInSources[(size_t) p].push_back (evOutOf[(size_t) sn][(size_t) sp]);
+                if (step.evInSources[(size_t) p].size() > 1)
+                    step.evInMerge[(size_t) p] = eventCount++;
+                continue;
+            }
             const auto& srcs = incoming[(size_t) ni][(size_t) p];
             for (auto& [sn, sp] : srcs)
                 step.sourceSteps.push_back (stepOfNode[(size_t) sn]);
@@ -221,9 +258,17 @@ std::unique_ptr<CompiledPlan> CompiledPlan::compile (const NodeGraph& graph, con
         toFree.erase (std::unique (toFree.begin(), toFree.end()), toFree.end());
 
         step.outputBuffer.assign ((size_t) numOut, -1);
+        evOutOf[(size_t) ni].assign ((size_t) numOut, -1);
         for (int q = 0; q < numOut; ++q)
         {
-            if (q == 0 && numIn > 0 && node->supportsInPlace())
+            if (node->getOutputPortKind (q) == PortKind::event)
+            {
+                step.hasEvents = true;
+                step.outputBuffer[(size_t) q] = dummy();
+                step.evOut[(size_t) q] = evOutOf[(size_t) ni][(size_t) q] = eventCount++;
+                continue;
+            }
+            if (q == 0 && numIn > 0 && node->supportsInPlace() && node->getInputPortKind (0) == PortKind::audio)
             {
                 const int b0 = step.inputBuffer[0];
                 const bool freeable = std::find (toFree.begin(), toFree.end(), b0) != toFree.end();
@@ -244,7 +289,7 @@ std::unique_ptr<CompiledPlan> CompiledPlan::compile (const NodeGraph& graph, con
 
         // Outputs nobody reads are free again after this step.
         for (int q = 0; q < numOut; ++q)
-            if (lastReaderStep[(size_t) ni][(size_t) q] < 0)
+            if (lastReaderStep[(size_t) ni][(size_t) q] < 0 && node->getOutputPortKind (q) == PortKind::audio)
                 freeList.push_back (step.outputBuffer[(size_t) q]);
 
         outBuf[(size_t) ni] = step.outputBuffer;
@@ -302,8 +347,35 @@ std::unique_ptr<CompiledPlan> CompiledPlan::compile (const NodeGraph& graph, con
             plan->ownedPtrs[(size_t) (b * C + c)] = plan->pool.data() + ((size_t) (b * C + c)) * (size_t) plan->maxBlock;
     plan->livePtrs = plan->ownedPtrs;
     plan->bufferSilent.assign ((size_t) plan->numBuffers, 1);
+    plan->eventPool.assign ((size_t) eventCount, EventBuffer {});
     plan->bindViews();
+    plan->bindEvents();
     return plan;
+}
+
+void CompiledPlan::bindEvents()
+{
+    for (auto& s : steps)
+    {
+        if (! s.hasEvents)
+            continue;
+        s.evInPtrs.assign (s.evInSources.size(), nullptr);
+        for (size_t p = 0; p < s.evInSources.size(); ++p)
+        {
+            if (s.evInMerge[p] >= 0)
+                s.evInPtrs[p] = &eventPool[(size_t) s.evInMerge[p]];
+            else if (s.evInSources[p].size() == 1)
+                s.evInPtrs[p] = &eventPool[(size_t) s.evInSources[p][0]];
+        }
+        s.evOutPtrs.assign (s.evOut.size(), nullptr);
+        for (size_t q = 0; q < s.evOut.size(); ++q)
+            if (s.evOut[q] >= 0)
+                s.evOutPtrs[q] = &eventPool[(size_t) s.evOut[q]];
+        s.eventIo.inputs = s.evInPtrs.data();
+        s.eventIo.numInputs = (int) s.evInPtrs.size();
+        s.eventIo.outputs = s.evOutPtrs.data();
+        s.eventIo.numOutputs = (int) s.evOutPtrs.size();
+    }
 }
 
 void CompiledPlan::bindViews()
@@ -419,6 +491,22 @@ void CompiledPlan::process (const float* const* in, int numIn, float* const* out
         {
             o.numSamples = numSamples;
             o.silent = false;
+        }
+
+        if (s.hasEvents)
+        {
+            for (size_t p = 0; p < s.evInMerge.size(); ++p)
+                if (s.evInMerge[p] >= 0)
+                {
+                    auto& m = eventPool[(size_t) s.evInMerge[p]];
+                    m.clear();
+                    for (int src : s.evInSources[p])
+                        m.merge (eventPool[(size_t) src]);
+                }
+            for (auto* o : s.evOutPtrs)
+                if (o != nullptr)
+                    o->clear();
+            s.node->setEventIo (&s.eventIo);
         }
 
         if (s.node->canSkip())

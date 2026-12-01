@@ -2,8 +2,10 @@
 
 #include "EffectNode.h"
 #include "dsp/DelayLine.h"
+#include "dsp/Oversampler.h"
 
 #include <array>
+#include <vector>
 
 namespace vc {
 
@@ -131,14 +133,20 @@ class DistortionEffect final : public EffectNode
 public:
     DistortionEffect();
     const char* getTypeId() const noexcept override { return "distortion"; }
-    enum Param { type, drive, tone, output, mix };
+    /** "Anti-alias" (4x oversampling) adds a fixed 32 samples (D27). */
+    int getLatencySamples() const noexcept override { return param (antiAlias) >= 0.5f ? dsp::Oversampler4x::kLatency : 0; }
+    enum Param { type, drive, tone, output, mix, antiAlias };
 protected:
-    void prepareEffect (double, int) override {}
+    void prepareEffect (double, int) override;
     void clearState() noexcept override;
     void processEffect (float* const* ch, int nc, int n) noexcept override;
 private:
     std::array<dsp::OnePoleLP, 2> tones;
     std::array<dsp::DcBlocker, 2> dc;
+    std::array<dsp::Oversampler4x, 2> os;
+    std::array<dsp::DelayLine, 2> dryDelay;
+    std::vector<float> wet;
+    bool wasOversampling = false;
 };
 
 /** Bit depth reduction + sample-rate reduction (sample and hold). */
@@ -147,14 +155,19 @@ class BitcrusherEffect final : public EffectNode
 public:
     BitcrusherEffect();
     const char* getTypeId() const noexcept override { return "bitcrusher"; }
-    enum Param { bits, downsample, mix };
+    int getLatencySamples() const noexcept override { return param (antiAlias) >= 0.5f ? dsp::Oversampler4x::kLatency : 0; }
+    enum Param { bits, downsample, mix, antiAlias };
 protected:
-    void prepareEffect (double, int) override {}
-    void clearState() noexcept override { held = {}; phase = 1.0; }
+    void prepareEffect (double, int) override;
+    void clearState() noexcept override;
     void processEffect (float* const* ch, int nc, int n) noexcept override;
 private:
     std::array<float, 2> held {};
     double phase = 1.0;   // >= 1 -> take a new sample
+    std::array<dsp::Oversampler4x, 2> os;
+    std::array<dsp::DelayLine, 2> dryDelay;
+    std::vector<float> wet;
+    bool wasOversampling = false;
 };
 
 /** Robot: resonant comb at a fixed pitch (monotone, metallic) + ring modulation. */

@@ -39,6 +39,17 @@ public:
     void collectGarbage() { engine.collectGarbage(); }
 
     const NodeGraph& getGraph() const noexcept { return graph; }
+    /** What actually runs: the graph with subgraph instances expanded
+        (GraphFlatten). Node ids inside instances are "<instance>/<inner>". */
+    const NodeGraph& getFlatGraph() const noexcept { return flat; }
+    /** "<instance>/" (nested: "a/b/") of the first instance of definition
+        `defId`, "" if it isn't used. Live values of a definition's nodes are
+        read from (and edited on) that instance. */
+    std::string firstInstancePrefix (const std::string& defId) const;
+    /** Message thread (UI timer): copies the values of each definition's
+        first instance to its other instances, so edits made on the live
+        nodes of one instance reach them all. */
+    void syncSubgraphInstances();
     /** The graph with every node's CURRENT parameter values and bypass state (for saving). */
     NodeGraph snapshotGraph() const;
     std::shared_ptr<IAudioNode> getNode (const std::string& id) const;
@@ -62,6 +73,8 @@ private:
     NodeContext context;
     GraphEngine engine;
     NodeGraph graph;
+    NodeGraph flat;
+    std::map<std::string, std::vector<std::string>> subgraphInstances;
     std::map<std::string, std::shared_ptr<IAudioNode>> instances;
     double sampleRate = 48000.0;
     int maxBlock = 512;

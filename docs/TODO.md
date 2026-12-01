@@ -71,8 +71,13 @@ Notes for the design:
 
 ## Smaller TODOs
 
-- [ ] Investigate the user's 125 ms slowest UI frame and the 658 ms device open when changing
-      the output (alpha.4 diagnostics).
+- [~] Investigate the user's 125 ms slowest UI frame and the 658 ms device open when changing
+      the output (alpha.4 diagnostics). `v0.3.0`: the "slowest UI frame" included the engine's
+      housekeeping tick (soundboard loading, settings saves, the device watchdog's reopen), so a
+      device change showed up as a slow UI frame. Diagnostics now report UI work and the engine tick
+      separately, name the slowest tick phase, and break every device open into close / driver
+      open / check. The 658 ms is most likely the driver's own start-up (our code around
+      `initialise()` is trivial); **confirm with the user's new `--diagnostics` output**.
 - [x] Fallbacks are never remembered as the preference (`v0.2.0-alpha.2`, settings schema v5).
 - [x] Generic auto-generated inspector for effects without a custom editor (Phase 3 effects).
 - [~] 48 kHz vs 96 kHz latency (user report: 40 ms at 48 kHz, 10 ms at 96 kHz). Hypothesis: the
@@ -83,20 +88,29 @@ Notes for the design:
       off the audio thread, windowed-sinc, see D8).
 - [x] Voice presets (Deep Voice, Chipmunk, Subtle Shift, Off-pitch) + My Library (`v0.2.0-alpha.5`).
       The starter values are **estimated** starting points, not tuned on real voices yet.
-- [ ] Graph editor: marquee selection, copy/paste between graphs, minimap; parameter changes as
-      undo steps (today undo covers structure, moves, on/off, templates and imports).
-- [ ] Overload policy: offer "use a larger buffer" from the status bar when it reports
-      Overloaded (today it shows in diagnostics; the auto-buffer tuner reacts to dropouts).
+- [x] Graph editor: marquee selection (Shift / Ctrl + drag on empty canvas; Shift adds), copy / paste between
+      graphs (Ctrl+C / X / V, Ctrl+D duplicates, via the clipboard), minimap (top-right when the graph is bigger than the view; click or
+      drag to move the view), parameter changes as undo steps (one per knob drag) (`v0.3.0`).
+- [x] Overload policy: the status bar offers "use a larger buffer..." when it reports Overloaded;
+      clicking asks first, then switches to the next size that at least doubles the buffer (`v0.3.0`).
 - [x] Soundboard: per-pad hotkeys. Global ones in Settings > Hotkeys ("Play sound", Phase 7); in-app
-      keys 1-9/0. A shortcut from the pad editor itself is still open.
+      keys 1-9/0. The pad editor has its own "Hotkey" field too (`v0.3.0`).
 - [x] Pitch (Signalsmith) CPU was bursty (worst 64-sample block at 96 kHz: 85 % Balanced, 180 %
       Best quality). Fixed in Phase 1b (`v0.2.0-alpha.4`): split computation, same latency.
-- [ ] Granular pitch: pitch-synchronous grain placement to reduce the ~42 Hz grain modulation
-      (wobble on steady tones). Moved to Stage 3 (needs listening tests on real voices).
-- [ ] Distortion / Bitcrusher: opt-in "Anti-alias" (low-latency oversampling, default off, with
-      its latency reported honestly). Moved to Stage 3.
-- [ ] Noise Reduction: a neural "Voice isolation" mode (RNNoise-style) for non-steady noise
-      (keyboard, dogs); today's STFT filter handles steady noise only (D20).
-- [ ] Graph editor: a node search field in the add menu; parameter changes as undo steps.
+- [x] Granular pitch: pitch-synchronous splices (cross-correlation picks where the next grain
+      starts) replace the fixed two-tap grains; level wobble on steady tones fell from 5-7 dB to
+      under 1.6 dB (D28, `v0.3.0`). Same 12 ms latency. Still needs listening on real voices.
+- [x] Distortion / Bitcrusher: opt-in "Anti-alias" (4x oversampling, default off, 32 samples =
+      0.7 ms at 48 kHz, reported; aliasing -19 dB -> -48 dB) (D27, `v0.3.0`).
+- [x] Noise Reduction: "Method" = Spectral / Neural (RNNoise) / Both, plus a separate Voice
+      Isolation node (D25, `v0.3.0`). Measured ~13 dB on white noise with RNNoise 0.1.1.
+- [x] Graph editor: a node search field in the add menu ("Search..." at the top, or Ctrl+F / "/" on
+      the canvas); parameter changes as undo steps (`v0.3.0`).
+- [x] Delay played its echo again and again (35 % feedback by default). Default is now one echo;
+      "Repeats" is opt-in, and old files reset exactly the old default (D22, `v0.3.0`).
+- [x] Triggers ("when this happens, do that"), action nodes and subgraphs (D23, D24, `v0.3.0`).
+- [ ] Keyword trigger: tune on real voices (synthetic tests only); consider a larger model or
+      a grammar per keyword list if false triggers are common.
+- [ ] Sound match trigger: tune the default sensitivity on real recordings.
 - [x] Phase 8 audit: gate hysteresis, chorus / robot click-free changes, accessibility handlers,
       latency report (`v0.2.0`, D21).

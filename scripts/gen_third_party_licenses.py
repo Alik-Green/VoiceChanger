@@ -33,6 +33,16 @@ SECTIONS = [
      deps / "signalsmith_stretch-src/LICENSE.txt"),
     ("Signalsmith Linear 0.6.4 (@ de55e6a50ffcf6f8f43f649692d94691c7025151)", None,
      deps / "signalsmith_linear-src/LICENSE.txt"),
+    ("RNNoise 0.1.1 (xiph/rnnoise @ 6cbfd53eb348a8d394e0757b4025c6ded34eb2b6)",
+     "Voice Isolation / Noise Reduction (Neural) / Voice Activity. Includes KISS FFT.",
+     deps / "rnnoise-src/COPYING"),
+    ("PocketSphinx 5.0.4 (cmusphinx/pocketsphinx @ a9ec4b881de75771d8e6b8ded2823266589cbd5d)",
+     "Keyword trigger (offline speech recognition). Includes the WebRTC VAD code listed below.",
+     deps / "pocketsphinx-src/LICENSE"),
+    ("PocketSphinx US English acoustic model (model/en-us, embedded as a zip)",
+     "The pronouncing dictionary (cmudict-en-us.dict) is from the CMU Pronouncing Dictionary,\n"
+     "distributed with PocketSphinx under the licence above.",
+     deps / "pocketsphinx-src/model/en-us/en-us/README"),
 ]
 
 out = []

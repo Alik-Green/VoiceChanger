@@ -5,6 +5,7 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include <functional>
 #include <memory>
 
 namespace vc::ui {
@@ -35,6 +36,12 @@ public:
     /** Refresh values changed elsewhere + the latency line (~10 Hz is plenty). */
     void tick();
 
+    /** Undo hooks (the Graph editor): called around every user edit - one
+        knob drag (or wheel step / double-click), one click on a toggle or
+        choice, Reset - so each is one undo step. Optional. */
+    std::function<void (const juce::String& stepName)> onEditBegin;
+    std::function<void()> onEditEnd;
+
     /** Blocks until the pitch minimum-buffer measurement for `sr` is done (screenshots only). */
     static bool waitForPitchAdvice (double sr, int timeoutMs);
 
@@ -49,6 +56,10 @@ private:
     juce::String latencyText (bool full) const;
     static int segmentRows (Control&, int width);
     void updateAdvice();
+    /** Runs `edit` as one undo step (unless a knob drag already is one). */
+    void editStep (const juce::String& name, const std::function<void()>& edit);
+    bool dragging = false;
+    TextLabel readoutLabel { {}, TextLabel::Style::small };   // live value ("Pitch now: 212 Hz")
 
     std::shared_ptr<IAudioNode> node;
     double sampleRate = 48000.0;

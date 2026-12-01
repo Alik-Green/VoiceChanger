@@ -1,6 +1,7 @@
 #pragma once
 
 #include "AudioView.h"
+#include "Events.h"
 
 #include <atomic>
 #include <memory>
@@ -11,6 +12,9 @@
 namespace vc {
 
 enum class ParamKind { continuous, toggle, choice };
+
+/** What a port carries: audio (kGraphChannels channels) or trigger events. */
+enum class PortKind { audio, event };
 
 /** Describes one node parameter. UIs are generated from these, so adding a
     node or effect type needs no UI code. */
@@ -116,6 +120,27 @@ public:
     /** True if the node may process with output port 0 aliasing input port 0. */
     virtual bool supportsInPlace() const noexcept { return true; }
 
+    //--- Port details (D23) -----------------------------------------------
+    /** Audio (default) or trigger events. Wires only join ports of the same kind. */
+    virtual PortKind getInputPortKind (int /*port*/) const noexcept { return PortKind::audio; }
+    virtual PortKind getOutputPortKind (int /*port*/) const noexcept { return PortKind::audio; }
+    /** Short labels for the editor ("A", "Trigger"); "" = none. */
+    virtual std::string getInputPortName (int /*port*/) const { return {}; }
+    virtual std::string getOutputPortName (int /*port*/) const { return {}; }
+
+    /** Set by the executor right before process() (audio thread). */
+    void setEventIo (const EventIo* io) noexcept { eventIo = io; }
+
+    //--- Text properties (keywords, sound references, subgraph links) -------
+    /** Ids of the node's text properties (persisted in the graph JSON "props"). */
+    virtual std::vector<std::string> getTextPropertyIds() const { return {}; }
+    /** Message thread. Nodes hand the value to the audio thread lock-free. */
+    virtual void setTextProperty (const std::string& /*id*/, const std::string& /*value*/) {}
+    virtual std::string getTextProperty (const std::string& /*id*/) const { return {}; }
+
+    /** Live readout for the inspector ("Pitch now: 212 Hz"); "" = none. Message thread. */
+    virtual std::string getReadout() const { return {}; }
+
     /** Whether the user can bypass this node. */
     virtual bool isBypassable() const noexcept { return false; }
 
@@ -185,11 +210,23 @@ protected:
     /** Hook called after setParameter (any thread; keep it lock-free). */
     virtual void parameterChanged (int /*index*/) noexcept {}
 
+    /** REAL-TIME SAFE. Events arriving at input `port` this block (null = none). */
+    const EventBuffer* eventInput (int port) const noexcept
+    {
+        return eventIo != nullptr && port >= 0 && port < eventIo->numInputs ? eventIo->inputs[port] : nullptr;
+    }
+    /** REAL-TIME SAFE. The (already cleared) buffer for output `port` (null if unconnected-free). */
+    EventBuffer* eventOutput (int port) const noexcept
+    {
+        return eventIo != nullptr && port >= 0 && port < eventIo->numOutputs ? eventIo->outputs[port] : nullptr;
+    }
+
 private:
     std::vector<ParamDescriptor> descriptors;
     std::unique_ptr<std::atomic<float>[]> values;
     std::atomic<bool> bypassed { false };
     std::atomic<bool> suspended { false };
+    const EventIo* eventIo = nullptr;
 };
 
 } // namespace vc

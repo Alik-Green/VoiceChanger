@@ -1,5 +1,8 @@
 #include "AudioEngine.h"
 
+#include <cstring>
+#include <optional>
+
 #include <cmath>
 
 #include "core/DeviceModePolicy.h"
@@ -31,7 +34,7 @@ AudioEngine::AudioEngine (juce::File graphFileToUse, juce::File settingsFileToUs
       probeFactory (probes ? std::move (probes) : ProbeFactory ([] { return createPlatformDeviceProbe(); })),
       library (graphFileToUse == juce::File() ? VoiceLibrary::defaultFile()
                                               : graphFileToUse.getSiblingFile ("library.json")),
-      graph (builtinNodeRegistry(), NodeContext { &soundboard }),
+      graph (builtinNodeRegistry(), NodeContext { &soundboard, &actionQueue }),
       graphFile (graphFileToUse == juce::File() ? GraphPersistence::defaultFile() : graphFileToUse)
 {
     monitor = std::make_unique<MonitorOutput> (monitorBridge, deviceTypes);
@@ -215,7 +218,8 @@ juce::String AudioEngine::verifyRunning (bool wantInput, bool wantOutput) const
 void AudioEngine::logOpen (const juce::String& what, const juce::String& result, double ms)
 {
     openLog.push_back ({ juce::Time::getCurrentTime().toString (false, true, true, true), what,
-                         result.isEmpty() ? juce::String ("OK") : result, ms });
+                         result.isEmpty() ? juce::String ("OK") : result, ms, lastOpenBreakdown });
+    lastOpenBreakdown = {};
     if (openLog.size() > 12)
         openLog.erase (openLog.begin());
     slowestOpenMs = juce::jmax (slowestOpenMs, ms);
@@ -244,12 +248,21 @@ juce::String AudioEngine::openExactly (const juce::String& type, const juce::Str
     // unchanged setup even when the device never opened. initialise() from XML
     // also avoids setCurrentAudioDeviceType()'s 1.5 s message-thread sleep and
     // its probing of every endpoint.
+    // Each step is timed for diagnostics ("Recent device opens"). The 658 ms
+    // open seen in v0.2.0 is most likely the driver's own start-up inside
+    // initialise() (our code around it is a few XML attributes); the
+    // breakdown shows which step it is on a real machine (TODO.md).
     deviceManager.closeAudioDevice();
+    const double t1 = nowSeconds();
     auto error = deviceManager.initialise (input.isNotEmpty() ? 2 : 0, output.isNotEmpty() ? 2 : 0, &xml, false);
+    const double t2 = nowSeconds();
     if (error.isEmpty())
         error = verifyRunning (input.isNotEmpty(), output.isNotEmpty());
     if (error.isNotEmpty())
         deviceManager.closeAudioDevice();
+    lastOpenBreakdown = "close " + juce::String (juce::roundToInt ((t1 - t0) * 1000.0)) + " ms, driver open "
+                        + juce::String (juce::roundToInt ((t2 - t1) * 1000.0)) + " ms, check "
+                        + juce::String (juce::roundToInt ((nowSeconds() - t2) * 1000.0)) + " ms";
 
     healthKey = {};                          // input health restarts its grace period
     lastCallbackSeenAt = nowSeconds();
@@ -817,6 +830,79 @@ juce::String AudioEngine::runHotkeyAction (const hotkeys::Binding& b)
     return what;
 }
 
+void AudioEngine::drainTriggerActions()
+{
+    juce::String last;
+    AppAction a;
+    for (int n = 0; n < 256 && actionQueue.pop (a); ++n)
+        if (auto what = runTriggerAction (a); what.isNotEmpty())
+            last = what;
+    if (last.isNotEmpty() && onTriggerAction)
+        onTriggerAction (last);
+}
+
+juce::String AudioEngine::runTriggerAction (const AppAction& a)
+{
+    using T = AppAction::Type;
+    const auto text = juce::String::fromUTF8 (a.text, (int) strnlen (a.text, sizeof (a.text)));
+    auto findPad = [this, &text]() -> std::optional<SoundboardEngine::PadInfo>
+    {
+        const auto pads = soundboard.getPads();
+        for (const auto& p : pads)   // by id (what the editor stores)...
+            if (juce::String (p.settings.id) == text)
+                return p;
+        for (const auto& p : pads)   // ...or by name, for hand-typed values
+            if (p.settings.name.equalsIgnoreCase (text.trim()))
+                return p;
+        return std::nullopt;
+    };
+    switch (a.type)
+    {
+        case T::playPad:
+        case T::stopPad:
+        case T::togglePad:
+        {
+            const auto pad = findPad();
+            if (! pad)
+                return "Trigger: no sound called \"" + text + "\" on the soundboard.";
+            const bool play = a.type == T::playPad || (a.type == T::togglePad && ! pad->playing);
+            if (play)
+                soundboard.play (pad->settings.id);
+            else
+                soundboard.stop (pad->settings.id);
+            return play ? "Sound: " + pad->settings.name : juce::String();
+        }
+        case T::stopAllSounds:
+            soundboard.stopAll();
+            return "Sounds stopped";
+        case T::muteOn:
+        case T::muteOff:
+        {
+            const bool want = a.type == T::muteOn;
+            if (muted == want)
+                return {};
+            setMuted (want);
+            return want ? "Mic muted" : "Mic on";
+        }
+        case T::toggleMute:
+        case T::toggleBypass:
+        case T::nextVoice:
+        case T::previousVoice:
+        {
+            hotkeys::Binding b;
+            b.action = a.type == T::toggleMute ? "mute" : a.type == T::toggleBypass ? "bypass"
+                       : a.type == T::nextVoice ? "next_voice" : "prev_voice";
+            const auto keep = std::move (onHotkeyAction);   // reported once, as a trigger
+            const auto what = runHotkeyAction (b);
+            onHotkeyAction = keep;
+            return what;
+        }
+        case T::notify:
+            return text.isNotEmpty() ? text : juce::String ("Trigger!");
+    }
+    return {};
+}
+
 bool AudioEngine::isVoiceModified() const
 {
     const auto* p = library.find (library.getActiveId());
@@ -863,20 +949,38 @@ void AudioEngine::setMonitorSettings (const MonitorSettings& s)
 void AudioEngine::tick()
 {
     const double t0 = nowSeconds();
+    // Each part is timed so the diagnostics can say what a slow tick was
+    // doing (the "slowest UI frame" used to include all of this).
+    double phaseStart = t0;
+    auto mark = [this, &phaseStart] (const char* phase)
+    {
+        const double t = nowSeconds(), ms = (t - phaseStart) * 1000.0;
+        if (ms > slowestPhaseMs)
+        {
+            slowestPhaseMs = ms;
+            slowestPhase = phase;
+        }
+        phaseStart = t;
+    };
     graph.collectGarbage();
     soundboard.tick();
+    mark ("soundboard");
     hotkeyManager->tick();   // pass-through presses -> runHotkeyAction
+    drainTriggerActions();   // graph triggers -> soundboard / mute / voices
     if (const auto key = soundboard.getChangeCounter() * 1000003u + library.getChangeCounter(); key != hotkeyTargetsKey)
     {
         hotkeyTargetsKey = key;   // pads / voices added or removed: re-check the hotkeys that use them
         applyHotkeys();
     }
+    mark ("hotkeys and triggers");
     const double now = nowSeconds();
     saveGraphIfChanged (now);
     if (now - lastGraphCheck < 0.05)   // same once-a-second cadence as the graph
         saveSoundboardIfChanged (false);
+    mark ("saving settings");
     updateInputHealth (now);
     watchdog (now);
+    mark ("device watchdog");
     if (started)
     {
         auto* device = isDeviceRunning() ? deviceManager.getCurrentAudioDevice() : nullptr;
@@ -891,6 +995,7 @@ void AudioEngine::tick()
             store.saveMonitorSettings (monitor->getPreference());
         }
     }
+    mark ("monitor output");
     const int xruns = deviceManager.getXRunCount();
     if (isDeviceRunning())
         overload.update (now, deviceManager.getCpuUsage(), std::max (0, xruns));
@@ -932,7 +1037,9 @@ void AudioEngine::tick()
                 break;
         }
     }
-    slowestTickMs = juce::jmax (slowestTickMs, (nowSeconds() - t0) * 1000.0);
+    mark ("buffer size tuner");
+    lastTickMs = (nowSeconds() - t0) * 1000.0;
+    slowestTickMs = juce::jmax (slowestTickMs, lastTickMs);
 }
 
 void AudioEngine::updateInputHealth (double now)
@@ -1056,6 +1163,23 @@ void AudioEngine::setBufferSize (int samples)
     tuner.stop();
     lastMessage = changeLiveSetup (0.0, samples);
     savePreference();
+}
+
+int AudioEngine::getLargerBufferSize()
+{
+    auto* device = deviceManager.getCurrentAudioDevice();
+    if (device == nullptr)
+        return 0;
+    const int current = device->getCurrentBufferSizeSamples();
+    int doubled = 0, next = 0;
+    for (auto size : device->getAvailableBufferSizes())
+    {
+        if (size > current && (next == 0 || size < next))
+            next = size;
+        if (size >= current * 2 && (doubled == 0 || size < doubled))
+            doubled = size;
+    }
+    return doubled > 0 ? doubled : next;
 }
 
 void AudioEngine::setAutoBufferSize (bool shouldAutoTune)
@@ -1218,12 +1342,14 @@ juce::String AudioEngine::getDiagnostics() const
       << ", overload events " << overload.getOverloadEvents() << ")\n"
       << "Graph: " << (customGraph ? "custom" : "chain") << ", " << (int) graph.getGraph().nodes.size() << " nodes, "
       << (graph.getPlan() != nullptr ? graph.getPlan()->getNumAlignedConnections() : 0) << " aligned connections, "
-      << "plan swaps " << graph.getEngine().getSwapCount() << ", muted (NaN) blocks " << s.mutedBlocks
+      << "plan swaps " << graph.getEngine().getSwapCount() << ", muted (NaN) blocks " << s.mutedBlocks << ", trigger actions dropped " << getDroppedTriggerActions()
       << (graphProblem.isNotEmpty() ? ", FAIL-SAFE: " + graphProblem : juce::String()) << "\n"
       << "Status message: " << s.message << "\n"
       << "Automatic reopens: " << automaticReopens << "\n"
       << "UI thread: slowest frame " << juce::String (slowestUiFrameMs, 1) << " ms, frames over 50 ms: " << slowUiFrames
-      << ", slowest engine tick " << juce::String (slowestTickMs, 1) << " ms, slowest device open "
+      << " (UI work only), slowest engine tick " << juce::String (slowestTickMs, 1) << " ms"
+      << (slowestPhase != nullptr ? " (" + juce::String (slowestPhase) + " " + juce::String (slowestPhaseMs, 1) + " ms)" : juce::String())
+      << ", slowest device open "
       << juce::String (juce::roundToInt (slowestOpenMs)) << " ms\n"
       << "Power throttling: " << powerStatus << "\n"
       << "Monitor: " << monitorSummary() << "\n"
@@ -1253,7 +1379,8 @@ juce::String AudioEngine::getDiagnostics() const
 
     r << "Recent device opens (newest last):\n";
     for (const auto& e : openLog)
-        r << "  " << e.time << "  " << juce::String (juce::roundToInt (e.ms)) << " ms  " << e.what << "  ->  " << e.result << "\n";
+        r << "  " << e.time << "  " << juce::String (juce::roundToInt (e.ms)) << " ms  " << e.what << "  ->  " << e.result
+          << (e.breakdown.isNotEmpty() ? "  (" + e.breakdown + ")" : juce::String()) << "\n";
     r << "\n";
 
     r << "Available devices:\n";

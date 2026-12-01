@@ -28,7 +28,12 @@ public:
 
     explicit GraphDocument (const NodeRegistry& registry = builtinNodeRegistry());
 
-    const NodeGraph& graph() const noexcept { return doc; }
+    /** The whole graph (what the engine runs). */
+    const NodeGraph& graph() const noexcept { return root; }
+    /** What the editor shows and edits: the whole graph, or - inside a
+        subgraph (enterSubgraph) - that definition's nodes and wires. Every
+        edit below acts on this view and is one undo step of the whole graph. */
+    const NodeGraph& view() const noexcept { return doc; }
     /** Replaces the document and clears the history (e.g. after the voice was
         changed outside the editor). */
     void reset (const NodeGraph& g);
@@ -71,6 +76,55 @@ public:
     bool importJson (const std::string& json, std::string* error = nullptr);
     std::string exportJson() const { return doc.toJson().toStdString(); }
 
+    //==========================================================================
+    // Subgraphs (D24)
+
+    /** Turns the selected nodes into a subgraph: a new definition with them
+        inside, Subgraph Input / Output nodes for every wire that crossed the
+        selection, and one instance in their place (one step). Microphone,
+        Output and Soundboard stay outside. Returns the instance id, or ""
+        with `why`. */
+    std::string collapseToSubgraph (const std::vector<std::string>& ids, const std::string& name, std::string* why = nullptr);
+    /** Replaces an instance by a copy of its contents (one step). The
+        definition is removed when nothing uses it any more. */
+    bool expandSubgraph (const std::string& instanceId);
+    /** Another instance of an existing definition (shares its nodes and values). */
+    std::string addSubgraphInstance (const std::string& defId, float x, float y, std::string* why = nullptr);
+    bool renameSubgraph (const std::string& defId, const std::string& name);
+    /** Adds a copy of `def` (fresh id) and one instance of it (one step). */
+    std::string insertSubgraph (const SubgraphDef& def, float x, float y, std::string* why = nullptr);
+
+    //==========================================================================
+    // Copy / paste (also between graphs: the text goes on the clipboard)
+
+    /** The nodes, the wires between them and the subgraph definitions they
+        use, as graph JSON. Empty if none of `ids` exist. */
+    std::string copyNodes (const std::vector<std::string>& ids) const;
+    /** Pastes JSON from copyNodes() (or any exported graph) with its top-left
+        node at (x, y): fresh ids, definitions reused when identical. Nodes
+        that can exist only once (Microphone, Output, Soundboard) are skipped
+        when the graph already has one, and inside a subgraph. One step;
+        returns the new ids (empty + `why` on failure). */
+    std::vector<std::string> paste (const std::string& json, float x, float y, std::string* why = nullptr);
+    /** Instances of `defId` anywhere (top level and inside other definitions). */
+    int countInstances (const std::string& defId) const;
+
+    /** Edit inside a definition (an instance id or a definition id). Not an
+        undo step; undo / redo leave the subgraph when it disappears. */
+    bool enterSubgraph (const std::string& instanceOrDefId);
+    /** Back out one level (true if there was one). */
+    bool exitSubgraph();
+    void exitToTop();
+    /** Definition ids from the top level to the one being edited. */
+    const std::vector<std::string>& scopePath() const noexcept { return scope; }
+    bool inSubgraph() const noexcept { return ! scope.empty(); }
+
+    /** A text property (keyword, sound, pad, message...) as one undo step. */
+    bool setTextProperty (const std::string& nodeId, const std::string& prop, const std::string& value);
+    /** Parameter values as one undo step (e.g. after a slider drag): `values`
+        replaces the node's overrides. */
+    bool setParameters (const std::string& nodeId, const std::map<std::string, float>& values, const std::string& stepName);
+
     bool canUndo() const noexcept { return ! undoStack.empty(); }
     bool canRedo() const noexcept { return ! redoStack.empty(); }
     std::string undoName() const { return canUndo() ? undoStack.back().name : std::string(); }
@@ -92,11 +146,16 @@ private:
         std::string name;
         NodeGraph before;
     };
-    void record (std::string name);   // snapshot `doc` before an edit
-    void changed() { ++revision; }
+    void record (std::string name);   // snapshot `root` before an edit
+    void changed();                    // the view was edited: write it back into `root`
+    void rebuildView();                // `root` changed (undo, reset): derive the view again
+    /** Validates `trial` (an edited view) as part of the whole graph. */
+    std::string validateView (const NodeGraph& trial) const;
 
     const NodeRegistry& registry;
-    NodeGraph doc;
+    NodeGraph root;                    // the whole graph
+    NodeGraph doc;                     // the edited view (== root at the top level)
+    std::vector<std::string> scope;    // definition ids being edited (outermost first)
     std::vector<Step> undoStack, redoStack;
     bool gesture = false;
     Step gestureStart;
