@@ -4,6 +4,7 @@
 // (CI: core-tests-linux (linux-release) and windows-build (MSVC Release)).
 //
 //   vc_bench [--markdown] [--json-out <file>]
+//   vc_bench --latency      (latency table for docs/LATENCY.md; no timing)
 //
 // Per cell: mean, p50, p99 and max block time as % of the block period.
 // Worst-case matters more than the mean for a real-time callback: a block
@@ -35,6 +36,50 @@ std::string jsonEscape (const std::string& s)
     return o;
 }
 
+/** Markdown table: reported latency (and creative delay) of every voice
+    effect - each pitch mode separately - at every supported rate. The tests
+    check that the measured delay equals the reported one at each rate. */
+int printLatencyTable()
+{
+    const double rates[] = { 44100.0, 48000.0, 88200.0, 96000.0, 192000.0 };
+    std::printf ("| Effect |");
+    for (double r : rates)
+        std::printf (" %g kHz |", r / 1000.0);
+    std::printf ("\n|---|");
+    for (size_t i = 0; i < std::size (rates); ++i)
+        std::printf ("---:|");
+    std::printf ("\n");
+    auto row = [&] (const std::string& label, const std::string& type, int pitchMode)
+    {
+        std::printf ("| %s |", label.c_str());
+        for (double r : rates)
+        {
+            auto node = builtinNodeRegistry().create (type, {});
+            if (pitchMode >= 0)
+                node->setParameter ("mode", (float) pitchMode);
+            node->prepare (r, 256);
+            const int lat = node->getLatencySamples(), creative = node->getCreativeDelaySamples();
+            if (lat == 0 && creative == 0)
+                std::printf (" 0 |");
+            else if (lat > 0)
+                std::printf (" %.1f ms (%d) |", 1000.0 * lat / r, lat);
+            else
+                std::printf (" 0 (creative %.1f ms) |", 1000.0 * creative / r);
+        }
+        std::printf ("\n");
+    };
+    for (const auto* info : builtinNodeRegistry().list())
+        if (info->isUserEffect && info->available)
+        {
+            if (info->typeId == "pitch_shift")
+                for (int m = 0; m < PitchShiftNode::numModes; ++m)
+                    row (std::string ("Pitch Shift: ") + PitchShiftNode::modeName (m), info->typeId, m);
+            else
+                row (info->displayName, info->typeId, -1);
+        }
+    return 0;
+}
+
 } // namespace
 
 int main (int argc, char** argv)
@@ -47,6 +92,8 @@ int main (int argc, char** argv)
             md = true;
         else if (std::strcmp (argv[i], "--json-out") == 0 && i + 1 < argc)
             jsonPath = argv[++i];
+        else if (std::strcmp (argv[i], "--latency") == 0)
+            return printLatencyTable();
     }
 #if defined(NDEBUG)
     const char* build = "release";

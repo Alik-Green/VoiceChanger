@@ -67,10 +67,10 @@ void OutputNode::process (const std::vector<AudioView>& inputs, std::vector<Audi
 //==============================================================================
 MixerNode::MixerNode()
 {
-    addParameter (ParamDescriptor::number ("mic_db", "Mic level", -60.0f, 12.0f, 0.0f, 0.1f, "dB"));
+    addParameter (ParamDescriptor::number ("mic_db", "Mic level", -60.0f, 24.0f, 0.0f, 0.1f, "dB"));
     addParameter (ParamDescriptor::toggle ("mic_mute", "Mute mic", false));
-    addParameter (ParamDescriptor::number ("sb_db", "Soundboard level", -60.0f, 12.0f, 0.0f, 0.1f, "dB"));
-    addParameter (ParamDescriptor::number ("master_db", "Master level", -60.0f, 12.0f, 0.0f, 0.1f, "dB"));
+    addParameter (ParamDescriptor::number ("sb_db", "Soundboard level", -60.0f, 24.0f, 0.0f, 0.1f, "dB"));
+    addParameter (ParamDescriptor::number ("master_db", "Master level", -60.0f, 24.0f, 0.0f, 0.1f, "dB"));
 }
 
 float MixerNode::micTarget() const noexcept
@@ -193,7 +193,7 @@ void BlendNode::process (const std::vector<AudioView>& inputs, std::vector<Audio
 //==============================================================================
 OffsetNode::OffsetNode()
 {
-    addParameter (ParamDescriptor::number ("time_ms", "Time", 0.0f, kMaxMs, 30.0f, 0.1f, "ms"));
+    addParameter (ParamDescriptor::number ("time_ms", "Time", 0.0f, kMaxMs, 30.0f, 0.1f, "ms").withCentre (150.0f));
 }
 
 int OffsetNode::targetSamples() const noexcept
@@ -214,8 +214,8 @@ void OffsetNode::prepare (double sampleRate, int maxBlockSize)
 
 void OffsetNode::reset() noexcept
 {
-    std::fill (line.begin(), line.end(), 0.0f);
     writePos = 0;
+    valid = 0;
     delay = prevDelay = targetSamples();
     fadePos = fadeLen;
     silentAge = 1LL << 40;
@@ -231,7 +231,7 @@ void OffsetNode::process (const std::vector<AudioView>& inputs, std::vector<Audi
     const int mask = capacity - 1;
     if (skipped.exchange (false, std::memory_order_relaxed))
     {
-        std::fill (line.begin(), line.end(), 0.0f);   // resuming after a bypass
+        valid = 0;   // resuming after a bypass: start empty (O(1), see the header)
         fadePos = fadeLen;
         delay = prevDelay = std::min (targetSamples(), capacity - n - 1);
     }
@@ -251,18 +251,22 @@ void OffsetNode::process (const std::vector<AudioView>& inputs, std::vector<Audi
         float* buf = line.data() + (size_t) c * (size_t) capacity;
         for (int i = 0; i < n; ++i)
             buf[(writePos + i) & mask] = ch[i];
+        // Sample i of this block reads the one written d samples earlier; it
+        // exists only if valid + i - d >= 0 (older = before the last clear).
+        auto tap = [&] (int i, int d) { return valid + i - d >= 0 ? buf[(writePos + i - d) & mask] : 0.0f; };
         for (int i = 0; i < n; ++i)
         {
-            float v = buf[(writePos + i - delay) & mask];
+            float v = tap (i, delay);
             if (fading && fadePos + i < fadeLen)
             {
                 const float g = (float) (fadePos + i + 1) / (float) fadeLen;
-                v = g * v + (1.0f - g) * buf[(writePos + i - prevDelay) & mask];
+                v = g * v + (1.0f - g) * tap (i, prevDelay);
             }
             ch[i] = v;
         }
     }
     writePos = (writePos + n) & mask;
+    valid = std::min (capacity, valid + n);
     if (fading)
         fadePos = std::min (fadeLen, fadePos + n);
     out.silent = inSilent && silentAge >= (long long) std::max (delay, prevDelay) + n;

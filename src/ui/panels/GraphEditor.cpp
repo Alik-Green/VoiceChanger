@@ -43,14 +43,95 @@ int numOutputs (const std::string& type) { return portCounts (type).second; }
 juce::String msText (int samples, double sr)
 {
     const double ms = samples * 1000.0 / juce::jmax (1.0, sr);
-    return juce::String (ms, ms < 10.0 ? 1 : 0) + " ms";
+    // (juce::String (x, 0) prints every digit, so whole numbers are rounded explicitly.)
+    return (ms < 10.0 ? juce::String (ms, 1) : juce::String (juce::roundToInt (ms))) + " ms";
+}
+
+/** One row of the add-node menu: an icon tile tinted with the category hue,
+    the name and a one-line description (or a category's node list). */
+class NodeMenuRow final : public juce::PopupMenu::CustomComponent
+{
+public:
+    NodeMenuRow (Icon i, juce::Colour h, juce::String t, juce::String d, bool sub, bool en)
+        : juce::PopupMenu::CustomComponent (true), icon (i), hue (h), title (std::move (t)), detail (std::move (d)),
+          hasSub (sub), enabled (en)
+    {
+        setTitle (title);
+        setDescription (detail);
+    }
+
+    void getIdealSize (int& w, int& h) override
+    {
+        const auto& t = Theme::get();
+        const auto& m = t.m();
+        h = m.catalogueRowHeight - m.space1;
+        const float textW = juce::jmax (juce::GlyphArrangement::getStringWidth (t.body (true), title),
+                                        juce::jmin (300.0f, juce::GlyphArrangement::getStringWidth (t.small(), detail)));
+        w = juce::jlimit (220, 400, (int) std::ceil (textW) + h + m.space4 + (hasSub ? 24 : m.space2));
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto& t = Theme::get();
+        const auto& m = t.m();
+        auto r = getLocalBounds().reduced (m.space1, 1).toFloat();
+        if (isItemHighlighted() && enabled)
+        {
+            g.setColour (col (Role::hover));
+            g.fillRoundedRectangle (r, m.radiusControl);
+        }
+        auto tile = r.removeFromLeft (r.getHeight()).reduced ((float) m.space1 + 1.0f);
+        g.setColour (hue.withAlpha (enabled ? 0.18f : 0.07f));
+        g.fillRoundedRectangle (tile, m.radiusControl);
+        g.setColour (hue.withAlpha (enabled ? 0.55f : 0.2f));
+        g.drawRoundedRectangle (tile.reduced (0.5f), m.radiusControl, 1.0f);
+        drawIcon (g, icon, tile.reduced (tile.getWidth() * 0.24f), enabled ? hue : col (Role::textDisabled));
+        r.removeFromLeft ((float) m.space2);
+        if (hasSub)
+            drawIcon (g, Icon::chevronRight, r.removeFromRight (20.0f).withSizeKeepingCentre (12.0f, 12.0f), col (Role::textSecondary));
+        auto top = r.removeFromTop (r.getHeight() * 0.52f);
+        g.setFont (t.body (true));
+        g.setColour (enabled ? col (Role::text) : col (Role::textDisabled));
+        g.drawFittedText (title, top.toNearestInt(), juce::Justification::bottomLeft, 1, 0.9f);
+        g.setFont (t.small());
+        g.setColour (enabled ? col (Role::textSecondary) : col (Role::textDisabled));
+        g.drawText (detail, r, juce::Justification::topLeft, true);
+    }
+
+private:
+    Icon icon;
+    juce::Colour hue;
+    juce::String title, detail;
+    bool hasSub, enabled;
+};
+
+/** Add-menu category order: voice effects first, plumbing last. */
+int categoryRank (const juce::String& c)
+{
+    static const juce::StringArray order { "Pitch", "Character", "Space", "Modulation", "Dynamics", "Cleanup",
+                                           "EQ", "Utility", "Mix", "Source", "IO", "Effect" };
+    const int i = order.indexOf (c);
+    return i < 0 ? order.size() : i;
+}
+
+juce::String categoryLabel (const juce::String& c)
+{
+    if (c == "IO") return "Input / Output";
+    if (c == "Effect") return "Neural (coming soon)";
+    return c;
+}
+
+/** Node types added recently (most recent first, this session). */
+std::vector<std::string>& recentNodeTypes()
+{
+    static std::vector<std::string> recent;
+    return recent;
 }
 
 } // namespace
 
 //==============================================================================
 class GraphEditor::Canvas final : public juce::Component,
-                                  public juce::DragAndDropTarget,
                                   public juce::TooltipClient
 {
 public:
@@ -280,11 +361,34 @@ public:
         {
             g.setColour (col (Role::textSecondary));
             g.setFont (t.body());
-            g.drawFittedText ("Empty graph. Pick a template, or drag a Microphone and an Output from the palette.",
+            g.drawFittedText ("Empty graph. Pick a template, or right-click to add a Microphone and an Output.",
                               getLocalBounds().reduced (m.space6), juce::Justification::centred, 3);
         }
 
+        paintLiveBadge (g);
         paintStatus (g);
+    }
+
+    /** Top-left pill: Live / Not applied, node count, latency. */
+    void paintLiveBadge (juce::Graphics& g)
+    {
+        const auto& t = Theme::get();
+        const auto& m = t.m();
+        const auto text = editor.statusText();
+        const bool bad = GraphRules::hasErrors (editor.issues) || editor.applyError.isNotEmpty();
+        const float w = juce::GlyphArrangement::getStringWidth (t.small(), text) + (float) (m.space4 + m.space3 + m.space2);
+        auto pill = juce::Rectangle<float> ((float) m.space3, (float) m.space3, w, (float) m.captionHeight + (float) m.space1);
+        g.setColour (col (Role::panel).withAlpha (0.92f));
+        g.fillRoundedRectangle (pill, pill.getHeight() * 0.5f);
+        g.setColour (col (Role::divider));
+        g.drawRoundedRectangle (pill.reduced (0.5f), pill.getHeight() * 0.5f, 1.0f);
+        auto inner = pill.reduced ((float) m.space2, 0.0f);
+        g.setColour (col (bad ? Role::danger : Role::success));
+        g.fillEllipse (inner.removeFromLeft (8.0f).withSizeKeepingCentre (8.0f, 8.0f));
+        inner.removeFromLeft ((float) m.space2);
+        g.setColour (col (Role::textSecondary));
+        g.setFont (t.small());
+        g.drawText (text, inner, juce::Justification::centredLeft, false);
     }
 
     void paintNode (juce::Graphics& g, const NodeSpec& n, bool hasIssue)
@@ -301,9 +405,18 @@ public:
         g.fillRoundedRectangle (box.translated (0.0f, 2.0f * zoom), r);
         g.setColour (col (Role::raised));
         g.fillRoundedRectangle (box, r);
-        const auto border = hasIssue ? col (Role::danger) : selected ? col (Role::accent) : off ? col (Role::divider) : col (Role::accent).withAlpha (0.55f);
+        // Outline in the node's category hue (dimmed when off); selection adds
+        // an accent ring just outside it, problems turn the outline red.
+        const auto hue = t.nodeTypeHue (n.type);
+        const auto border = hasIssue ? col (Role::danger) : off ? hue.withAlpha (0.35f) : hue;
+        if (selected)
+        {
+            const float gap = 3.0f * juce::jmax (0.8f, zoom);
+            g.setColour (col (Role::accent));
+            g.drawRoundedRectangle (box.expanded (gap), r + gap, 2.0f * juce::jmax (0.8f, zoom));
+        }
         g.setColour (border);
-        g.drawRoundedRectangle (box.reduced (0.5f), r, (selected || hasIssue ? 2.2f : 1.2f) * juce::jmax (0.8f, zoom));
+        g.drawRoundedRectangle (box.reduced (0.75f), r, (hasIssue ? 2.2f : 1.5f) * juce::jmax (0.8f, zoom));
 
         // Text keeps a readable minimum size when zoomed out (semantic zoom):
         // the second line and port labels are dropped when the box gets small.
@@ -319,7 +432,7 @@ public:
             if (box.getWidth() >= 70.0f)
             {
                 drawIcon (g, iconForNodeType (n.type), top.removeFromLeft (icon + 2.0f).withSizeKeepingCentre (icon, icon),
-                          off ? col (Role::textDisabled) : col (Role::accent));
+                          off ? col (Role::textDisabled) : hue);
                 top.removeFromLeft (juce::jmax (2.0f, (float) m.space1 * zoom));
             }
             g.setColour (off ? col (Role::textSecondary) : col (Role::text));
@@ -713,25 +826,85 @@ public:
         }
     }
 
-    void showAddMenu (juce::Point<float> at)
+    /** The add-node menu (right-click on the background, double-click, the
+        toolbar's Add node). Recently added types first, then one submenu per
+        category; each row has the node's icon in its category hue and a short
+        description. `at` = where the node goes (canvas coordinates);
+        `target` = component to anchor the menu to (default: the mouse point). */
+    void showAddMenu (juce::Point<float> at, juce::Component* target = nullptr)
     {
-        juce::PopupMenu add;
-        std::map<std::string, juce::PopupMenu> byCategory;
-        std::vector<std::string> ids;
-        for (const auto& e : catalogueEntries (builtinNodeRegistry(), false))
+        const auto entries = catalogueEntries (builtinNodeRegistry(), false);
+        auto ids = std::make_shared<std::vector<std::string>>();
+        const auto& t = Theme::get();
+        auto row = [&] (const CatalogueEntry& e, bool withCategory)
         {
-            ids.push_back (e.id.toStdString());
-            byCategory[e.category.toStdString()].addItem ((int) ids.size(), e.name + (e.enabled ? "" : " (coming soon)"), e.enabled);
+            ids->push_back (e.id.toStdString());
+            juce::PopupMenu::Item item;
+            item.itemID = (int) ids->size();
+            item.text = e.name;
+            item.isEnabled = e.enabled;
+            const auto desc = e.enabled ? e.description.upToFirstOccurrenceOf (". Zero latency", false, false)
+                                        : juce::String ("Coming soon");
+            item.customComponent = new NodeMenuRow (e.icon, t.nodeHue (e.category), e.name,
+                                                    withCategory ? categoryLabel (e.category) + " - " + desc : desc, false, e.enabled);
+            return item;
+        };
+
+        juce::PopupMenu menu;
+        menu.addSectionHeader ("Add node");
+        int recentShown = 0;
+        for (const auto& type : recentNodeTypes())
+            for (const auto& e : entries)
+                if (e.id == juce::String (type) && e.enabled && recentShown < 3)
+                {
+                    menu.addItem (row (e, true));
+                    ++recentShown;
+                }
+        if (recentShown > 0)
+            menu.addSeparator();
+
+        juce::StringArray cats;
+        for (const auto& e : entries)
+            cats.addIfNotAlreadyThere (e.category);
+        std::stable_sort (cats.begin(), cats.end(), [] (const juce::String& x, const juce::String& y)
+                          { return categoryRank (x) < categoryRank (y); });
+        for (const auto& cat : cats)
+        {
+            juce::PopupMenu sub;
+            juce::StringArray names;
+            Icon icon = Icon::graph;
+            bool anyEnabled = false;
+            for (const auto& e : entries)
+                if (e.category == cat)
+                {
+                    if (names.isEmpty())
+                        icon = e.icon;
+                    names.add (e.name.upToFirstOccurrenceOf (" (", false, false));
+                    anyEnabled = anyEnabled || e.enabled;
+                    sub.addItem (row (e, false));
+                }
+            juce::PopupMenu::Item item;
+            item.text = categoryLabel (cat);
+            item.subMenu = std::make_unique<juce::PopupMenu> (std::move (sub));
+            item.customComponent = new NodeMenuRow (icon, t.nodeHue (cat), categoryLabel (cat), names.joinIntoString (", "), true, anyEnabled);
+            menu.addItem (std::move (item));
         }
-        for (auto& [cat, menu] : byCategory)
-            add.addSubMenu (cat, menu);
+
         const auto world = toWorld (at);
-        add.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (localAreaToGlobal (juce::Rectangle<int> (1, 1).withPosition (at.toInt()))),
-                           [safe = juce::Component::SafePointer<Canvas> (this), ids, world] (int r)
-                           {
-                               if (safe != nullptr && r > 0 && r <= (int) ids.size())
-                                   safe->editor.addNodeAt (ids[(size_t) r - 1], world);
-                           });
+        auto options = juce::PopupMenu::Options();
+        options = target != nullptr ? options.withTargetComponent (target)
+                                    : options.withTargetScreenArea (localAreaToGlobal (juce::Rectangle<int> (1, 1).withPosition (at.toInt())));
+        menu.showMenuAsync (options.withMinimumWidth (240),
+                            [safe = juce::Component::SafePointer<Canvas> (this), ids, world] (int r)
+                            {
+                                if (safe == nullptr || r <= 0 || r > (int) ids->size())
+                                    return;
+                                const auto type = (*ids)[(size_t) r - 1];
+                                auto& recent = recentNodeTypes();
+                                recent.erase (std::remove (recent.begin(), recent.end(), type), recent.end());
+                                recent.insert (recent.begin(), type);
+                                safe->editor.addNodeAt (type, world);
+                            });
     }
 
     void showContextMenu (juce::Point<float> at)
@@ -782,15 +955,6 @@ public:
         showAddMenu (at);
     }
 
-    // Drag and drop from the palette
-    bool isInterestedInDragSource (const SourceDetails& d) override { return d.description.toString().startsWith ("node:"); }
-    void itemDropped (const SourceDetails& d) override
-    {
-        const auto& m = metrics();
-        const auto world = toWorld (d.localPosition.toFloat()) - juce::Point<float> (m.graphNodeWidth, m.graphNodeHeight) * 0.5f;
-        editor.addNodeAt (d.description.toString().fromFirstOccurrenceOf ("node:", false, false).toStdString(), world);
-    }
-
     juce::String getTooltip() override
     {
         const auto p = getMouseXYRelative().toFloat();
@@ -799,7 +963,9 @@ public:
             const auto* n = doc().findNode (hp->node);
             const auto name = n != nullptr ? juce::String (GraphDocument::inputPortName (n->type, hp->port)) : juce::String();
             return hp->output ? "Output: drag to an input to connect"
-                              : "Input" + (name.isNotEmpty() ? " " + name : juce::String()) + ": several wires into one input are summed";
+                              : "Input" + (name.isNotEmpty() ? " " + name : juce::String())
+                                    + ": takes one wire. Connecting another replaces it; drag from here to move the wire."
+                                    " To mix signals, use an Add or Blend node.";
         }
         if (const auto* n = nodeAt (p))
             if (const auto* info = builtinNodeRegistry().find (n->type))
@@ -822,27 +988,14 @@ private:
 GraphEditor::GraphEditor (AudioEngine& e, DialogHost& d) : engine (e), dialogs (d)
 {
     canvas = std::make_unique<Canvas> (*this);
-    palette = std::make_unique<CatalogueBrowser> (catalogueEntries (builtinNodeRegistry(), false), false);
-    palette->setSearchPlaceholder ("Search nodes");
-    palette->setDragEnabled (true);
-    palette->onChoose = [this] (const juce::String& id)
-    {
-        // Double-click / Enter: place near the middle of the view, staggered.
-        const auto& m = metrics();
-        const auto c = canvas->toWorld (canvas->getLocalBounds().getCentre().toFloat());
-        const float step = m.graphGrid * (float) (paletteAdds++ % 5);
-        addNodeAt (id.toStdString(), c.translated (step - m.graphNodeWidth * 0.5f, step - m.graphNodeHeight * 0.5f));
-    };
     inspector = std::make_unique<EffectInspector>();
 
-    paletteCard.addAndMakeVisible (*palette);
     inspectorCard.addAndMakeVisible (nodeTitle);
     inspectorCard.addAndMakeVisible (nodeInfo);
     inspectorCard.addChildComponent (*inspector);
     inspectorCard.addChildComponent (bypassButton);
     inspectorCard.addChildComponent (deleteButton);
     nodeInfo.setJustification (juce::Justification::topLeft);
-    addAndMakeVisible (paletteCard);
     addAndMakeVisible (*canvas);
     addAndMakeVisible (inspectorCard);
 
@@ -853,6 +1006,18 @@ GraphEditor::GraphEditor (AudioEngine& e, DialogHost& d) : engine (e), dialogs (
     exportButton.setTooltip ("Save this graph as a JSON file");
     arrangeButton.setTooltip ("Line the nodes up in columns by signal flow");
     fitButton.setTooltip ("Show the whole graph (F)");
+    addButton.setTooltip ("Add a node (or right-click the canvas)");
+    newButton.setTooltip ("Start over: clear the graph or begin from the simple chain (undoable)");
+    addButton.onClick = [this]
+    {
+        // New nodes go near the middle of the view, staggered so repeated adds don't stack.
+        const auto& m = metrics();
+        const float step = m.graphGrid * (float) (addCount++ % 5);
+        const auto at = canvas->getLocalBounds().getCentre().toFloat()
+                        + juce::Point<float> (step - m.graphNodeWidth * 0.5f, step - m.graphNodeHeight * 0.5f) * canvas->zoom;
+        canvas->showAddMenu (at, &addButton);
+    };
+    newButton.onClick = [this] { newGraph(); };
     undoButton.onClick = [this] { if (doc.undo()) commit(); };
     redoButton.onClick = [this] { if (doc.redo()) commit(); };
     templatesButton.onClick = [this] { showTemplatesMenu(); };
@@ -877,8 +1042,8 @@ GraphEditor::GraphEditor (AudioEngine& e, DialogHost& d) : engine (e), dialogs (
                 commit();
     };
     deleteButton.onClick = [this] { canvas->deleteSelection(); };
-    for (auto* b : std::initializer_list<juce::Component*> { &undoButton, &redoButton, &templatesButton, &importButton, &exportButton,
-                                                            &arrangeButton, &fitButton })
+    for (auto* b : std::initializer_list<juce::Component*> { &addButton, &newButton, &undoButton, &redoButton, &templatesButton,
+                                                            &importButton, &exportButton, &arrangeButton, &fitButton })
         addAndMakeVisible (b);
 
     const auto live = engine.getGraphSnapshot();
@@ -983,7 +1148,11 @@ void GraphEditor::refresh()
     // A node created by the last edit may only now exist in the runtime.
     if (! inspectedId.empty() && inspector->getNode() == nullptr && rt.getNode (inspectedId) != nullptr)
         updateInspector();
-    repaint (getLocalBounds().removeFromTop (metrics().rowHeight + metrics().space2));   // status text
+    if (const auto st = statusText(); st != lastStatus)   // the canvas's top-left Live badge
+    {
+        lastStatus = st;
+        canvas->repaint (0, 0, juce::jmin (canvas->getWidth(), 480), metrics().captionHeight + metrics().space4 * 2);
+    }
 }
 
 void GraphEditor::updateToolbar()
@@ -1008,7 +1177,8 @@ void GraphEditor::updateInspector()
         inspectorCard.setTitle ("Node");
         nodeTitle.setText (selection.empty() ? "Nothing selected" : juce::String ((int) selection.size()) + " nodes selected");
         nodeInfo.setText (selection.empty() ? "Click a node to see its settings. Drag from an output (right) to an input (left) to connect. "
-                                              "Several wires into one input are added together; parallel paths are lined up automatically.\n\nDrag empty space to move around, mouse wheel to zoom, F to fit."
+                                              "An input takes one wire (a new one replaces it); mix signals with Add or Blend. Parallel paths are lined up automatically.\n\n"
+                                              "Right-click empty space (or Add node) to add a node. Drag empty space to move around, mouse wheel to zoom, F to fit."
                                             : "Delete removes them; Ctrl+D duplicates them.");
         inspector->setNode (nullptr);
         inspector->setVisible (false);
@@ -1060,6 +1230,130 @@ void GraphEditor::loadTemplate (const std::string& templateId)
                 n.params = cur->params;
     std::string err;
     if (doc.importJson (g.toJson().toStdString(), &err))
+    {
+        selection.clear();
+        commit();
+        canvas->fit();
+    }
+}
+
+std::unique_ptr<juce::Component> GraphEditor::createAddMenuPreview (const juce::String& openCategory)
+{
+    // Screenshots: the add menu's top level next to one open submenu, drawn
+    // with the same rows and menu background as the real (pop-up) menu.
+    class Preview final : public juce::Component
+    {
+    public:
+        explicit Preview (const juce::String& open)
+        {
+            const auto entries = catalogueEntries (builtinNodeRegistry(), false);
+            const auto& t = Theme::get();
+            juce::StringArray cats;
+            for (const auto& e : entries)
+                cats.addIfNotAlreadyThere (e.category);
+            std::stable_sort (cats.begin(), cats.end(), [] (const juce::String& x, const juce::String& y)
+                              { return categoryRank (x) < categoryRank (y); });
+            for (const auto& cat : cats)
+            {
+                juce::StringArray names;
+                Icon icon = Icon::graph;
+                bool anyEnabled = false;
+                for (const auto& e : entries)
+                    if (e.category == cat)
+                    {
+                        if (names.isEmpty())
+                            icon = e.icon;
+                        names.add (e.name.upToFirstOccurrenceOf (" (", false, false));
+                        anyEnabled = anyEnabled || e.enabled;
+                        if (cat == open)
+                            sub.add (new NodeMenuRow (e.icon, t.nodeHue (e.category), e.name,
+                                                      e.description.upToFirstOccurrenceOf (". Zero latency", false, false), false, e.enabled));
+                    }
+                top.add (new NodeMenuRow (icon, t.nodeHue (cat), categoryLabel (cat), names.joinIntoString (", "), true, anyEnabled));
+                if (cat == open)
+                    openRow = top.size() - 1;
+            }
+            for (auto* r : top) addAndMakeVisible (r);
+            for (auto* r : sub) addAndMakeVisible (r);
+            int w = 0, h = 0;
+            widths (top, w, h);
+            leftW = w + 8;
+            leftH = h * top.size() + 8 + headerH;
+            widths (sub, w, h);
+            rightW = sub.isEmpty() ? 0 : w + 8;
+            rightH = h * sub.size() + 8;
+            rowH = h;
+            setSize (leftW + (rightW > 0 ? rightW - 2 : 0), juce::jmax (leftH, rightH + headerH + openRow * rowH));
+            int y = 4 + headerH;
+            for (auto* r : top) { r->setBounds (4, y, leftW - 8, rowH); y += rowH; }
+            y = 4 + headerH + openRow * rowH;
+            for (auto* r : sub) { r->setBounds (leftW + 2, y, rightW - 8, rowH); y += rowH; }
+        }
+        void paint (juce::Graphics& g) override
+        {
+            auto& lf = getLookAndFeel();
+            {
+                juce::Graphics::ScopedSaveState s (g);
+                g.reduceClipRegion (0, 0, leftW, leftH);   // the background uses fillAll
+                lf.drawPopupMenuBackground (g, leftW, leftH);
+                lf.drawPopupMenuSectionHeader (g, { 4, 4, leftW - 8, headerH }, "Add node");
+                if (openRow >= 0)
+                {
+                    g.setColour (col (Role::hover));
+                    g.fillRoundedRectangle (top[openRow]->getBounds().toFloat().reduced (metrics().space1, 1.0f), metrics().radiusControl);
+                }
+            }
+            if (rightW > 0)
+            {
+                juce::Graphics::ScopedSaveState s (g);
+                g.setOrigin (leftW - 2, headerH + openRow * rowH);
+                g.reduceClipRegion (0, 0, rightW, rightH);   // the background uses fillAll
+                lf.drawPopupMenuBackground (g, rightW, rightH);
+            }
+        }
+
+    private:
+        static void widths (const juce::OwnedArray<NodeMenuRow>& rows, int& w, int& h)
+        {
+            w = 0;
+            h = 0;
+            for (auto* r : rows)
+            {
+                int rw = 0, rh = 0;
+                r->getIdealSize (rw, rh);
+                w = juce::jmax (w, rw);
+                h = juce::jmax (h, rh);
+            }
+        }
+        juce::OwnedArray<NodeMenuRow> top, sub;
+        int leftW = 0, leftH = 0, rightW = 0, rightH = 0, rowH = 0, openRow = -1;
+        const int headerH = 22;
+    };
+    return std::make_unique<Preview> (openCategory);
+}
+
+void GraphEditor::newGraph()
+{
+    // Two starts: a clear canvas (Microphone -> Output) or the simple chain
+    // (with the soundboard, mixer and limiter). Both are one undo step.
+    auto text = std::make_unique<TextLabel> ("Clear leaves just Microphone -> Output (the soundboard is silent until you "
+                                             "add its node). Simple chain adds the soundboard, mixer and limiter.\n"
+                                             "Undo (Ctrl+Z) brings the current graph back.",
+                                             TextLabel::Style::secondary);
+    text->setJustification (juce::Justification::topLeft);
+    const auto& m = metrics();
+    text->setSize (m.dialogMinWidth + m.space6 * 2, m.dialogFooterHeight + m.space4);
+    auto safe = juce::Component::SafePointer<GraphEditor> (this);
+    dialogs.show ("Start a new graph?", std::move (text),
+                  { { "Cancel", PushButton::Kind::neutral, {} },
+                    { "Simple chain", PushButton::Kind::neutral, [safe] { if (safe != nullptr) safe->loadTemplate ("chain"); } },
+                    { "Clear", PushButton::Kind::danger, [safe] { if (safe != nullptr) safe->clearGraph(); } } });
+}
+
+void GraphEditor::clearGraph()
+{
+    std::string err;
+    if (doc.importJson (blankGraph().toJson().toStdString(), &err))
     {
         selection.clear();
         commit();
@@ -1171,21 +1465,7 @@ juce::String GraphEditor::statusText() const
     return s;
 }
 
-void GraphEditor::paint (juce::Graphics& g)
-{
-    const auto& t = Theme::get();
-    const auto& m = t.m();
-    auto bar = getLocalBounds().removeFromTop (m.rowHeight).withRight (saveButton.getX() - m.space3);
-    bar.removeFromLeft (fitButton.getRight() + m.space3);
-    const bool bad = GraphRules::hasErrors (issues) || applyError.isNotEmpty();
-    auto dot = bar.removeFromLeft (m.space4).toFloat().withSizeKeepingCentre (8.0f, 8.0f);
-    g.setColour (col (bad ? Role::danger : Role::success));
-    g.fillEllipse (dot);
-    bar.removeFromLeft (m.space1);
-    g.setColour (col (Role::textSecondary));
-    g.setFont (t.small());
-    g.drawFittedText (statusText(), bar, juce::Justification::centredLeft, 1, 0.9f);
-}
+void GraphEditor::paint (juce::Graphics&) {}
 
 void GraphEditor::resized()
 {
@@ -1194,22 +1474,19 @@ void GraphEditor::resized()
     auto bar = r.removeFromTop (m.rowHeight);
     r.removeFromTop (m.space2);
     saveButton.setBounds (bar.removeFromRight (saveButton.getIdealWidth()));
-    for (auto* b : { &undoButton, &redoButton, &templatesButton, &importButton, &exportButton, &arrangeButton, &fitButton })
+    for (auto* b : { &addButton, &newButton, &undoButton, &redoButton, &templatesButton, &importButton, &exportButton,
+                     &arrangeButton, &fitButton })
     {
         b->setBounds (bar.removeFromLeft (b->getIdealWidth()));
-        bar.removeFromLeft (b == &redoButton || b == &templatesButton || b == &exportButton ? m.space3 : m.space1);
+        bar.removeFromLeft (b == &newButton || b == &redoButton || b == &templatesButton || b == &exportButton ? m.space3 : m.space1);
     }
 
-    paletteCard.setBounds (r.removeFromLeft ((int) m.graphPaletteWidth));
-    r.removeFromLeft (m.space3);
     inspectorCard.setBounds (r.removeFromRight (m.graphInspectorWidth));
     r.removeFromRight (m.space3);
     const bool firstLayout = canvas->getWidth() == 0;
     canvas->setBounds (r);
     if (firstLayout || ! canvas->userMovedView)
         canvas->fit();
-
-    palette->setBounds (paletteCard.getContentBounds());
 
     auto c = inspectorCard.getContentBounds();
     nodeTitle.setBounds (c.removeFromTop (m.rowHeight));

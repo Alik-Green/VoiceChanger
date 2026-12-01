@@ -29,7 +29,9 @@ struct GraphIssue
     soon)"), no Output or more than one, more than one Soundboard, more than
     kMaxNodes nodes.
 
-    Warnings: the microphone doesn't reach the Output; a "dry" path carries the
+    Warnings: the microphone doesn't reach the Output; an input fed by more
+    than one wire (the editor allows one per input; older or imported graphs
+    are summed by the engine); a "dry" path carries the
     unprocessed voice to the Output alongside a voice-disguising effect (pitch,
     robot) - allowed (wet/dry blends are legitimate) but made visible, because
     the app never sends the raw voice unless the user asks for it.

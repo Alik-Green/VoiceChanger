@@ -98,6 +98,19 @@ std::vector<GraphIssue> GraphRules::check (const NodeGraph& g, const NodeRegistr
             walk (n.id, true);
         }
 
+    // One wire per input (the editor enforces it; older / imported graphs can
+    // still have several, which the engine sums). Shown, not blocking.
+    std::set<std::pair<std::string, int>> fed, reported;
+    for (const auto& c : g.connections)
+        if (! fed.insert ({ c.to.node, c.to.port }).second && reported.insert ({ c.to.node, c.to.port }).second)
+        {
+            const auto* n = g.findNode (c.to.node);
+            const auto* info = n != nullptr ? registry.find (n->type) : nullptr;
+            const std::string name = info != nullptr ? info->displayName : c.to.node;
+            warning ("\"" + name + "\" has several wires into one input; they are added together. "
+                     "Use an Add or Blend node to mix signals.", c.to.node);
+        }
+
     if (! hasMic || ! reaches)
         warning ("Your voice doesn't reach the Output: only the soundboard (if connected) will be heard.");
     else if (anyDisguise && rawReaches)

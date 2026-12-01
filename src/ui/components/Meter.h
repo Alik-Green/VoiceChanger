@@ -37,6 +37,9 @@ public:
 
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
+    /** Screen readers: read-only text value with the current peak level(s). */
+    std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override;
+    juce::String describeLevels() const;
 
     static constexpr float floorDb = -60.0f;
     /** Width needed for the scale labels (vertical). */

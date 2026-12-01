@@ -23,17 +23,22 @@ public:
         mask = size - 1;
         buffer.assign ((size_t) size, 0.0f);
         pos = 0;
+        filled = 0;
     }
-    void clear() noexcept { std::fill (buffer.begin(), buffer.end(), 0.0f); pos = 0; }
+    void clear() noexcept { std::fill (buffer.begin(), buffer.end(), 0.0f); pos = 0; filled = 0; }
+    /** O(1) clear for long lines: samples pushed before it read as silence. */
+    void clearFast() noexcept { pos = 0; filled = 0; }
     int maxDelay() const noexcept { return size - 4; }
 
     void push (float x) noexcept
     {
         buffer[(size_t) pos] = x;
         pos = (pos + 1) & mask;
+        if (filled < size)
+            ++filled;
     }
     /** Sample written `d` pushes ago (d >= 1 = before the latest push). */
-    float read (int d) const noexcept { return buffer[(size_t) ((pos - d) & mask)]; }
+    float read (int d) const noexcept { return d <= filled ? buffer[(size_t) ((pos - d) & mask)] : 0.0f; }
     float readFrac (float d) const noexcept
     {
         d = std::clamp (d, 1.0f, (float) maxDelay());
@@ -46,6 +51,7 @@ public:
 private:
     std::vector<float> buffer;
     int size = 0, mask = 0, pos = 0;
+    int filled = 0;   // pushes since the last clear (<= size)
 };
 
 /** One-pole low-pass (tone controls, damping). REAL-TIME SAFE. */

@@ -24,7 +24,7 @@ inline float flushDenormal (float x) noexcept { return std::abs (x) < 1.0e-15f ?
 //==============================================================================
 GainEffect::GainEffect()
 {
-    addParameter (ParamDescriptor::number ("gain_db", "Gain", -24.0f, 24.0f, 0.0f, 0.1f, "dB"));
+    addParameter (ParamDescriptor::number ("gain_db", "Gain", minGainDb, maxGainDb, 0.0f, 0.1f, "dB").withCentre (0.0f));
 }
 
 void GainEffect::processEffect (float* const* ch, int nc, int n) noexcept
@@ -59,17 +59,28 @@ void GateEffect::processEffect (float* const* ch, int nc, int n) noexcept
     const float rC = dsp::envCoeff (param (release), sampleRate);
     const float envRelease = dsp::envCoeff (10.0f, sampleRate);
     const int holdSamples = (int) (param (hold) * 0.001 * sampleRate);
+    const float closeAt = thr * 0.5f;   // 6 dB hysteresis: a level hovering at the threshold doesn't chatter
     for (int i = 0; i < n; ++i)
     {
         float peak = 0.0f;
         for (int c = 0; c < nc; ++c)
             peak = std::max (peak, std::abs (ch[c][i]));
         env = peak > env ? peak : env * envRelease;
-        if (env >= thr)
+        const bool above = env >= (open ? closeAt : thr);
+        if (above)
+        {
+            open = true;
             holdLeft = holdSamples;
+        }
         else if (holdLeft > 0)
+        {
             --holdLeft;
-        const float target = (env >= thr || holdLeft > 0) ? 1.0f : floorGain;
+        }
+        else
+        {
+            open = false;
+        }
+        const float target = (above || holdLeft > 0) ? 1.0f : floorGain;
         const float coeff = target > gain ? aC : rC;
         gain = target + coeff * (gain - target);
         for (int c = 0; c < nc; ++c)
@@ -85,7 +96,7 @@ CompressorEffect::CompressorEffect()
     addParameter (ParamDescriptor::number ("attack_ms", "Attack", 0.1f, 100.0f, 5.0f, 0.1f, "ms"));
     addParameter (ParamDescriptor::number ("release_ms", "Release", 10.0f, 1000.0f, 120.0f, 1.0f, "ms"));
     addParameter (ParamDescriptor::number ("knee_db", "Knee", 0.0f, 24.0f, 6.0f, 0.5f, "dB"));
-    addParameter (ParamDescriptor::number ("makeup_db", "Makeup", 0.0f, 24.0f, 0.0f, 0.1f, "dB"));
+    addParameter (ParamDescriptor::number ("makeup_db", "Makeup", 0.0f, 36.0f, 0.0f, 0.1f, "dB"));
 }
 
 float CompressorEffect::gainChangeDb (float in, float thr, float ratio, float knee) noexcept
@@ -123,7 +134,7 @@ void CompressorEffect::processEffect (float* const* ch, int nc, int n) noexcept
 //==============================================================================
 DelayEffect::DelayEffect()
 {
-    addParameter (ParamDescriptor::number ("time_ms", "Time", 1.0f, maxTimeMs, 250.0f, 1.0f, "ms"));
+    addParameter (ParamDescriptor::number ("time_ms", "Time", 1.0f, maxTimeMs, 250.0f, 1.0f, "ms").withCentre (500.0f));
     addParameter (ParamDescriptor::number ("feedback", "Feedback", 0.0f, 95.0f, 35.0f, 1.0f, "%"));
     addParameter (ParamDescriptor::number ("tone_hz", "Tone", 500.0f, 20000.0f, 6000.0f, 1.0f, "Hz").withLog());
     addParameter (ParamDescriptor::toggle ("ping_pong", "Ping-pong", false));
@@ -143,7 +154,7 @@ void DelayEffect::prepareEffect (double sr, int)
 
 void DelayEffect::clearState() noexcept
 {
-    for (auto& l : lines) l.clear();
+    for (auto& l : lines) l.clearFast();   // O(1): a 10 s line is MBs, too much to zero on the audio thread
     for (auto& t : tones) t.clear();
     smoothedDelay = -1.0f;
 }
@@ -195,7 +206,7 @@ ReverbEffect::ReverbEffect()
 {
     addParameter (ParamDescriptor::number ("size", "Size", 0.0f, 100.0f, 55.0f, 1.0f, "%"));
     addParameter (ParamDescriptor::number ("damping", "Damping", 0.0f, 100.0f, 50.0f, 1.0f, "%"));
-    addParameter (ParamDescriptor::number ("predelay_ms", "Pre-delay", 0.0f, 200.0f, 10.0f, 1.0f, "ms"));
+    addParameter (ParamDescriptor::number ("predelay_ms", "Pre-delay", 0.0f, maxPredelayMs, 10.0f, 1.0f, "ms").withCentre (100.0f));
     addParameter (ParamDescriptor::number ("width", "Width", 0.0f, 100.0f, 100.0f, 1.0f, "%"));
     addParameter (ParamDescriptor::number ("mix", "Mix", 0.0f, 100.0f, 25.0f, 1.0f, "%"));
 }
@@ -209,7 +220,7 @@ void ReverbEffect::prepareEffect (double sr, int)
             combs[(size_t) c][(size_t) k].buf.assign ((size_t) std::max (1, (int) ((combTuning[k] + c * stereoSpread) * scale)), 0.0f);
         for (int k = 0; k < 4; ++k)
             allpasses[(size_t) c][(size_t) k].buf.assign ((size_t) std::max (1, (int) ((allpassTuning[k] + c * stereoSpread) * scale)), 0.0f);
-        pre[(size_t) c].prepare ((int) std::ceil (0.2 * sr) + 2);
+        pre[(size_t) c].prepare ((int) std::ceil (maxPredelayMs * 0.001 * sr) + 2);
     }
 }
 
@@ -268,7 +279,7 @@ void ReverbEffect::processEffect (float* const* ch, int nc, int n) noexcept
 ChorusEffect::ChorusEffect()
 {
     addParameter (ParamDescriptor::choice ("mode", "Mode", { "Chorus", "Flanger" }, 0));
-    addParameter (ParamDescriptor::number ("rate_hz", "Rate", 0.05f, 5.0f, 0.8f, 0.01f, "Hz"));
+    addParameter (ParamDescriptor::number ("rate_hz", "Rate", 0.05f, 10.0f, 0.8f, 0.01f, "Hz").withLog());
     addParameter (ParamDescriptor::number ("depth", "Depth", 0.0f, 100.0f, 50.0f, 1.0f, "%"));
     addParameter (ParamDescriptor::number ("feedback", "Feedback", -90.0f, 90.0f, 0.0f, 1.0f, "%"));
     addParameter (ParamDescriptor::number ("mix", "Mix", 0.0f, 100.0f, 50.0f, 1.0f, "%"));
@@ -290,22 +301,31 @@ void ChorusEffect::clearState() noexcept
     for (auto& l : lines) l.clear();
     fb = {};
     phase = 0.0;
+    baseNow = depthNow = -1.0;
 }
 
 void ChorusEffect::processEffect (float* const* ch, int nc, int n) noexcept
 {
     const bool flanger = param (mode) >= 0.5f;
-    const double base = (flanger ? 0.001 : 0.012) * sampleRate;
-    const double depth = pct (param (ChorusEffect::depth)) * (flanger ? 0.004 : 0.008) * sampleRate;
+    const double baseTarget = (flanger ? 0.001 : 0.012) * sampleRate;
+    const double depthTarget = pct (param (ChorusEffect::depth)) * (flanger ? 0.004 : 0.008) * sampleRate;
+    if (baseNow < 0.0)
+    {
+        baseNow = baseTarget;
+        depthNow = depthTarget;
+    }
+    const double glide = 1.0 - std::exp (-1.0 / (0.02 * sampleRate));
     const float feedback = std::clamp (pct (param (ChorusEffect::feedback)), -0.9f, 0.9f);
     const float mix = pct (param (ChorusEffect::mix));
     const double inc = twoPi * param (rate) / sampleRate;
     for (int i = 0; i < n; ++i)
     {
+        baseNow += glide * (baseTarget - baseNow);
+        depthNow += glide * (depthTarget - depthNow);
         for (int c = 0; c < nc; ++c)
         {
             const double lfo = 0.5 + 0.5 * std::sin (phase + (c == 1 ? twoPi * 0.25 : 0.0));
-            const float y = lines[(size_t) c].readFrac ((float) (base + depth * lfo));
+            const float y = lines[(size_t) c].readFrac ((float) (baseNow + depthNow * lfo));
             lines[(size_t) c].push (flushDenormal (ch[c][i] + softClip (feedback * y)));
             ch[c][i] = ch[c][i] * (1.0f - mix) + y * mix;
         }
@@ -321,7 +341,7 @@ DistortionEffect::DistortionEffect()
     addParameter (ParamDescriptor::choice ("type", "Type", { "Soft", "Hard", "Fuzz" }, 0));
     addParameter (ParamDescriptor::number ("drive_db", "Drive", 0.0f, 40.0f, 12.0f, 0.5f, "dB"));
     addParameter (ParamDescriptor::number ("tone_hz", "Tone", 500.0f, 12000.0f, 5000.0f, 1.0f, "Hz").withLog());
-    addParameter (ParamDescriptor::number ("output_db", "Output", -24.0f, 12.0f, -6.0f, 0.1f, "dB"));
+    addParameter (ParamDescriptor::number ("output_db", "Output", -36.0f, 12.0f, -6.0f, 0.1f, "dB"));
     addParameter (ParamDescriptor::number ("mix", "Mix", 0.0f, 100.0f, 100.0f, 1.0f, "%"));
 }
 
@@ -362,7 +382,7 @@ void DistortionEffect::processEffect (float* const* ch, int nc, int n) noexcept
 BitcrusherEffect::BitcrusherEffect()
 {
     addParameter (ParamDescriptor::number ("bits", "Bits", 1.0f, 16.0f, 8.0f, 1.0f, "bit"));
-    addParameter (ParamDescriptor::number ("downsample", "Downsample", 1.0f, 32.0f, 4.0f, 1.0f, "x"));
+    addParameter (ParamDescriptor::number ("downsample", "Downsample", 1.0f, 64.0f, 4.0f, 1.0f, "x").withCentre (8.0f));
     addParameter (ParamDescriptor::number ("mix", "Mix", 0.0f, 100.0f, 100.0f, 1.0f, "%"));
 }
 
@@ -393,7 +413,7 @@ void BitcrusherEffect::processEffect (float* const* ch, int nc, int n) noexcept
 //==============================================================================
 RobotEffect::RobotEffect()
 {
-    addParameter (ParamDescriptor::number ("pitch_hz", "Pitch", 40.0f, 400.0f, 120.0f, 1.0f, "Hz").withLog());
+    addParameter (ParamDescriptor::number ("pitch_hz", "Pitch", 40.0f, 800.0f, 120.0f, 1.0f, "Hz").withLog());
     addParameter (ParamDescriptor::number ("resonance", "Resonance", 0.0f, 95.0f, 80.0f, 1.0f, "%"));
     addParameter (ParamDescriptor::number ("ring", "Ring mod", 0.0f, 100.0f, 40.0f, 1.0f, "%"));
     addParameter (ParamDescriptor::number ("mix", "Mix", 0.0f, 100.0f, 100.0f, 1.0f, "%"));
@@ -409,12 +429,16 @@ void RobotEffect::clearState() noexcept
 {
     for (auto& l : lines) l.clear();
     phase = 0.0;
+    periodNow = -1.0f;
 }
 
 void RobotEffect::processEffect (float* const* ch, int nc, int n) noexcept
 {
     const float f = param (pitch);
     const float period = (float) (sampleRate / f);
+    if (periodNow < 0.0f)
+        periodNow = period;
+    const float glide = (float) (1.0 - std::exp (-1.0 / (0.02 * sampleRate)));
     const float fb = std::min (0.95f, pct (param (resonance)));
     const float ring = pct (param (RobotEffect::ring));
     const float mix = pct (param (RobotEffect::mix));
@@ -423,13 +447,14 @@ void RobotEffect::processEffect (float* const* ch, int nc, int n) noexcept
     for (int i = 0; i < n; ++i)
     {
         const float carrier = (float) std::sin (phase);
+        periodNow += glide * (period - periodNow);
         phase += inc;
         if (phase > twoPi)
             phase -= twoPi;
         for (int c = 0; c < nc; ++c)
         {
             const float x = ch[c][i];
-            const float y = flushDenormal (x + fb * lines[(size_t) c].readFrac (period));
+            const float y = flushDenormal (x + fb * lines[(size_t) c].readFrac (periodNow));
             lines[(size_t) c].push (y);
             const float comb = y * norm;
             const float wet = comb * (1.0f - ring) + comb * carrier * 1.4f * ring;

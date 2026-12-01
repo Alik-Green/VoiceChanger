@@ -22,7 +22,7 @@ juce::String formatValue (const ParamDescriptor& d, double v)
         return juce::String (v / 1000.0, v >= 10000.0 ? 1 : 2) + " kHz";
     if (unit == "ms" && v >= 1000.0)
         return juce::String (v / 1000.0, 2) + " s";
-    juce::String s (v, decimals);
+    juce::String s = decimals == 0 ? juce::String (juce::roundToInt (v)) : juce::String (v, decimals);   // (v, 0) prints every digit
     if ((unit == "dB" || unit == "st" || unit == "ct") && v > 0.0)
         s = "+" + s;
     if (unit.isEmpty())
@@ -32,7 +32,8 @@ juce::String formatValue (const ParamDescriptor& d, double v)
 
 juce::String ms (int samples, double sr)
 {
-    return juce::String (samples * 1000.0 / sr, samples * 1000.0 / sr < 10.0 ? 1 : 0) + " ms";
+    const double v = samples * 1000.0 / sr;   // (juce::String (x, 0) would print every digit)
+    return (v < 10.0 ? juce::String (v, 1) : juce::String (juce::roundToInt (v))) + " ms";
 }
 
 /**
@@ -102,6 +103,7 @@ struct EffectInspector::Control
     std::unique_ptr<ToggleChip> toggle;
     std::unique_ptr<SegmentedControl> segments;
     std::unique_ptr<TextLabel> caption;
+    juce::StringArray longItems, shortItems;   // choices: with / without the per-option detail
 
     juce::Component* component() const
     {
@@ -198,7 +200,16 @@ void EffectInspector::updateAdvice()
     if (bufferSize > 0)
         text << (tooSmall ? " Your buffer (" + juce::String (bufferSize) + ") is below this mode's minimum: dropouts are likely."
                           : " Your buffer: " + juce::String (bufferSize) + ".");
-    adviceLabel.setText (text);
+    // Two short lines lead with what matters for the current mode; the full
+    // per-mode table is the tooltip (the label is narrow in the Graph editor).
+    juce::String brief = "Minimum buffer for this mode at " + rateText + ": "
+                         + (currentMin > 0 ? juce::String (currentMin) + " samples" : juce::String ("over 1024 samples")) + " (measured on this PC).";
+    if (bufferSize > 0)
+        brief << (tooSmall ? " Yours (" + juce::String (bufferSize) + ") is below it: dropouts are likely."
+                           : " Yours: " + juce::String (bufferSize) + ".");
+    adviceLabel.setText (brief);
+    if (text != adviceLabel.getTooltip())
+        adviceLabel.setTip (text);
     adviceLabel.setColourRole (tooSmall ? (int) Role::warning : (int) Role::textSecondary);
 }
 
@@ -226,16 +237,23 @@ void EffectInspector::setNode (std::shared_ptr<IAudioNode> n)
             }
             else if (d.kind == ParamKind::choice)
             {
-                juce::StringArray items;
+                juce::StringArray items, tips;
                 auto pitch = std::dynamic_pointer_cast<PitchShiftNode> (node);
                 for (size_t k = 0; k < d.choices.size(); ++k)
                 {
                     juce::String item (d.choices[k]);
+                    c->shortItems.add (item);
                     if (pitch != nullptr && d.id == "mode")   // show each mode's cost up front
-                        item << "  " << ms (pitch->latencyForMode ((int) k), sampleRate);
+                    {
+                        const auto cost = ms (pitch->latencyForMode ((int) k), sampleRate);
+                        item << "  " << cost;
+                        tips.add (juce::String (d.choices[k]) + ": " + cost + " latency");
+                    }
                     items.add (item);
                 }
+                c->longItems = items;
                 c->segments = std::make_unique<SegmentedControl> (items);
+                c->segments->setItemTooltips (tips);
                 c->segments->setTitle (juce::String (d.name));
                 c->segments->onChange = [this, id] (int i)
                 {
@@ -249,7 +267,9 @@ void EffectInspector::setNode (std::shared_ptr<IAudioNode> n)
             else
             {
                 c->knob = std::make_unique<Knob> (juce::String (d.name), d.minValue, d.maxValue, d.defaultValue, d.step);
-                if (d.logScale && d.minValue > 0.0f)
+                if (d.hasCentre && d.centre > d.minValue && d.centre < d.maxValue)
+                    c->knob->setSkewForCentre (d.centre);
+                else if (d.logScale && d.minValue > 0.0f)
                     c->knob->setSkewForCentre (std::sqrt ((double) d.minValue * d.maxValue));
                 c->knob->setFormatter ([d] (double v) { return formatValue (d, v); });
                 c->knob->slider().setDoubleClickReturnValue (true, d.defaultValue);
@@ -284,27 +304,49 @@ void EffectInspector::syncFromNode()
         if (c->segments && c->segments->getSelectedIndex() != (int) std::lround (v))
             c->segments->setSelectedIndex ((int) std::lround (v), juce::dontSendNotification);
     }
-    latencyLabel.setText (latencyText());
+    // Short line (fits the narrow Graph inspector); the explanation is the tooltip.
+    latencyLabel.setText (latencyText (false));
+    if (const auto tip = latencyText (true); tip != latencyLabel.getTooltip())
+        latencyLabel.setTip (tip);
     updateAdvice();
 }
 
-juce::String EffectInspector::latencyText() const
+juce::String EffectInspector::latencyText (bool full) const
 {
     if (node == nullptr)
         return {};
     const double sr = sampleRate;
     juce::String s;
     const int lat = node->getLatencySamples();
+    if (! full)
+    {
+        s << "Latency " << (lat == 0 ? juce::String ("0 ms") : ms (lat, sr));
+        if (const int creative = node->getCreativeDelaySamples(); creative > 0)
+            s << "  |  creative delay " << ms (creative, sr);
+        return s;
+    }
     s << "Latency: " << (lat == 0 ? juce::String ("0 ms (no added delay)")
-                                  : ms (lat, sr) + " (reported by the effect; CI measures the same value)");
+                                  : ms (lat, sr) + " (" + juce::String (lat) + " samples, reported by the effect; the tests measure the same value)");
     if (const int creative = node->getCreativeDelaySamples(); creative > 0)
-        s << "  |  Creative delay " << ms (creative, sr) << " (part of the sound, not latency)";
+        s << "\nCreative delay " << ms (creative, sr) << " (part of the sound, not latency)";
     return s;
 }
 
 void EffectInspector::tick()
 {
     syncFromNode();
+}
+
+int EffectInspector::segmentRows (Control& c, int width)
+{
+    // Labels with their detail ("Balanced  50 ms") when they fit in two rows,
+    // otherwise the plain names (the detail moves to each segment's tooltip
+    // and the latency line) - never truncated.
+    c.segments->setItems (c.longItems);
+    if (int rows = c.segments->getRowsForWidth (width); rows <= 2 || c.shortItems == c.longItems)
+        return rows;
+    c.segments->setItems (c.shortItems);
+    return c.segments->getRowsForWidth (width);
 }
 
 int EffectInspector::getIdealHeight (int width) const
@@ -315,7 +357,7 @@ int EffectInspector::getIdealHeight (int width) const
     int knobs = 0;
     for (const auto& c : controls)
     {
-        if (c->segments) h += 18 + controlRowHeight() + controlGap();
+        if (c->segments) h += 18 + controlRowHeight() * segmentRows (*c, width) + controlGap();
         else if (c->toggle) h += controlRowHeight() + controlGap();
         else ++knobs;
     }
@@ -343,7 +385,9 @@ void EffectInspector::resized()
         if (c->segments)
         {
             c->caption->setBounds (r.removeFromTop (metrics().captionHeight));
-            c->segments->setBounds (r.removeFromTop (controlRowHeight()).withWidth (juce::jmin (r.getWidth(), juce::jmax (c->segments->getMinimumWidth(), c->segments->getIdealWidth()))));
+            const int rows = segmentRows (*c, r.getWidth());   // also picks long / short labels
+            const int w = juce::jmin (r.getWidth(), juce::jmax (c->segments->getMinimumWidth(), c->segments->getIdealWidth()));
+            c->segments->setBounds (r.removeFromTop (controlRowHeight() * rows).withWidth (w));
             r.removeFromTop (controlGap());
         }
     auto toggles = r.removeFromTop (0);

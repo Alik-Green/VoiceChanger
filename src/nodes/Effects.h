@@ -15,6 +15,7 @@ class GainEffect final : public EffectNode
 public:
     GainEffect();
     const char* getTypeId() const noexcept override { return "gain"; }
+    static constexpr float minGainDb = -60.0f, maxGainDb = 36.0f;
 protected:
     void prepareEffect (double, int) override {}
     void clearState() noexcept override { current = -1.0f; }
@@ -32,11 +33,12 @@ public:
     enum Param { threshold, attack, hold, release, range };
 protected:
     void prepareEffect (double, int) override {}
-    void clearState() noexcept override { env = 0.0f; gain = 0.0f; holdLeft = 0; }
+    void clearState() noexcept override { env = 0.0f; gain = 0.0f; holdLeft = 0; open = false; }
     void processEffect (float* const* ch, int nc, int n) noexcept override;
 private:
     float env = 0.0f, gain = 0.0f;
     int holdLeft = 0;
+    bool open = false;   // hysteresis: opens at the threshold, closes 6 dB below it
 };
 
 /** Feed-forward compressor, stereo-linked peak detector, soft knee, no lookahead. */
@@ -64,7 +66,9 @@ public:
     const char* getTypeId() const noexcept override { return "delay"; }
     int getCreativeDelaySamples() const noexcept override;
     enum Param { time, feedback, tone, pingPong, mix };
-    static constexpr float maxTimeMs = 2000.0f;
+    /** Up to 10 s. The line is allocated in prepare() (~2 MB per channel at
+        48 kHz) and cleared in O(1) (DelayLine::clearFast). */
+    static constexpr float maxTimeMs = 10000.0f;
 protected:
     void prepareEffect (double sr, int) override;
     void clearState() noexcept override;
@@ -85,6 +89,7 @@ public:
     ReverbEffect();
     const char* getTypeId() const noexcept override { return "reverb"; }
     enum Param { size, damping, predelay, width, mix };
+    static constexpr float maxPredelayMs = 500.0f;
 protected:
     void prepareEffect (double sr, int) override;
     void clearState() noexcept override;
@@ -116,6 +121,7 @@ private:
     std::array<dsp::DelayLine, 2> lines;
     std::array<float, 2> fb {};
     double phase = 0.0;
+    double baseNow = -1.0, depthNow = -1.0;   // glide (~20 ms): mode / depth changes don't click
 };
 
 /** Waveshaping distortion (soft / hard / fuzz) with tone and output level.
@@ -165,6 +171,7 @@ protected:
 private:
     std::array<dsp::DelayLine, 2> lines;
     double phase = 0.0;
+    float periodNow = -1.0f;   // glide (~20 ms): pitch changes don't click
 };
 
 } // namespace vc

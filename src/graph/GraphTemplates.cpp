@@ -127,6 +127,15 @@ const std::vector<GraphTemplate>& graphTemplates (const NodeRegistry& registry)
     return other;
 }
 
+NodeGraph blankGraph()
+{
+    NodeGraph g;
+    g.addNode (chain::mic, "input", 0.0f, 0.0f);
+    g.addNode (chain::out, "output", colW * 3.0f, 0.0f);
+    g.connect (chain::mic, 0, chain::out, 0);
+    return g;
+}
+
 const GraphTemplate* findGraphTemplate (const std::string& id, const NodeRegistry& registry)
 {
     for (const auto& t : graphTemplates (registry))

@@ -46,7 +46,8 @@ public:
 private:
     struct Control;
     void syncFromNode();
-    juce::String latencyText() const;
+    juce::String latencyText (bool full) const;
+    static int segmentRows (Control&, int width);
     void updateAdvice();
 
     std::shared_ptr<IAudioNode> node;

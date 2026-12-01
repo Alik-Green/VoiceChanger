@@ -119,7 +119,7 @@ void MonitorPanel::refresh()
         detail << s.deviceType << ", " << juce::String (s.sampleRate / 1000.0, 1) << " kHz, buffer " << s.bufferSize
                << " (output latency " << juce::String (s.outputLatencyMs, 1) << " ms, reported by the driver)\n"
                << "Drift buffer " << juce::String (b.fillMs, 1) << " ms (target " << juce::String (b.targetMs, 1)
-               << " ms); clock difference " << juce::String (b.correctionPpm, 0) << " ppm"
+               << " ms); clock difference " << juce::String (juce::roundToInt (b.correctionPpm)) << " ppm"
                << (b.resampling() ? "; resampled " + juce::String (b.sourceRate / 1000.0, 1) + " -> "
                                         + juce::String (b.monitorRate / 1000.0, 1) + " kHz (monitor only)"
                                   : juce::String())

@@ -62,6 +62,14 @@ struct BiquadDesign
                           (A + 1) - (A - 1) * c + s, 2 * ((A - 1) - (A + 1) * c), (A + 1) - (A - 1) * c - s);
     }
 
+    /** 12 dB/oct Butterworth low-pass (Q = 1/sqrt 2). */
+    static BiquadCoeffs lowPass (double f, double sr) noexcept
+    {
+        const double w = 2.0 * pi * clampFreq (f, sr) / sr, c = std::cos (w);
+        const double alpha = std::sin (w) / (2.0 * 0.70710678118654752);
+        return normalise ((1 - c) / 2, 1 - c, (1 - c) / 2, 1 + alpha, -2 * c, 1 - alpha);
+    }
+
     /** 12 dB/oct Butterworth high-pass (Q = 1/sqrt 2). */
     static BiquadCoeffs highPass (double f, double sr) noexcept
     {

@@ -98,7 +98,7 @@ TEST (library_user_voices_add_rename_duplicate_remove_and_protect_starters)
     CHECK (lib.updateVoice (mine, { bogus, loud }));
     const auto& saved = lib.find (mine)->effects;
     CHECK_EQ (saved.size(), (size_t) 1);
-    CHECK (saved[0].params.size() == 1 && saved[0].params.at ("gain_db") <= 24.0f);
+    CHECK (saved[0].params.size() == 1 && saved[0].params.at ("gain_db") <= 36.0f);
 
     lib.setActiveId (mine);
     CHECK (lib.remove (mine));

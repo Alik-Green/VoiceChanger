@@ -51,6 +51,11 @@ public:
     juce::Font mono (float size) const;
     juce::Font mono() const { return mono (current.metrics.fontSmall); }
 
+    /** Hue of a node category (NodeRegistry category name: "EQ", "Space", ...). */
+    juce::Colour nodeHue (const juce::String& category) const noexcept;
+    /** Hue of a node type (looks its category up in the built-in registry). */
+    juce::Colour nodeTypeHue (const std::string& typeId) const noexcept;
+
     /** Hover / pressed variants of a fill colour (lighter on dark, darker on light). */
     juce::Colour hoverOf (juce::Colour base) const noexcept;
     juce::Colour pressedOf (juce::Colour base) const noexcept;

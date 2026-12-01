@@ -8,7 +8,9 @@
 #include "graph/GraphRuntime.h"
 #include "graph/NodeRegistry.h"
 #include "graph/VoiceChain.h"
+#include "nodes/BasicNodes.h"
 #include "nodes/Effects.h"
+#include "nodes/NoiseReduction.h"
 #include "nodes/PitchShiftNode.h"
 #include "TestSignals.h"
 
@@ -28,6 +30,12 @@ std::vector<std::string> effectTypes()
         if (info->isUserEffect && info->available)
             t.push_back (info->typeId);
     return t;
+}
+
+/** Effects with algorithmic latency (reported); every other one is zero-latency. */
+bool hasLatency (const std::string& type)
+{
+    return type == "pitch_shift" || type == "noise_reduction";
 }
 
 std::unique_ptr<IAudioNode> make (const std::string& type)
@@ -95,7 +103,7 @@ int bestLag (const std::vector<float>& x, const std::vector<float>& y, int maxLa
 TEST (every_catalogue_effect_processes_finite_audio_with_expected_latency)
 {
     const auto types = effectTypes();
-    CHECK (types.size() >= 11);   // eq + pitch + 9 Part B effects
+    CHECK (types.size() >= 12);   // eq + pitch + 9 Part B effects + noise reduction
     const auto signal = testsignals::makeProgramSignal (48000, 48000.0);
     for (const auto& type : types)
     {
@@ -120,7 +128,7 @@ TEST (every_catalogue_effect_processes_finite_audio_with_expected_latency)
             std::printf ("    %s produced non-finite output\n", type.c_str());
         CHECK (finite);
         CHECK (energy > 1e-6 || type == "gate");
-        if (type != "pitch_shift")
+        if (! hasLatency (type))
             CHECK_EQ (node->getLatencySamples(), 0);   // Tier A effects: no algorithmic latency
     }
 }
@@ -344,7 +352,7 @@ TEST (tier_a_voice_with_every_zero_latency_effect_has_zero_latency)
 {
     std::vector<NodeSpec> fx;
     for (const auto& t : effectTypes())
-        if (t != "pitch_shift")
+        if (! hasLatency (t))
             fx.push_back ({ voice::newEffectId (fx, t), t, {} });
     GraphRuntime rt;
     rt.prepare (48000.0, 128);
@@ -404,6 +412,86 @@ TEST (effect_cpu_at_64_128_256_samples)
     }
 }
 
+TEST (stage1_carry_overs_gate_hysteresis_and_click_free_parameter_jumps)
+{
+    constexpr double sr = 48000.0, twoPi = 6.283185307179586;
+    // Gate: a level wandering between -33 and -28 dB around a -30 dB threshold
+    // (no hold, fastest release) stays open thanks to the 6 dB hysteresis
+    // instead of chattering open / closed.
+    {
+        GateEffect gate;
+        gate.setParameter ("threshold_db", -30.0f);
+        gate.setParameter ("hold_ms", 0.0f);
+        gate.setParameter ("release_ms", 5.0f);
+        gate.prepare (sr, 256);
+        Runner run (256);
+        float worst = 1.0f;
+        long t = 0;
+        for (int b = 0; b < 375; ++b)   // 2 s
+        {
+            float inPeak = 0.0f, outPeak = 0.0f;
+            for (int i = 0; i < 256; ++i, ++t)
+            {
+                const double db = -30.5 + 2.5 * std::sin (twoPi * (double) t / (0.2 * sr));
+                run.l[(size_t) i] = run.r[(size_t) i] = (float) (std::pow (10.0, db / 20.0) * std::sin (0.1 * (double) t));
+                inPeak = std::max (inPeak, std::abs (run.l[(size_t) i]));
+            }
+            run.run (gate, 256);
+            for (float x : run.l) outPeak = std::max (outPeak, std::abs (x));
+            if (b >= 20)
+                worst = std::min (worst, outPeak / inPeak);
+        }
+        std::printf ("    gate: worst block out/in %.3f\n", worst);
+        CHECK (worst > 0.9f);
+    }
+
+    // Largest sample-to-sample step of `node` on a sine, before vs after a
+    // parameter jump at 0.5 s (window: 100 ms after the jump).
+    auto steps = [&] (IAudioNode& node, double freq, float amp, auto jump)
+    {
+        node.prepare (sr, 128);
+        Runner run (128);
+        float last = 0.0f, before = 0.0f, after = 0.0f;
+        long t = 0;
+        for (int b = 0; b < 375; ++b)   // 1 s
+        {
+            if (b == 188)
+                jump();
+            for (int i = 0; i < 128; ++i, ++t)
+                run.l[(size_t) i] = run.r[(size_t) i] = amp * (float) std::sin (twoPi * freq * (double) t / sr);
+            run.run (node, 128);
+            for (int i = 0; i < 128; ++i)
+            {
+                const float s = std::abs (run.l[(size_t) i] - last);
+                last = run.l[(size_t) i];
+                if (b >= 40 && b < 188) before = std::max (before, s);
+                if (b >= 188 && b < 226) after = std::max (after, s);
+            }
+        }
+        return std::pair<float, float> { before, after };
+    };
+
+    // Chorus -> Flanger switch: the delay glides from ~12-20 ms to 1-5 ms.
+    {
+        ChorusEffect chorus;
+        chorus.setParameter ("mix", 50.0f);
+        auto [before, after] = steps (chorus, 200.0, 0.3f, [&] { chorus.setParameter ("mode", 1.0f); });
+        std::printf ("    chorus mode switch: max step %.4f before, %.4f after\n", before, after);
+        CHECK (after < before * 1.6f);
+    }
+    // Robot pitch 120 -> 240 Hz with the comb resonating. The gliding comb
+    // sweeps its resonance past the tone (at most unity gain: the input's
+    // own slope); a jump in the comb's read position would step by ~10x that.
+    {
+        RobotEffect robot;
+        robot.setParameter ("ring", 0.0f);
+        auto [before, after] = steps (robot, 150.0, 0.1f, [&] { robot.setParameter ("pitch_hz", 240.0f); });
+        const float inputSlope = 0.1f * (float) (twoPi * 150.0 / sr);
+        std::printf ("    robot pitch jump: max step %.4f before, %.4f after (input slope %.4f)\n", before, after, inputSlope);
+        CHECK (after < inputSlope * 1.2f);
+    }
+}
+
 TEST (effect_bypass_toggle_does_not_click)
 {
     // +12 dB gain on a 100 Hz sine: the bypass switch must ramp, so the
@@ -438,6 +526,7 @@ TEST (feedback_effects_never_run_away)
     const std::vector<Case> cases {
         { "delay", { { "time_ms", 10.0f }, { "feedback", 95.0f }, { "tone_hz", 20000.0f }, { "mix", 100.0f } } },
         { "delay", { { "time_ms", 2000.0f }, { "feedback", 95.0f }, { "ping_pong", 1.0f }, { "mix", 100.0f } } },
+        { "delay", { { "time_ms", 10000.0f }, { "feedback", 95.0f }, { "mix", 100.0f } } },
         { "chorus", { { "mode", 1.0f }, { "feedback", 95.0f }, { "depth", 100.0f }, { "mix", 100.0f } } },
         { "reverb", { { "size", 100.0f }, { "damping", 0.0f }, { "mix", 100.0f } } },
         { "robot", { { "resonance", 99.0f }, { "mix", 100.0f } } },
@@ -533,14 +622,14 @@ TEST (every_effect_runs_at_every_rate_with_consistent_latency_in_ms)
             if (! finite)
                 std::printf ("    %s @ %.0f Hz produced non-finite output\n", type.c_str(), sr);
             CHECK (finite);
-            if (type != "pitch_shift")
+            if (! hasLatency (type))
                 CHECK_EQ (node->getLatencySamples(), 0);
         }
 
         // Tier A voice (every zero-latency effect) stays at exactly 0.
         std::vector<NodeSpec> fx;
         for (const auto& t : effectTypes())
-            if (t != "pitch_shift")
+            if (! hasLatency (t))
                 fx.push_back ({ voice::newEffectId (fx, t), t, {} });
         GraphRuntime rt;
         rt.prepare (sr, 128);
@@ -711,6 +800,208 @@ TEST (pitch_shift_sweep_lands_on_the_target_pitch)
                                  st, sr, atTarget, atOriginal);
                 CHECK (atTarget > 4.0 * atOriginal);
             }
+}
+
+//==============================================================================
+// Noise Reduction (Cleanup) and the wider parameter ranges.
+
+namespace {
+double rmsOf (const std::vector<float>& v, size_t a, size_t b)
+{
+    double e = 0.0;
+    for (size_t i = a; i < b && i < v.size(); ++i)
+        e += (double) v[i] * v[i];
+    return std::sqrt (e / (double) std::max<size_t> (1, b - a));
+}
+} // namespace
+
+TEST (noise_reduction_latency_measured_equals_reported_at_every_rate)
+{
+    std::mt19937 rng (21);
+    std::normal_distribution<float> nd (0.0f, 0.2f);
+    for (double sr : kRates)
+    {
+        NoiseReductionNode nr;
+        nr.setParameter ("reduction_db", 0.0f);   // nothing removed: a pure delay
+        nr.prepare (sr, 256);
+        const int reported = nr.getLatencySamples();
+        const double ms = reported * 1000.0 / sr;
+        std::printf ("    noise reduction @ %6.0f Hz: %4d samples = %5.2f ms\n", sr, reported, ms);
+        CHECK_EQ (reported, NoiseReductionNode::frameSizeFor (sr) - 1);
+        CHECK (ms > 9.0 && ms < 12.0);
+        std::vector<float> x ((size_t) (sr * 0.5) / 128 * 128);   // whole blocks (render skips a partial tail)
+        for (auto& v : x) v = nd (rng);
+        const auto y = render (nr, x, 128);
+        int best = -1;
+        double bestScore = -1.0;
+        for (int lag = 0; lag <= reported + 64; ++lag)
+            if (const double s = lagScore (x, y, lag, (size_t) (sr * 0.1)); s > bestScore)
+            {
+                bestScore = s;
+                best = lag;
+            }
+        CHECK_EQ (best, reported);
+        CHECK (bestScore > 0.9999);   // exact reconstruction when nothing is removed
+        const auto from = (size_t) (sr * 0.1);
+        CHECK_NEAR (rmsOf (y, from + (size_t) reported, x.size()), rmsOf (x, from, x.size() - (size_t) reported), 0.002);
+    }
+}
+
+TEST (noise_reduction_removes_steady_noise_and_keeps_the_voice)
+{
+    // 6 s at 48 kHz: steady white noise at about -50 dBFS throughout, plus a
+    // voice-like burst train (200 Hz with harmonics) from 2 s on: 300 ms on,
+    // 300 ms off.
+    const double sr = 48000.0;
+    const auto n = (size_t) (sr * 6.0);
+    std::mt19937 rng (5);
+    std::normal_distribution<float> noise (0.0f, 0.003f);
+    std::vector<float> x (n), voiceOnly (n, 0.0f);
+    for (size_t i = 0; i < n; ++i)
+    {
+        const double t = (double) i / sr;
+        float v = 0.0f;
+        if (t >= 2.0 && std::fmod (t - 2.0, 0.6) < 0.3)
+            for (int h = 1; h <= 6; ++h)
+                v += (0.08f / (float) h) * (float) std::sin (2.0 * 3.14159265358979 * 200.0 * h * t);
+        voiceOnly[i] = v;
+        x[i] = v + noise (rng);
+    }
+    NoiseReductionNode nr;
+    nr.setParameter ("reduction_db", 20.0f);
+    nr.prepare (sr, 256);
+    const auto y = render (nr, x, 128);
+    const auto lat = (size_t) nr.getLatencySamples();
+    auto in = [&] (double a, double b) { return rmsOf (x, (size_t) (a * sr), (size_t) (b * sr)); };
+    auto out = [&] (double a, double b) { return rmsOf (y, (size_t) (a * sr) + lat, (size_t) (b * sr) + lat); };
+    auto db = [] (double a, double b) { return 20.0 * std::log10 ((a + 1e-12) / (b + 1e-12)); };
+
+    const double noiseOnly = db (out (1.0, 1.9), in (1.0, 1.9));
+    // Last burst (5.6-5.9 s), its middle: the voice keeps its level.
+    const double voiceKept = db (out (5.65, 5.85), in (5.65, 5.85));
+    // Gap between bursts (5.3-5.6 s), after the release: noise is down again.
+    const double gap = db (out (5.42, 5.58), in (5.42, 5.58));
+    std::printf ("    noise only %.1f dB, voice %.2f dB, gap %.1f dB\n", noiseOnly, voiceKept, gap);
+    CHECK (noiseOnly < -12.0);
+    CHECK (std::abs (voiceKept) < 1.5);
+    CHECK (gap < -8.0);
+    CHECK (nr.lastAverageGainDb() < -1.0);
+}
+
+TEST (noise_reduction_voice_band_mode_cuts_rumble_outside_speech)
+{
+    // A 40 Hz rumble that comes and goes, starting after a quiet second (so
+    // the noise tracker alone keeps it, like a voice): "Voice band only"
+    // removes it, the normal mode keeps most of it.
+    const double sr = 48000.0;
+    const auto n = (size_t) (sr * 3.0);
+    std::vector<float> x (n);
+    for (size_t i = 0; i < n; ++i)
+    {
+        const double t = (double) i / sr;
+        const bool on = t >= 1.0 && std::fmod (t, 0.5) < 0.25;   // after the first second (learned as quiet)
+        x[i] = (on ? 0.2f * (float) std::sin (2.0 * 3.14159265358979 * 40.0 * t) : 0.0f) + 1.0e-4f * (float) std::sin ((double) i * 1.7);
+    }
+    auto run = [&] (bool band)
+    {
+        NoiseReductionNode nr;
+        nr.setParameter ("reduction_db", 30.0f);
+        nr.setParameter ("voice_band", band ? 1.0f : 0.0f);
+        nr.prepare (sr, 256);
+        const auto y = render (nr, x, 128);
+        const auto lat = (size_t) nr.getLatencySamples();
+        return 20.0 * std::log10 (rmsOf (y, (size_t) (2.55 * sr) + lat, (size_t) (2.7 * sr) + lat) / rmsOf (x, (size_t) (2.55 * sr), (size_t) (2.7 * sr)));
+    };
+    const double normal = run (false), band = run (true);
+    std::printf ("    40 Hz rumble: normal %.1f dB, voice band %.1f dB\n", normal, band);
+    CHECK (normal > -4.0);
+    CHECK (band < -20.0);
+}
+
+TEST (wider_parameter_ranges_work_and_old_values_clamp)
+{
+    GainEffect gain;
+    const auto& gd = gain.getParameterDescriptors()[0];
+    CHECK_NEAR (gd.minValue, -60.0, 0.0);
+    CHECK_NEAR (gd.maxValue, 36.0, 0.0);
+    gain.setParameter ("gain_db", 99.0f);
+    CHECK_NEAR (gain.getParameter ("gain_db"), 36.0, 0.0);
+    gain.setParameter ("gain_db", 12.0f);   // values saved by older versions are still in range
+    CHECK_NEAR (gain.getParameter ("gain_db"), 12.0, 0.0);
+    CHECK_NEAR (DelayEffect::maxTimeMs, 10000.0, 0.0);
+    CHECK_NEAR (OffsetNode::kMaxMs, 2000.0, 0.0);
+
+    // A 10 s delay: the echo of an impulse lands at 10 s (48 kHz and 96 kHz).
+    for (double sr : { 48000.0, 96000.0 })
+    {
+        DelayEffect d;
+        d.setParameter ("time_ms", 10000.0f);
+        d.setParameter ("feedback", 0.0f);
+        d.setParameter ("mix", 100.0f);
+        d.setParameter ("tone_hz", 20000.0f);
+        d.prepare (sr, 256);
+        std::vector<float> x ((size_t) (sr * 10.2), 0.0f);
+        x[(size_t) (sr * 0.05)] = 1.0f;
+        const auto y = render (d, x, 256);
+        size_t peak = 0;
+        for (size_t i = 0; i < y.size(); ++i)
+            if (std::abs (y[i]) > std::abs (y[peak]))
+                peak = i;
+        CHECK (std::abs (((double) peak - sr * 0.05) * 1000.0 / sr - 10000.0) < 0.5);
+    }
+
+    // A 2 s time offset, and after a bypass it starts empty (O(1) clear: no
+    // stale audio from before the bypass).
+    {
+        OffsetNode o;
+        o.setParameter ("time_ms", 2000.0f);
+        o.prepare (48000.0, 128);
+        std::vector<float> x ((size_t) (48000 * 2.2), 0.0f);
+        x[4800] = 1.0f;
+        const auto y = render (o, x, 128);
+        size_t peak = 0;
+        for (size_t i = 0; i < y.size(); ++i)
+            if (std::abs (y[i]) > std::abs (y[peak]))
+                peak = i;
+        CHECK_EQ ((long) peak, 4800L + 96000L);
+
+        OffsetNode o2;
+        o2.setParameter ("time_ms", 1000.0f);
+        o2.prepare (48000.0, 128);
+        Runner run (128);
+        for (int b = 0; b < 100; ++b)   // fill the line with loud audio
+        {
+            std::fill (run.l.begin(), run.l.end(), 0.5f);
+            std::fill (run.r.begin(), run.r.end(), 0.5f);
+            run.run (o2, 128);
+        }
+        o2.setBypassed (true);
+        run.run (o2, 128);
+        o2.setBypassed (false);
+        float worst = 0.0f;
+        for (int b = 0; b < 300; ++b)   // silence in for 0.8 s: nothing old may come out
+        {
+            std::fill (run.l.begin(), run.l.end(), 0.0f);
+            std::fill (run.r.begin(), run.r.end(), 0.0f);
+            run.run (o2, 128);
+            for (float v : run.l)
+                worst = std::max (worst, std::abs (v));
+        }
+        CHECK (worst == 0.0f);
+    }
+
+    // DelayLine::clearFast: older samples read as silence.
+    dsp::DelayLine line;
+    line.prepare (100);
+    for (int i = 0; i < 50; ++i)
+        line.push (1.0f);
+    CHECK_NEAR (line.read (10), 1.0, 0.0);
+    line.clearFast();
+    CHECK_NEAR (line.read (10), 0.0, 0.0);
+    line.push (0.25f);
+    CHECK_NEAR (line.read (1), 0.25, 0.0);
+    CHECK_NEAR (line.read (2), 0.0, 0.0);
+    CHECK_NEAR (line.readFrac (1.5f), 0.125, 1e-6);
 }
 
 #include "core/BlockTimeStats.h"

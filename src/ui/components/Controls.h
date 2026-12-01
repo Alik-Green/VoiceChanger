@@ -99,12 +99,18 @@ public:
     explicit SegmentedControl (juce::StringArray items = {});
     void setItems (juce::StringArray items);
     void setIcons (std::vector<Icon> icons) { segmentIcons = std::move (icons); repaint(); }
+    /** Optional per-segment tooltips (shown while hovering that segment). */
+    void setItemTooltips (juce::StringArray tips) { itemTips = std::move (tips); }
     void setSelectedIndex (int i, juce::NotificationType n = juce::sendNotification);
     int getSelectedIndex() const noexcept { return selected; }
     int getIdealWidth() const;
     /** Narrower than ideal + has icons: draws icons only (labels become tooltips). */
     bool isIconsOnly() const;
     int getMinimumWidth() const { return 44 * items.size() + 6; }
+    /** Text-only controls wrap onto more rows instead of truncating labels:
+        the rows needed at `width` (1 when everything fits or icons are used).
+        The owner gives the control rows * its normal row height. */
+    int getRowsForWidth (int width) const;
     juce::String getTooltip() override;
     std::function<void (int)> onChange;
 
@@ -113,12 +119,17 @@ public:
     void mouseExit (const juce::MouseEvent&) override;
     void mouseDown (const juce::MouseEvent&) override;
     bool keyPressed (const juce::KeyPress&) override;
+    /** Screen readers: a combo box whose value is the selected segment
+        (settable by name; "press" moves to the next one). */
+    std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override;
+    const juce::StringArray& getItems() const noexcept { return items; }
 
 private:
     int indexAt (juce::Point<int>) const;
     juce::Rectangle<float> segmentBounds (int i) const;
     juce::StringArray items;
     std::vector<Icon> segmentIcons;
+    juce::StringArray itemTips;
     int selected = 0, hovered = -1;
 };
 
@@ -170,6 +181,8 @@ public:
     /** Sets a tooltip and lets the label receive the mouse so it can show. */
     void setTip (const juce::String& tip) { setTooltip (tip); setInterceptsMouseClicks (tip.isNotEmpty(), false); }
     void paint (juce::Graphics&) override;
+    /** Screen readers: static text. */
+    std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override;
 
 private:
     juce::String text;

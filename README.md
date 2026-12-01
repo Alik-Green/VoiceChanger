@@ -3,9 +3,9 @@
 A low-latency desktop voice changer and soundboard for Windows, written in C++20 with
 [JUCE](https://juce.com) 8 and CMake.
 
-> **Status: Stage 2 (pre-release).** The microphone runs through a node graph inside the audio
-> callback with **zero added latency** when no latency-adding effect is on. There are 11 voice effects
-> (including a 4-mode pitch shifter), automatic device and rate selection with explained
+> **Status: Stage 2 complete (`v0.2.0`).** The microphone runs through a node graph inside the audio
+> callback with **zero added latency** when no latency-adding effect is on. There are 12 voice effects
+> (including a 4-mode pitch shifter and noise reduction), automatic device and rate selection with explained
 > fallbacks, a themeable UI (Dark, Light, High contrast; accent; UI size), and a one-click
 > feedback report, a soundboard (pads, trim, fades, loop, resampled to the device rate off the
 > audio thread), **My Library** with starter voices and an optional **monitor** output to hear
@@ -13,8 +13,8 @@ A low-latency desktop voice changer and soundboard for Windows, written in C++20
 > latency-aligned), and **global hotkeys** (push-to-talk, mute, voice switching) that work while
 > you are in a game.
 >
-> Docs: [testing checklist](docs/TESTING.md) · [design system / restyling](docs/DESIGN.md) ·
-> [decisions](docs/DECISIONS.md) · [backlog](docs/TODO.md)
+> Docs: [testing checklist](docs/TESTING.md) · [latency report](docs/LATENCY.md) ·
+> [design system / restyling](docs/DESIGN.md) · [decisions](docs/DECISIONS.md) · [backlog](docs/TODO.md)
 
 **Latency comes first.** In Tier A (Bypass, or EQ only) the app adds **zero** algorithmic latency:
 total latency is just the audio device's own buffering. Voice effects (Tier B) add measured,
@@ -164,7 +164,8 @@ Driver-reported values **can be inexact**. Latency that the app **cannot see** i
   devices**. Separate devices run on separate clocks, so they drift apart over time.
 
 The tier indicator reads **"Zero app latency"** in Tier A, and **"+X ms from effect"** when a voice
-effect is active.
+effect is active. Every effect's latency at every sample rate, and how each number is checked, is
+in the [latency report](docs/LATENCY.md).
 
 ### Device mode ("Device mode" selector)
 
@@ -376,7 +377,12 @@ The live path is a small node graph, compiled into a flat plan for the audio thr
 Built-in node types: `input`, `output`, `eq`, `mixer`, `add`, `blend` (A/B crossfade), `offset`
 (Time offset: a plain delay, never compensated), `limiter`, the voice effects below, and
 `soundboard_source` (at most one per graph). A disabled "Neural Voice (coming soon)" entry is in
-the palette.
+the add menu.
+
+**One wire per input.** Connecting a second wire to an input replaces the old one (one undo
+step); to mix signals, use `add`, `blend` or the mixer. Graphs saved by earlier versions with
+several wires into one input still load and run (the wires are summed) with a warning
+([D16](docs/DECISIONS.md)).
 
 **Voices and effects.** A voice is `Mic → effect 1 → … → effect N → Mixer (+ soundboard) →
 Limiter → Out` (`src/graph/VoiceChain.h`). Effects are ordinary graph nodes picked from the
@@ -403,15 +409,16 @@ empty soundboard.
 | Effect | Latency | Notes |
 |---|---|---|
 | Equalizer | 0 | 6 bands (HPF, low shelf, 3 peaks, high shelf); flat = skipped |
-| Gain | 0 | |
-| Noise Gate | 0 | threshold, attack, hold, release, range |
-| Compressor | 0 | feed-forward, soft knee, **no lookahead** |
-| Delay | 0 | up to 2 s, feedback ≤ 95 % (soft-clipped loop), tone, ping-pong. Creative delay = time |
-| Reverb | 0 | Freeverb-style (8 combs + 4 allpasses), pre-delay, width |
-| Chorus / Flanger | 0 | creative delay 12 ms / 1 ms (part of the sound) |
+| Gain | 0 | −60 to +36 dB (0 dB at the knob's centre) |
+| Noise Gate | 0 | threshold, attack, hold, release, range; 6 dB hysteresis (no chatter at the threshold) |
+| Noise Reduction | ~11 ms | steady background noise (fans, hiss, hum): STFT with a Wiener gain from a continuously learned noise floor; Reduction 0–40 dB, Threshold, Release, "Voice band only" (also cuts rumble below 100 Hz and hiss above 9 kHz). 511 samples at 44.1/48 kHz, 1023 at 88.2/96 kHz, 2047 at 192 kHz, **measured in CI** at every rate ([D20](docs/DECISIONS.md)) |
+| Compressor | 0 | feed-forward, soft knee, **no lookahead**; make-up up to +36 dB |
+| Delay | 0 | **up to 10 s** (500 ms at the knob's centre), feedback ≤ 95 % (soft-clipped loop), tone, ping-pong. Creative delay = time |
+| Reverb | 0 | Freeverb-style (8 combs + 4 allpasses), pre-delay up to 500 ms, width |
+| Chorus / Flanger | 0 | creative delay 12 ms / 1 ms (part of the sound); rate 0.05–10 Hz; mode and depth changes glide (no click) |
 | Distortion | 0 | soft / hard / fuzz, **no oversampling** (oversampling adds latency; some aliasing at high drive) |
-| Bitcrusher | 0 | bits + sample-rate reduction |
-| Robot | 0 | comb resonator + ring modulator |
+| Bitcrusher | 0 | bits + sample-rate reduction (down to 1/64) |
+| Robot | 0 | comb resonator (40–800 Hz, glides on change) + ring modulator |
 | Pitch Shift | per mode | Lowest latency 20 ms, Balanced 50 ms, Best quality 120 ms (Signalsmith Stretch), Fast (granular) 12 ms. Values at 48 kHz, **measured in CI** by cross-correlation and equal to the reported value |
 
 - `getLatencySamples()` is real processing latency (counted in the chain/plan latency).
@@ -444,7 +451,8 @@ empty soundboard.
   64/128/256-sample blocks (`tests/test_effects.cpp`).
 - Settings are generated from each effect's parameter descriptors (`EffectInspector`).
 
-Several connections into one input port are summed.
+An input port takes one connection (see "One wire per input" above). Mixer levels go up to
++24 dB; the Time offset node up to 2 s.
 
 The limiter has **no lookahead** (zero latency): attack is instant and output never exceeds the
 ceiling (default −1 dBFS); very fast peaks are reduced abruptly, which can distort slightly.
@@ -464,9 +472,12 @@ radii and spacing come from design tokens (`src/ui/theme/ThemeTokens.*`); nothin
   the right, e.g. the full EQ editor),
   **Soundboard** (pads with waveforms; drop files or **Add sounds**; per pad: name, trim, fades,
   volume, restart / overlap / toggle, loop, colour; keys 1-9 and 0 play the first ten, Esc stops
-  all) and **Graph** (node editor for the live voice: palette with search, drag to connect,
-  undo/redo, templates, JSON import/export, Save voice; edits apply live; a graph with errors is
-  not applied and the reason is shown on the canvas; see [TESTING E3](docs/TESTING.md)).
+  all) and **Graph** (node editor for the live voice: right-click, double-click or **Add node**
+  opens a menu with icons, recently used types first and one submenu per category; node
+  outlines are coloured by category; drag to connect, undo/redo, **New** (Clear: Microphone →
+  Output, or Simple chain; undoable), templates, JSON import/export, Save voice; edits apply
+  live; a graph with errors is not applied and the reason is shown on the canvas; see
+  [TESTING E3](docs/TESTING.md)).
 - **My Library** (top of the Voice view): starter voices (Clean, Deep Voice, Chipmunk, Subtle
   Shift, Off-pitch, and the graph voice Harmony; read-only, values untuned estimates) and your own
   voices (chains or graphs). "Modified" shows
@@ -497,7 +508,7 @@ files from older versions are migrated on load (a one-time `.v<N>.bak` copy is k
 | 2 (done, `v0.1.0-alpha.1`) | Graph core: `IAudioNode`, `NodeGraph`, compiled plan, registry, JSON, branching test |
 | 3 (done) | Parametric EQ UI (curve + bands), graph values persisted |
 | 4 (done) | Pitch Shift (Signalsmith Stretch) with latency/quality modes |
-| Stage 2 (in progress) | Effects (`v0.2.0-alpha.1`), devices (`alpha.2`), design system (`alpha.3`), pitch worst case (`alpha.4`), soundboard + My Library + catalogue (`alpha.5`), monitor output (`alpha.6`), graph engine + editor (`alpha.7`), global hotkeys (`alpha.8`); next: audit (plan in [docs/TODO.md](docs/TODO.md)) |
+| Stage 2 (done, `v0.2.0`) | Effects (`v0.2.0-alpha.1`), devices (`alpha.2`), design system (`alpha.3`), pitch worst case (`alpha.4`), soundboard + My Library + catalogue (`alpha.5`), monitor output (`alpha.6`), graph engine + editor (`alpha.7`), global hotkeys (`alpha.8`), audit + Noise Reduction + graph editor polish (`v0.2.0`). Next ideas in [docs/TODO.md](docs/TODO.md) |
 
 Ideas for later, such as multi-channel routing and per-app input channels, are in
 [docs/TODO.md](docs/TODO.md).

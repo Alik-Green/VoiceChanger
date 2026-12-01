@@ -90,12 +90,20 @@ bool GraphDocument::connect (const PortRef& from, const PortRef& to, std::string
     const Connection c { from, to };
     if (std::find (doc.connections.begin(), doc.connections.end(), c) != doc.connections.end())
         return fail ("Those ports are already connected.");
+    // One wire per input: a new wire REPLACES whatever fed that input (to
+    // mix several signals the user adds an Add / Blend / Mixer node). The
+    // engine can still sum several wires (older or imported graphs), but the
+    // editor never creates them.
     auto trial = doc;
+    const auto feedsInput = [&] (const Connection& e) { return e.to == to; };
+    const bool replacing = std::any_of (trial.connections.begin(), trial.connections.end(), feedsInput);
+    trial.connections.erase (std::remove_if (trial.connections.begin(), trial.connections.end(), feedsInput),
+                             trial.connections.end());
     if (! trial.connect (from.node, from.port, to.node, to.port))
         return fail ("That connection would create a loop (feedback isn't allowed).");
     if (auto err = trial.validate (registry); ! err.empty())
         return fail ("Can't connect: " + err);
-    record ("Connect");
+    record (replacing ? "Replace connection" : "Connect");
     doc = std::move (trial);
     changed();
     return true;

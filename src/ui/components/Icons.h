@@ -10,7 +10,7 @@ enum class Icon
     none, mic, micOff, speaker, power, eq, wand, grid, graph, gear, plus, play, stop, loop,
     more, search, chevronDown, chevronRight, star, starFilled, close, folder, waveform, clock,
     warning, check, palette, trash, copy, edit, info, reset, keyboard, layers, bolt, headphones,
-    arrowUp, arrowDown, menu
+    arrowUp, arrowDown, menu, denoise
 };
 
 /** Draws `icon` fitted into `area` in colour `c`. */

@@ -443,14 +443,34 @@ void VcLookAndFeel::drawTextEditorOutline (juce::Graphics& g, int width, int hei
                             Theme::get().m().radiusControl, focused ? 1.5f : 1.0f);
 }
 
+namespace {
+
+// Tooltip text layout, shared by getTooltipBounds() and drawTooltip() so the
+// drawn text always fits the measured box. (Measuring with balanced lines and
+// then drawing into a width rounded DOWN re-wrapped the longest line onto an
+// extra line, which was cut off at the bottom.)
+constexpr float tooltipPadX = 10.0f, tooltipPadY = 7.0f, tooltipMaxTextWidth = 340.0f;
+
+juce::TextLayout layoutTooltip (const juce::String& text, float maxWidth)
+{
+    juce::AttributedString s;
+    s.append (text, Theme::get().small(), col (Role::text));
+    s.setWordWrap (juce::AttributedString::byWord);
+    juce::TextLayout tl;
+    tl.createLayout (s, maxWidth);
+    return tl;
+}
+
+} // namespace
+
 juce::Rectangle<int> VcLookAndFeel::getTooltipBounds (const juce::String& tipText, juce::Point<int> screenPos,
                                                       juce::Rectangle<int> parentArea)
 {
-    juce::AttributedString s;
-    s.append (tipText, Theme::get().small(), col (Role::text));
-    juce::TextLayout tl;
-    tl.createLayoutWithBalancedLineLengths (s, 320.0f);
-    const int w = (int) (tl.getWidth() + 20.0f), h = (int) (tl.getHeight() + 14.0f);
+    const auto maxText = juce::jmin (tooltipMaxTextWidth, (float) parentArea.getWidth() - tooltipPadX * 2.0f - 8.0f);
+    const auto tl = layoutTooltip (tipText, maxText);
+    // Round UP, plus a pixel of slack: drawTooltip lays out in exactly this width.
+    const int w = (int) std::ceil (tl.getWidth() + tooltipPadX * 2.0f) + 2;
+    const int h = (int) std::ceil (tl.getHeight() + tooltipPadY * 2.0f) + 1;
     return juce::Rectangle<int> (screenPos.x > parentArea.getCentreX() ? screenPos.x - (w + 12) : screenPos.x + 24,
                                  screenPos.y > parentArea.getCentreY() ? screenPos.y - (h + 6) : screenPos.y + 6, w, h)
         .constrainedWithin (parentArea);
@@ -464,11 +484,10 @@ void VcLookAndFeel::drawTooltip (juce::Graphics& g, const juce::String& text, in
     g.setColour (col (Role::divider));
     g.drawRoundedRectangle (r.reduced (0.5f), Theme::get().m().radiusControl, 1.0f);
 
-    juce::AttributedString s;
-    s.append (text, Theme::get().small(), col (Role::text));
-    juce::TextLayout tl;
-    tl.createLayoutWithBalancedLineLengths (s, (float) width - 20.0f);
-    tl.draw (g, r.reduced (10.0f, 7.0f));
+    // The box was sized for this text with greedy wrapping at <= the measured
+    // width, so laying out at the full inner width never adds a line.
+    const auto tl = layoutTooltip (text, (float) width - tooltipPadX * 2.0f);
+    tl.draw (g, r.reduced (tooltipPadX, tooltipPadY));
 }
 
 void VcLookAndFeel::drawCallOutBoxBackground (juce::CallOutBox&, juce::Graphics& g, const juce::Path& path, juce::Image&)

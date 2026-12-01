@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cmath>
 #include <random>
+#include <set>
 
 using namespace vc;
 
@@ -175,6 +176,44 @@ TEST (graph_alignment_follows_latency_changes_and_bypass)
     for (const auto& e : rt.getPlan()->getAppliedAlignment())
         CHECK_EQ (e.samples, e.connection.from.node == "in" ? 12 : 0);
     CHECK_EQ (rt.getLatencySamples(), 12);
+}
+
+TEST (graph_alignment_follows_sample_rate_changes)
+{
+    // Phase 8 multi-rate review: a node whose latency depends on the rate
+    // (Noise Reduction: 511 samples at 44.1 / 48 kHz, 1023 at 88.2 / 96 kHz,
+    // 2047 at 192 kHz). After prepare() at a new rate the dry path is
+    // re-aligned and the reported total follows; the output stays aligned.
+    auto reg = makeRegistry();
+    GraphRuntime rt (reg);
+    NodeGraph g;
+    g.addNode ("in", "input");
+    g.addNode ("nr", "noise_reduction");
+    g.addNode ("sum", "add");
+    g.addNode ("out", "output");
+    g.connect ("in", 0, "sum", 0);
+    g.connect ("in", 0, "nr", 0);
+    g.connect ("nr", 0, "sum", 1);
+    g.connect ("sum", 0, "out", 0);
+    g.findNode ("nr")->params["reduction_db"] = 0.0f;   // exact delayed copy
+    rt.prepare (48000.0, 64);
+    CHECK (rt.setGraph (g).empty());
+    for (const double sr : { 48000.0, 96000.0, 44100.0, 192000.0, 48000.0 })
+    {
+        rt.prepare (sr, 64);
+        const int want = sr >= 176400.0 ? 2047 : sr >= 88200.0 ? 1023 : 511;
+        CHECK_EQ (rt.getNode ("nr")->getLatencySamples(), want);
+        const int blocks = (want + (int) (sr * 0.05)) / 64 + 8;   // latency + fade-in + margin
+        runImpulses (rt, blocks);
+        CHECK_EQ (rt.getLatencySamples(), want);
+        for (const auto& e : rt.getPlan()->getAppliedAlignment())
+            CHECK_EQ (e.samples, e.connection.from.node == "in" ? want : 0);
+        // Dry (delayed) + wet impulse coincide: one impulse of 2.0 per block.
+        const auto out = runImpulses (rt, 4);
+        const int at = (8 + want) % 64;
+        for (size_t i = 0; i < out.size(); ++i)
+            CHECK_NEAR (out[i], (int) (i % 64) == at ? 2.0f : 0.0f, 1e-4);
+    }
 }
 
 TEST (graph_alignment_crossfade_is_bounded_and_glitch_free)
@@ -407,6 +446,83 @@ TEST (graph_rules_report_errors_and_warnings)
     for (int i = 0; i < GraphRules::kMaxNodes; ++i)
         g.addNode ("gain_" + std::to_string (i + 1), "gain");
     CHECK (GraphRules::hasErrors (GraphRules::check (g)));
+}
+
+TEST (graph_inputs_take_one_wire_and_older_fan_in_is_a_warning)
+{
+    // The editor: a second wire into a fed input REPLACES the first (one
+    // undo step); undo brings the old wire back.
+    GraphDocument doc;
+    doc.reset (voice::buildGraph ({}));
+    const auto gain = doc.addNode ("gain", 100.0f, 200.0f);
+    CHECK (doc.connect ({ chain::mic, 0 }, { gain, 0 }));
+    auto wiresInto = [&] (const std::string& node, int port)
+    {
+        return std::count_if (doc.graph().connections.begin(), doc.graph().connections.end(),
+                              [&] (const Connection& c) { return c.to.node == node && c.to.port == port; });
+    };
+    CHECK_EQ (wiresInto (chain::mixer, 0), 1);
+    CHECK (doc.connect ({ gain, 0 }, { chain::mixer, 0 }));
+    CHECK_EQ (wiresInto (chain::mixer, 0), 1);
+    CHECK (doc.undoName() == "Replace connection");
+    const auto& cs = doc.graph().connections;
+    CHECK (std::find (cs.begin(), cs.end(), Connection { { gain, 0 }, { chain::mixer, 0 } }) != cs.end());
+    CHECK (std::find (cs.begin(), cs.end(), Connection { { chain::mic, 0 }, { chain::mixer, 0 } }) == cs.end());
+    CHECK (GraphRules::check (doc.graph()).empty());
+    CHECK (doc.undo());
+    CHECK_EQ (wiresInto (chain::mixer, 0), 1);
+    const auto& back = doc.graph().connections;
+    CHECK (std::find (back.begin(), back.end(), Connection { { chain::mic, 0 }, { chain::mixer, 0 } }) != back.end());
+
+    // A refused replacement (it would close a loop) leaves the old wire alone.
+    std::string why;
+    CHECK (! doc.connect ({ chain::limiter, 0 }, { chain::mixer, 0 }, &why));
+    CHECK (why.find ("loop") != std::string::npos);
+    CHECK_EQ (wiresInto (chain::mixer, 0), 1);
+
+    // Graphs from older versions / imported JSON may have several wires into
+    // one input: they still load and run (summed) but get a warning.
+    auto g = voice::buildGraph ({});
+    g.addNode ("gain_1", "gain");
+    g.connect (chain::mic, 0, "gain_1", 0);
+    g.connect ("gain_1", 0, chain::mixer, 0);
+    const auto issues = GraphRules::check (g);
+    CHECK (! GraphRules::hasErrors (issues));
+    CHECK (std::any_of (issues.begin(), issues.end(), [] (const GraphIssue& i)
+                        { return i.level == GraphIssue::Level::warning && i.nodeId == chain::mixer
+                                 && i.message.find ("several wires") != std::string::npos; }));
+    GraphRuntime rt;
+    rt.prepare (48000.0, 256);
+    CHECK (rt.setGraph (g).empty());
+
+    // Built-in templates and the blank graph use one wire per input.
+    std::vector<NodeGraph> builtins { blankGraph() };
+    for (const auto& t : graphTemplates())
+        builtins.push_back (t.graph);
+    for (const auto& b : builtins)
+    {
+        std::set<std::pair<std::string, int>> fed;
+        for (const auto& c : b.connections)
+            CHECK (fed.insert ({ c.to.node, c.to.port }).second);
+    }
+}
+
+TEST (graph_new_clear_is_valid_and_undoable)
+{
+    const auto blank = blankGraph();
+    CHECK (GraphRules::check (blank).empty());   // mic reaches the output: no warnings either
+    CHECK_EQ (blank.nodes.size(), (size_t) 2);
+    GraphDocument doc;
+    doc.reset (findGraphTemplate ("harmony")->graph);
+    const auto before = doc.graph();
+    CHECK (doc.importJson (blank.toJson().toStdString()));
+    CHECK (NodeGraph::sameStructure (doc.graph(), blank));
+    CHECK (doc.undo());
+    CHECK (NodeGraph::sameStructure (doc.graph(), before));
+    GraphRuntime rt;
+    rt.prepare (48000.0, 128);
+    CHECK (rt.setGraph (blank).empty());
+    CHECK_EQ (rt.getLatencySamples(), 0);
 }
 
 TEST (graph_templates_are_valid_and_run)

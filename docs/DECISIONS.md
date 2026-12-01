@@ -220,3 +220,93 @@ Some things still need explicit approval and stay **off** until then:
   in My Library as "<name> (unsaved)" (no confirmation dialog can be shown from a game).
 - Stored in `settings.json` v7 as text (`"Ctrl+Shift+F9"`, `"Mouse 4"`), so the file is
   readable and hand-editable; unknown key text loads as "no key set".
+
+## D16. An input takes one wire
+
+- **Decision:** in the graph editor, connecting a wire to an input that already has one
+  **replaces** it, as one undo step ("Replace connection"). If the new wire would close a loop,
+  nothing changes (the old wire stays). Mixing is explicit: `add`, `blend` or the mixer.
+- **Why:** silent summing surprised users (two effects into one input doubled the level, and it
+  looked like a bug). An explicit mixing node also shows where levels are set.
+- **Compatibility:** the engine still sums several wires, so graphs saved by earlier versions (or
+  imported JSON) load and sound the same. `GraphRules` reports them as a **warning** ("several
+  wires into one input"), not an error. Built-in templates and the blank graph use one wire per
+  input (unit-tested).
+
+## D17. Graph editor: add menu instead of a sidebar; category colours
+
+- **Decision:** the node palette sidebar is gone. Nodes are added from one menu, opened by
+  right-click or double-click on empty canvas (the node appears there) or the **Add node**
+  toolbar button (the node appears in the middle of the view). The menu shows the recently added
+  types first (up to three, this session), then one submenu per category; each row has the type's icon (tinted with its
+  category colour), its name and a one-line description. Disabled "coming soon" types are shown
+  greyed out.
+- **Category colours:** every category has its own hue (`nodeHues` in the theme tokens, per
+  theme), used for the node outline, its icon and the menu rows. Each hue has at least 3:1
+  contrast against the node background (4.5:1 in High contrast) and the hues are distinct
+  (unit-tested). Selection is an extra accent ring outside the outline, so the category stays
+  visible while selected.
+- **Why:** the sidebar took 210 px from the canvas for something used for a few seconds; a menu at
+  the pointer puts the node where the user wants it.
+
+## D18. New / Clear
+
+- **Decision:** the Graph toolbar's **New** asks for **Clear** (Microphone → Output: 2 nodes, zero
+  latency, no warnings; the soundboard is silent until its node is added) or **Simple chain**
+  (microphone, soundboard, mixer, limiter, output). Both are ordinary, undoable document edits
+  (Ctrl+Z brings the previous graph back), so no "are you sure" step is needed beyond the choice.
+
+## D19. Parameter ranges with a centre
+
+- **Decision:** `ParamDescriptor::withCentre (v)` puts `v` at the middle of the knob's travel, so a
+  wide range stays usable: Gain −60…+36 dB with 0 dB at the centre; Delay up to **10 s** with
+  500 ms at the centre; Time offset up to 2 s. Other ranges widened: reverb pre-delay 500 ms,
+  chorus rate 0.05–10 Hz, bitcrusher down-sampling 1/64, robot pitch 800 Hz, compressor make-up
+  +36 dB, distortion output −36 dB, mixer levels +24 dB.
+- Old saved values are inside the new ranges; values outside a range are clamped on load (tested).
+- **Real-time cost:** a 10 s delay line is allocated in `prepare()` (not on the audio thread). Its
+  clear is O(1) (`DelayLine::clearFast`: a "valid samples" counter instead of zeroing ~1.9 M
+  floats on the audio thread); the Time offset node does the same.
+
+## D20. Noise Reduction: STFT Wiener filter, ~11 ms, latency reported
+
+- **Decision:** a `noise_reduction` effect ("Cleanup" category) for steady background noise.
+  - STFT, frame N = 512 at 44.1/48 kHz (1024 at 88.2/96 kHz, 2048 at 192 kHz), hop N/4,
+    sqrt-Hann analysis and synthesis windows. **Latency N − 1 samples** (10.6–11.6 ms),
+    reported by `getLatencySamples()` and measured equal in CI at every rate. With Reduction at
+    0 dB the output is an exact delayed copy.
+  - Noise floor per bin: the average of the first 250 ms, then updated where the bin is below
+    4x the estimate (400 ms time constant) and allowed to rise slowly elsewhere (3 dB/s), so it
+    follows a fan speeding up but doesn't learn the voice.
+  - Gain: Wiener `ξ / (1 + ξ)` with the decision-directed a-priori SNR (α = 0.985), clamped to
+    the Reduction floor, smoothed across neighbouring bins and over time (3 ms attack, Release
+    to close). One gain for both channels (no stereo image shift).
+  - "Voice band only" adds 24 dB/oct high-pass at 100 Hz and 12 dB/oct low-pass at 9 kHz before
+    the gain (crossfaded on change).
+- **Measured (unit tests, 48 kHz):** steady noise −20 dB with the default 15 dB setting (the
+  floor plus smoothing), a voice-like signal changes by < 0.1 dB; rumble below speech −32 dB in
+  voice-band mode. CPU about the same as Pitch Shift "Lowest latency" (debug bench).
+- **Why not a neural model (RNNoise-style voice isolation):** larger, needs a model file and its
+  own latency/CPU tests; the "Neural Voice" slot stays "coming soon". The STFT approach is
+  small, deterministic and testable, and handles the common case (fans, hiss, hum).
+
+## D21. Phase 8 audit results
+
+- **Noise Gate:** 6 dB hysteresis (opens at the threshold, closes 6 dB below it). A level hovering
+  at the threshold used to chatter open / closed (audible "zipper"); a test drives a level that
+  wanders ±2.5 dB around the threshold.
+- **Chorus / Flanger and Robot:** the delay time (chorus ↔ flanger switch, depth) and the comb
+  period (robot pitch) glide over ~20 ms. A switch used to jump the read position: a click of
+  up to 0.3 on a 0.3 sine (now 1.3x the signal's own slope at most; tested with the fix
+  reverted, all three checks fail).
+- **Delay** already glided; **EffectNode** crossfade / tail hold, **LevelMeter** (bounded CAS,
+  NaN-safe max) and the graph's per-connection alignment were reviewed without changes. A new
+  test checks that alignment follows a **sample-rate change** (Noise Reduction's latency in
+  samples doubles at 96 kHz).
+- **Accessibility:** the custom segmented control (combo box role, value settable by name, Up /
+  Down keys), text labels (static text) and meters (read-only level text) now expose
+  accessibility handlers; status chips and pads already did.
+- **UI text:** tooltips wrap and size to their text (none are cut off); long inspector lines show a
+  short version with the full text as a tooltip; segmented controls wrap onto two rows instead of
+  truncating labels. `juce::String (x, 0)` printed every digit ("10.6458 ms"); whole numbers are
+  now rounded explicitly.

@@ -24,7 +24,7 @@ struct CatalogueEntry
 
 /** Catalogue entries from the node registry. `effectsOnly` = the voice
     effect catalogue; otherwise every placeable graph node type (the graph
-    editor palette), including disabled "coming soon" types. */
+    editor's add menu), including disabled "coming soon" types. */
 std::vector<CatalogueEntry> catalogueEntries (const NodeRegistry& registry, bool effectsOnly);
 
 /**
@@ -46,7 +46,8 @@ public:
     void setSearchText (const juce::String& t);
     void setSearchPlaceholder (const juce::String& t);
     /** Rows can be dragged (description "node:<id>") onto a DragAndDropTarget
-        inside the nearest DragAndDropContainer (the Graph editor palette). */
+        inside the nearest DragAndDropContainer. (Was the Graph editor's
+        palette; since v0.2.0 the editor uses its add menu instead.) */
     void setDragEnabled (bool shouldDrag) { dragEnabled = shouldDrag; }
     int getNumVisible() const noexcept { return (int) visible.size(); }
 

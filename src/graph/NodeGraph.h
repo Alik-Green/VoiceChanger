@@ -30,8 +30,10 @@ struct PortRef
     bool operator== (const PortRef&) const = default;
 };
 
-/** Directed edge fromNode:outN -> toNode:inM. Several connections into one
-    input port are summed by the executor. */
+/** Directed edge fromNode:outN -> toNode:inM. The editor allows one wire per
+    input (GraphDocument::connect replaces); graphs from older versions or
+    imported JSON may still have several, which the executor sums and
+    GraphRules reports as a warning. */
 struct Connection
 {
     PortRef from, to;
