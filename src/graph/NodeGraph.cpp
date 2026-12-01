@@ -350,6 +350,25 @@ juce::var connectionsToVar (const std::vector<Connection>& connections)
     return connArray;
 }
 
+/** Node types that no longer exist, turned into their replacement on load.
+    "offset" (Time offset, a plain delay without feedback, removed in 0.4.0)
+    became a Delay at Repeats 0 and Mix 100 % (the delayed copy only), which
+    sounds the same. Idempotent, so no schema bump is needed. */
+void migrateRemovedType (NodeSpec& n)
+{
+    if (n.type == "offset")
+    {
+        const auto it = n.params.find ("time_ms");
+        const float t = it != n.params.end() ? it->second : 0.0f;
+        n.type = "delay";
+        n.params.clear();
+        n.params["time_ms"] = std::clamp (t, 1.0f, 10000.0f);
+        n.params["feedback"] = 0.0f;
+        n.params["tone_hz"] = 20000.0f;
+        n.params["mix"] = 100.0f;
+    }
+}
+
 /** Parses "nodes" + "connections" of `v` into the vectors. "" or an error. */
 std::string parseNodesAndConnections (const juce::var& v, std::vector<NodeSpec>& nodes, std::vector<Connection>& connections)
 {
@@ -374,6 +393,7 @@ std::string parseNodesAndConnections (const juce::var& v, std::vector<NodeSpec>&
                 n.y = (float) (double) (*pos)[1];
             }
             n.bypassed = (bool) item.getProperty ("bypassed", false);
+            migrateRemovedType (n);
             nodes.push_back (std::move (n));
         }
     }

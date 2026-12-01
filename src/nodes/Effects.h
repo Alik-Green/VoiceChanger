@@ -60,14 +60,14 @@ private:
     float reductionDb = 0.0f;
 };
 
-/** Echo with feedback (soft-clipped in the loop: can't run away), tone, ping-pong. */
+/** Echo with feedback (soft-clipped in the loop: can't run away), tone. */
 class DelayEffect final : public EffectNode
 {
 public:
     DelayEffect();
     const char* getTypeId() const noexcept override { return "delay"; }
     int getCreativeDelaySamples() const noexcept override;
-    enum Param { time, feedback, tone, pingPong, mix };
+    enum Param { time, feedback, tone, mix };
     /** Up to 10 s. The line is allocated in prepare() (~2 MB per channel at
         48 kHz) and cleared in O(1) (DelayLine::clearFast). */
     static constexpr float maxTimeMs = 10000.0f;

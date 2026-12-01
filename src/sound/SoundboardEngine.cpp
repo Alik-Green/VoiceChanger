@@ -255,7 +255,16 @@ bool SoundboardEngine::send (const Command& c)
     return true;
 }
 
-void SoundboardEngine::play (const std::string& id)
+std::uint32_t SoundboardEngine::newBusId() noexcept
+{
+    static std::atomic<std::uint32_t> next { 1 };
+    auto id = next.fetch_add (1, std::memory_order_relaxed);
+    if (id == 0)   // wrapped (never in practice)
+        id = next.fetch_add (1, std::memory_order_relaxed);
+    return id;
+}
+
+void SoundboardEngine::play (const std::string& id, std::uint32_t bus)
 {
     const auto* p = find (id);
     if (p == nullptr || p->state != PadState::ready || p->rendered == nullptr || p->rendered->rate != deviceRate)
@@ -283,6 +292,7 @@ void SoundboardEngine::play (const std::string& id)
     c.fadeOut = std::min (half, std::max (minRamp, (int) std::lround (s.fadeOut * rate)));
     c.loop = s.loop;
     c.mode = s.mode;
+    c.bus = bus;
     send (c);
 }
 
@@ -596,6 +606,8 @@ void SoundboardEngine::startVoice (const Command& c) noexcept
     v.loop = c.loop;
     v.stopping = false;
     v.order = ++voiceOrder;
+    v.bus = c.bus;
+    v.starved = 0;
     c.clip->activeVoices.fetch_add (1, std::memory_order_acq_rel);
     slotVoices[(size_t) c.slot].fetch_add (1, std::memory_order_relaxed);
     activeVoiceCount.fetch_add (1, std::memory_order_relaxed);
@@ -659,26 +671,32 @@ void SoundboardEngine::processCommands() noexcept
         commandsDone.fetch_add (n, std::memory_order_release);
 }
 
-bool SoundboardEngine::render (float* left, float* right, int n) noexcept
+bool SoundboardEngine::renderBus (std::uint32_t bus, float* left, float* right, int n) noexcept
 {
     // REAL-TIME CRITICAL
     processCommands();
 
-    if (activeVoiceCount.load (std::memory_order_relaxed) == 0)
-    {
-        std::fill (left, left + n, 0.0f);
-        std::fill (right, right + n, 0.0f);
-        return false;
-    }
-
     std::fill (left, left + n, 0.0f);
     std::fill (right, right + n, 0.0f);
+    if (activeVoiceCount.load (std::memory_order_relaxed) == 0)
+        return false;
 
     std::array<std::uint32_t, kMaxPads> newest {};
+    bool any = false;
     for (auto& v : voices)
     {
         if (v.clip == nullptr)
             continue;
+        if (v.bus != bus)
+        {
+            // Bus 0 runs once per block: a private bus nobody renders any
+            // more (its Play Sound node was removed) is freed.
+            if (bus == 0 && ++v.starved > kStarveBlocks)
+                endVoice (v);
+            continue;
+        }
+        v.starved = 0;
+        any = true;
         const float* srcL = v.clip->audio.getReadPointer (0);
         const float* srcR = v.clip->audio.getReadPointer (1);
         const float gain = slotGain[(size_t) v.slot].load (std::memory_order_relaxed);
@@ -728,9 +746,12 @@ bool SoundboardEngine::render (float* left, float* right, int n) noexcept
     for (int s = 0; s < kMaxPads; ++s)
         if (newest[(size_t) s] == 0 && slotVoices[(size_t) s].load (std::memory_order_relaxed) == 0)
             slotProgress[(size_t) s].store (-1.0f, std::memory_order_relaxed);
-    const float* chans[] = { left, right };
-    meter.pushBlock (chans, 2, n);
-    return true;
+    if (bus == 0)   // the meter shows the soundboard mix
+    {
+        const float* chans[] = { left, right };
+        meter.pushBlock (chans, 2, n);
+    }
+    return any;
 }
 
 //==============================================================================

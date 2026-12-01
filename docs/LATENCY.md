@@ -73,7 +73,8 @@ Options that add latency (not in the table, which shows defaults):
   up to ~35 ms after the trigger. Subgraphs are flattened and cost only what is inside them.
 
 The Delay row shows the default time (250 ms), one echo; its range is up to 10 s. The mixer, limiter, Add,
-Blend and Gain nodes add nothing. The Time offset node is a deliberate delay (creative, up to 2 s).
+Blend and Gain nodes add nothing. A Delay at Mix 100 % (slapback / doubling; it replaced the old Time offset node) is a deliberate
+delay, never counted as latency.
 
 **In a graph**, the app latency is the **critical path** (the slowest route from the microphone to
 the output), not the sum of all nodes: Pitch Shift (20 ms) next to Noise Reduction (11 ms) on a

@@ -16,7 +16,7 @@ Icon iconForNodeType (const std::string& type)
     if (type == "soundboard_source") return Icon::grid;
     if (type == "mixer" || type == "add" || type == "blend") return Icon::layers;
     if (type == "limiter" || type == "compressor" || type == "gate") return Icon::bolt;
-    if (type == "delay" || type == "delay_comp" || type == "reverb" || type == "offset") return Icon::clock;
+    if (type == "delay" || type == "delay_comp" || type == "reverb") return Icon::clock;
     if (type == "gain" || type == "monitor_send") return Icon::headphones;
     if (type == "chorus") return Icon::loop;
     if (type == "noise_reduction") return Icon::denoise;

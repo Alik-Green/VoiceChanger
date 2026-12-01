@@ -96,6 +96,7 @@ struct AppAction
     int arg = 0;              // pad number (1-based) for pad actions
     std::uint32_t source = 0; // hash of the sending node's address (diagnostics)
     char text[64] = {};       // notify: the message (NUL-terminated)
+    std::uint32_t bus = 0;    // playPad: soundboard bus (0 = the soundboard mix; else the Play Sound node's own)
 };
 
 /** Audio thread -> message thread. Single producer (the audio thread runs

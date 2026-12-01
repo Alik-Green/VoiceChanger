@@ -20,6 +20,7 @@
 #include "nodes/ActionNodes.h"
 #include "nodes/Effects.h"
 #include "nodes/KeywordTrigger.h"
+#include "nodes/KeywordVerify.h"
 #include "nodes/MoreEffects.h"
 #include "nodes/NoiseReduction.h"
 #include "nodes/SoundMatch.h"
@@ -992,6 +993,72 @@ TEST (sound_match_finds_the_reference_in_speech)
     CHECK (! rec.isRecording());
 }
 
+namespace {
+struct KeywordRun { int triggers = 0, detections = 0, rejected = 0; KeywordTriggerNode::Status status {}; };
+
+/** Feeds `x` (48 kHz) through a Keyword node listening for `word`, in step
+    with its worker (as real time would be). */
+KeywordRun runKeyword (const std::string& word, const std::vector<float>& input, float sensitivity = 50.0f)
+{
+    const double sr = 48000.0;
+    auto x = input;
+    x.insert (x.end(), (size_t) sr, 0.0f);
+    x.resize (x.size() / 128 * 128);
+    KeywordTriggerNode n;
+    n.setTextProperty ("keyword", word);
+    n.setParameter ("sensitivity", sensitivity);
+    EventProbe p;
+    n.prepare (sr, 128);
+    // Wait for the model before feeding audio (as the app would be running already).
+    for (int i = 0; i < 400 && (n.getStatus() == KeywordTriggerNode::Status::noKeyword
+                                || n.getStatus() == KeywordTriggerNode::Status::loading); ++i)
+        std::this_thread::sleep_for (std::chrono::milliseconds (25));
+    KeywordRun result;
+    result.status = n.getStatus();
+    EventBuffer out;
+    EventBuffer* outs[2] = { nullptr, &out };
+    const EventBuffer* ins[1] = { nullptr };
+    EventIo io { ins, 1, outs, 2 };
+    std::vector<float> l (128), r (128);
+    float* ch[2] = { l.data(), r.data() };
+    std::vector<AudioView> in { { ch, 2, 128, false } }, o { { ch, 2, 128, false }, { ch, 2, 128, false } };
+    for (size_t pos = 0; pos + 128 <= x.size(); pos += 128)
+    {
+        std::copy (x.begin() + (std::ptrdiff_t) pos, x.begin() + (std::ptrdiff_t) pos + 128, l.begin());
+        r = l;
+        out.clear();
+        n.setEventIo (&io);
+        n.process (in, o, 128);
+        for (int e = 0; e < out.count; ++e)
+            p.events.push_back ({ (long long) pos, out.events[e].value });
+        if (pos % (128 * 64) == 0)
+            n.waitUntilIdle (2000);   // keep the worker in step (real time would)
+    }
+    n.waitUntilIdle (5000);
+    // Flush: a few silent blocks so a late detection reaches the output.
+    std::fill (l.begin(), l.end(), 0.0f);
+    r = l;
+    for (int b = 0; b < 20; ++b)
+    {
+        out.clear();
+        n.process (in, o, 128);
+        for (int e = 0; e < out.count; ++e)
+            p.events.push_back ({ (long long) x.size(), out.events[e].value });
+    }
+    result.triggers = p.ons();
+    result.detections = n.getDetections();
+    result.rejected = n.getRejected();
+    return result;
+}
+
+void useTestSpeechModel()
+{
+#ifdef VC_SPEECH_MODEL_DIR
+    speech::setModelDirectory (VC_SPEECH_MODEL_DIR);
+#endif
+}
+} // namespace
+
 TEST (keyword_spotting_hears_the_word_and_ignores_others)
 {
     if (! speech::isAvailable())
@@ -999,80 +1066,107 @@ TEST (keyword_spotting_hears_the_word_and_ignores_others)
         std::printf ("    (keyword detection not compiled in - skipped)\n");
         return;
     }
-#ifdef VC_SPEECH_MODEL_DIR
-    speech::setModelDirectory (VC_SPEECH_MODEL_DIR);
-#endif
+    useTestSpeechModel();
     CHECK (speech::normalisePhrase ("  Hey, COMPUTER!! ") == "hey computer");
     auto speech16 = loadSpeech ("goforward.raw");
     if (speech16.empty())
         return;
-    const double sr = 48000.0;
-    auto x = resample (speech16, 16000.0, sr);
-    x.insert (x.end(), (size_t) sr, 0.0f);
-    x.resize (x.size() / 128 * 128);
+    const auto x = resample (speech16, 16000.0, 48000.0);
 
-    auto run = [&] (const std::string& word, KeywordTriggerNode::Status* statusOut)
-    {
-        KeywordTriggerNode n;
-        n.setTextProperty ("keyword", word);
-        EventProbe p;
-        n.prepare (sr, 128);
-        // Wait for the model before feeding audio (as the app would be running already).
-        for (int i = 0; i < 400 && (n.getStatus() == KeywordTriggerNode::Status::noKeyword
-                                    || n.getStatus() == KeywordTriggerNode::Status::loading); ++i)
-            std::this_thread::sleep_for (std::chrono::milliseconds (25));
-        if (statusOut != nullptr)
-            *statusOut = n.getStatus();
-        EventBuffer out;
-        EventBuffer* outs[2] = { nullptr, &out };
-        const EventBuffer* ins[1] = { nullptr };
-        EventIo io { ins, 1, outs, 2 };
-        std::vector<float> l (128), r (128);
-        float* ch[2] = { l.data(), r.data() };
-        std::vector<AudioView> in { { ch, 2, 128, false } }, o { { ch, 2, 128, false }, { ch, 2, 128, false } };
-        for (size_t pos = 0; pos + 128 <= x.size(); pos += 128)
-        {
-            std::copy (x.begin() + (std::ptrdiff_t) pos, x.begin() + (std::ptrdiff_t) pos + 128, l.begin());
-            r = l;
-            out.clear();
-            n.setEventIo (&io);
-            n.process (in, o, 128);
-            for (int e = 0; e < out.count; ++e)
-                p.events.push_back ({ (long long) pos, out.events[e].value });
-            if (pos % (128 * 64) == 0)
-                n.waitUntilIdle (2000);   // keep the worker in step (real time would)
-        }
-        n.waitUntilIdle (5000);
-        // Flush: a few silent blocks so a late detection reaches the output.
-        std::fill (l.begin(), l.end(), 0.0f);
-        r = l;
-        for (int b = 0; b < 20; ++b)
-        {
-            out.clear();
-            n.process (in, o, 128);
-            for (int e = 0; e < out.count; ++e)
-                p.events.push_back ({ (long long) x.size(), out.events[e].value });
-        }
-        return std::make_pair (p.ons(), n.getDetections());
-    };
-
-    KeywordTriggerNode::Status st {};
-    const auto forward = run ("forward", &st);
-    std::printf ("    \"forward\": status %d, %d trigger(s), %d detection(s)\n", (int) st, forward.first, forward.second);
-    CHECK (st == KeywordTriggerNode::Status::listening);
-    CHECK_EQ (forward.first, 1);
-    const auto banana = run ("banana", &st);
-    std::printf ("    \"banana\": %d trigger(s)\n", banana.first);
-    CHECK_EQ (banana.first, 0);
-    run ("xqzvw", &st);
-    CHECK (st == KeywordTriggerNode::Status::unknownWord);
+    const auto forward = runKeyword ("forward", x);
+    std::printf ("    \"forward\": status %d, %d trigger(s), %d detection(s)\n", (int) forward.status, forward.triggers, forward.detections);
+    CHECK (forward.status == KeywordTriggerNode::Status::listening);
+    CHECK_EQ (forward.triggers, 1);
+    const auto meters = runKeyword ("meters", x);
+    CHECK_EQ (meters.triggers, 1);
+    const auto banana = runKeyword ("banana", x);
+    std::printf ("    \"banana\": %d trigger(s)\n", banana.triggers);
+    CHECK_EQ (banana.triggers, 0);
+    // The user's report: "hello" fired on everything. Not in "go forward ten meters".
+    const auto hello = runKeyword ("hello", x);
+    CHECK_EQ (hello.triggers, 0);
+    CHECK (runKeyword ("xqzvw", x).status == KeywordTriggerNode::Status::unknownWord);
 
     speech::setModelDirectory ("/nonexistent");
-    run ("forward", &st);
-    CHECK (st == KeywordTriggerNode::Status::modelMissing);
-#ifdef VC_SPEECH_MODEL_DIR
-    speech::setModelDirectory (VC_SPEECH_MODEL_DIR);
-#endif
+    CHECK (runKeyword ("forward", x).status == KeywordTriggerNode::Status::modelMissing);
+    useTestSpeechModel();
+}
+
+TEST (keyword_ignores_noise_breath_clicks_and_hum)
+{
+    using V = speech::KeywordVerify;
+    // The second check on its own (16 kHz).
+    {
+        std::mt19937 rng (7);
+        std::normal_distribution<float> g (0.0f, 1.0f);
+        auto make = [] (int n, auto fn)
+        {
+            std::vector<std::int16_t> v ((size_t) n);
+            for (int i = 0; i < n; ++i)
+                v[(size_t) i] = (std::int16_t) std::clamp (fn (i) * 32767.0f, -32767.0f, 32767.0f);
+            return v;
+        };
+        // A voiced, word-like buzz: 140 Hz with harmonics, swelling over 0.5 s.
+        const auto vowel = make (8000, [] (int i)
+        {
+            const float t = (float) i / 16000.0f, env = std::sin (3.14159f * t / 0.5f);
+            return env * 0.3f * (std::sin (6.2832f * 140.0f * t) + 0.5f * std::sin (6.2832f * 280.0f * t) + 0.3f * std::sin (6.2832f * 420.0f * t));
+        });
+        CHECK (V::check (vowel.data(), (int) vowel.size(), 4, -70.0) == V::Verdict::accepted);
+        CHECK (V::check (vowel.data(), 1600, 4, -70.0) == V::Verdict::tooShort);   // 0.1 s for 4 phones
+        const auto hiss = make (8000, [&] (int) { return 0.1f * g (rng); });
+        CHECK (V::check (hiss.data(), (int) hiss.size(), 4, -70.0) == V::Verdict::notVoiced);
+        float lp = 0.0f;
+        const auto rumble = make (8000, [&] (int) { lp = 0.995f * lp + 0.05f * g (rng); return 0.3f * lp; });
+        CHECK (V::check (rumble.data(), (int) rumble.size(), 4, -70.0) != V::Verdict::accepted);
+        // A steady hum is voiced, but it IS the background: not louder than the floor.
+        const auto hum = make (48000, [] (int i) { return 0.2f * std::sin (6.2832f * 100.0f * (float) i / 16000.0f); });
+        V::Floor floor;
+        floor.push (hum.data(), (int) hum.size());
+        CHECK (V::check (hum.data() + 16000, 8000, 4, floor.db()) == V::Verdict::tooQuiet);
+        CHECK (V::check (vowel.data(), (int) vowel.size(), 4, floor.db()) == V::Verdict::tooQuiet);
+        CHECK (V::log10ThresholdFor (50.0) < 0.0 && V::log10ThresholdFor (0.0) > V::log10ThresholdFor (100.0));
+    }
+
+    if (! speech::isAvailable())
+    {
+        std::printf ("    (keyword detection not compiled in - skipped)\n");
+        return;
+    }
+    useTestSpeechModel();
+    // 8 s of each kind of background at 48 kHz: "hello" must never fire, even
+    // at the highest sensitivity.
+    const double sr = 48000.0;
+    const int len = (int) (8 * sr);
+    std::mt19937 rng (11);
+    std::normal_distribution<float> g (0.0f, 1.0f);
+    struct Bg { const char* name; std::vector<float> x; };
+    std::vector<Bg> backgrounds;
+    auto add = [&] (const char* name, auto fn)
+    {
+        std::vector<float> x ((size_t) len);
+        for (int i = 0; i < len; ++i)
+            x[(size_t) i] = std::clamp (fn (i), -1.0f, 1.0f);
+        backgrounds.push_back ({ name, std::move (x) });
+    };
+    add ("hiss", [&] (int) { return 0.1f * g (rng); });
+    float lp = 0.0f;
+    add ("rumble", [&] (int) { lp = 0.998f * lp + 0.03f * g (rng); return 0.3f * lp; });
+    add ("hum", [] (int i) { const float t = (float) i / 48000.0f; return 0.2f * std::sin (6.2832f * 100.0f * t) + 0.1f * std::sin (6.2832f * 200.0f * t); });
+    float bp = 0.0f;
+    add ("breathing", [&] (int i) { const float env = 0.5f * (1.0f - std::cos (6.2832f * (float) i / (3.0f * 48000.0f))); bp = 0.9f * bp + 0.1f * g (rng); return 0.15f * env * bp; });
+    float k = 0.0f;
+    add ("keyboard", [&] (int i) { const int p = i % 7200; k = p < 240 ? 0.6f * g (rng) : 0.7f * k; return k + 0.002f * g (rng); });
+    add ("claps", [&] (int i) { const int p = i % 12000; return p < 600 ? 0.5f * g (rng) * std::exp (-(float) p / 90.0f) : 0.003f * g (rng); });
+    int total = 0;
+    for (const auto& bg : backgrounds)
+    {
+        const auto r = runKeyword ("hello", bg.x, 100.0f);
+        std::printf ("    %-10s %d trigger(s), %d ignored\n", bg.name, r.triggers, r.rejected);
+        CHECK_EQ (r.triggers, 0);
+        total += r.triggers;
+    }
+    CHECK_EQ (total, 0);
 }
 
 //==============================================================================

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "IAudioNode.h"
+#include "SharedBlock.h"
 
 #include <functional>
 #include <map>
@@ -19,6 +20,9 @@ struct NodeContext
     /** Where trigger action nodes send app actions (play a pad, mute...).
         Null in tests and probes: the actions are then counted but not sent. */
     AppActionQueue* actions = nullptr;
+    /** Engine-owned per-block shared audio (D30); null without an engine. */
+    const SoundboardMix* soundboardMix = nullptr;
+    const InputChannelTable* inputChannels = nullptr;
 };
 
 /** Registration record for a node type. */

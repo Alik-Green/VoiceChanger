@@ -1,0 +1,96 @@
+#pragma once
+
+#include <juce_audio_devices/juce_audio_devices.h>
+
+#include "monitor/MonitorBridge.h"
+
+#include <atomic>
+#include <functional>
+#include <mutex>
+#include <optional>
+
+namespace vc {
+
+/**
+    The device of an extra INPUT channel (D30): a second microphone, a line
+    input or a virtual cable's recording side, on its OWN clock.
+
+    The mirror image of MonitorOutput: it owns an AudioDeviceManager opened
+    INPUT-ONLY in a shared Windows mode; its callback push()es into a
+    MonitorBridge and the main callback pull()s from it with drift
+    compensation (and resampling when the rates differ). Failure-safe: the
+    main path never waits on it; when the device can't open, disappears or
+    stalls, the channel reads silence and the device is retried with back-off.
+
+    Message thread only, except the device callback.
+*/
+class ChannelInput final : private juce::AudioIODeviceCallback
+{
+public:
+    enum class State { off, running, failed, missing, sameAsMain, notChosen };
+    struct Status
+    {
+        State state = State::off;
+        juce::String device, deviceType;
+        double sampleRate = 0.0;
+        int bufferSize = 0;
+        double inputLatencyMs = 0.0;   // reported by the driver
+        double bridgeMs = 0.0;         // ring fill target (estimate)
+        MonitorBridgeStats bridge;
+        juce::String message;          // plain-language state / error
+        int reopens = 0;
+    };
+
+    using DeviceTypeFactory = std::function<void (juce::OwnedArray<juce::AudioIODeviceType>&)>;
+    explicit ChannelInput (MonitorBridge& bridge, DeviceTypeFactory types = {});
+    ~ChannelInput() override;
+
+    /** "" = no device chosen (the channel is silent). */
+    void setDevice (const juce::String& name);
+    const juce::String& getDevice() const noexcept { return device; }
+    /** Message thread, regularly: opens / watches / retries. `mainInput` is the
+        main input device (opening it twice is refused), `mainRate` its rate. */
+    void tick (double nowSeconds, const juce::String& mainInput, double mainRate);
+    Status getStatus() const;
+    juce::StringArray getAvailableDevices();
+    void close();
+
+private:
+    void audioDeviceIOCallbackWithContext (const float* const* in, int numIn, float* const*, int, int n,
+                                           const juce::AudioIODeviceCallbackContext&) override;
+    void audioDeviceAboutToStart (juce::AudioIODevice* device) override;
+    void audioDeviceStopped() override;
+    juce::String open (const juce::String& type, const juce::String& device, double mainRate);
+    juce::String chooseTypeName();
+
+    class Manager final : public juce::AudioDeviceManager
+    {
+    public:
+        DeviceTypeFactory factory;
+        void createAudioDeviceTypes (juce::OwnedArray<juce::AudioIODeviceType>& types) override
+        {
+            if (factory)
+                factory (types);
+            else
+                juce::AudioDeviceManager::createAudioDeviceTypes (types);
+        }
+    };
+
+    MonitorBridge& bridge;
+    Manager manager;
+    juce::String device;
+    State state = State::off;
+    juce::String openDevice, openType, message;
+    double openedForRate = 0.0;
+    double nextAttemptAt = 0.0;
+    int failures = 0, reopens = 0;
+    std::atomic<std::uint32_t> callbacks { 0 };
+    std::uint32_t lastCallbacks = 0;
+    double lastCallbackAt = 0.0;
+    bool attachedCallback = false;
+    std::mutex expectedMutex;
+    juce::String expectedDevice;
+    std::atomic<bool> acceptAudio { false };
+};
+
+} // namespace vc

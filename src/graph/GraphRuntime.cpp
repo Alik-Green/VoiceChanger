@@ -113,6 +113,17 @@ std::string GraphRuntime::setGraph (const NodeGraph& newGraph)
     if (plan == nullptr)
         return error;
 
+    // Tell nodes which outputs are wired (Play Sound sends its sound to its
+    // port only when something listens, else to the soundboard mix).
+    for (const auto& spec : newFlat.nodes)
+    {
+        std::uint32_t mask = 0;
+        for (const auto& c : newFlat.connections)
+            if (c.from.node == spec.id && c.from.port >= 0 && c.from.port < 32)
+                mask |= 1u << c.from.port;
+        next[spec.id]->setConnectedOutputs (mask);
+    }
+
     graph = newGraph;
     flat = newFlat;
     subgraphInstances = std::move (flattened->instances);

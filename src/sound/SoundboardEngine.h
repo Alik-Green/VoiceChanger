@@ -131,7 +131,13 @@ public:
     /** Moves a pad to another position (UI order). */
     bool movePad (const std::string& id, int newIndex);
 
-    void play (const std::string& id);
+    /** Plays a pad on `bus`. Bus 0 is the soundboard mix (the Soundboard node,
+        or straight to the output when a graph has none); other buses are
+        private to one Play Sound node, which renders them into its own output
+        port (renderBus). A voice whose bus nobody renders for
+        kStarveBlocks bus-0 blocks (its node was removed) is freed. */
+    void play (const std::string& id, std::uint32_t bus = 0);
+    /** Stops every voice of the pad, on every bus. */
     void stop (const std::string& id);
     void stopAll();
 
@@ -151,7 +157,13 @@ public:
     /** REAL-TIME CRITICAL. Renders and ADDS nothing: overwrites left/right with
         the soundboard mix for `n` samples. Returns false (and writes silence)
         when nothing is playing. */
-    bool render (float* left, float* right, int n) noexcept;
+    bool render (float* left, float* right, int n) noexcept { return renderBus (0, left, right, n); }
+    /** REAL-TIME CRITICAL. As render(), for one bus only (see play()). Bus 0
+        must be rendered once per device block (it also ages unrendered buses). */
+    bool renderBus (std::uint32_t bus, float* left, float* right, int n) noexcept;
+    /** New unique bus id (never 0), any thread. */
+    static std::uint32_t newBusId() noexcept;
+    static constexpr int kStarveBlocks = 64;
 
     /** Peak meter of the soundboard mix (fed by render()). */
     StereoLevelMeter& getMeter() noexcept { return meter; }
@@ -186,6 +198,7 @@ private:
         int fadeIn = 0, fadeOut = 0;
         bool loop = false;
         PadSettings::Mode mode = PadSettings::Mode::restart;
+        std::uint32_t bus = 0;
     };
 
     struct Voice
@@ -198,6 +211,8 @@ private:
         bool stopping = false;
         int stopLeft = 0, stopLen = 1;
         std::uint32_t order = 0;
+        std::uint32_t bus = 0;
+        int starved = 0;                            // bus-0 blocks since this (bus != 0) voice was rendered
     };
 
     struct Job

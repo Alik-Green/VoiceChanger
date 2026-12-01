@@ -15,9 +15,12 @@
 #include "sound/SoundboardEngine.h"
 #include "graph/VoiceLibrary.h"
 #include "app/MonitorOutput.h"
+#include "app/ChannelInput.h"
+#include "graph/SharedBlock.h"
 #include "core/GlobalHotkeys.h"
 #include "core/MicGate.h"
 
+#include <array>
 #include <atomic>
 #include <functional>
 #include <future>
@@ -138,8 +141,9 @@ public:
         or an error (the running graph is then unchanged). Message thread. */
     juce::String setVoiceEffects (const std::vector<NodeSpec>& effects);
 
-    /** The whole running graph (live values). Message thread. */
-    NodeGraph getGraphSnapshot() const { return graph.snapshotGraph(); }
+    /** The whole running graph (live values) of the channel being edited
+        (getEditChannel()). Message thread. */
+    NodeGraph getGraphSnapshot() const { return editRt().snapshotGraph(); }
     /** Runs any graph the rules allow (Graph editor, graph voices). Nodes with
         the same id and type keep their instance and state; the swap is faded.
         Rejected graphs (GraphRules errors) leave the running voice unchanged
@@ -151,7 +155,7 @@ public:
     juce::String setGraphVoice (const NodeGraph& g);
     /** True while the running graph isn't a simple chain (the Voice view then
         shows "custom graph" and editing happens in the Graph workspace). */
-    bool isCustomGraph() const noexcept { return customGraph; }
+    bool isCustomGraph() const noexcept { return editChannel().custom; }
     /** Set at launch when the saved voice couldn't be used and the fail-safe
         graph (mic disconnected) runs instead; "" otherwise. Cleared when the
         user applies a voice. */
@@ -223,9 +227,51 @@ public:
     UiSettings getUiSettings() const { return store.loadUiSettings(); }
     void setUiSettings (const UiSettings& ui) { store.saveUiSettings (ui); }
 
-    /** The live node graph (message thread). Node parameters are atomics and
-        may be changed directly from the UI. */
-    GraphRuntime& getGraph() noexcept { return graph; }
+    /** The live node graph of the channel being edited (message thread). Node
+        parameters are atomics and may be changed directly from the UI. */
+    GraphRuntime& getGraph() noexcept { return editRt(); }
+    /** The main output channel's graph (out_1), whatever is being edited. */
+    GraphRuntime& getMainGraph() noexcept { return graph; }
+
+    //--- Channels (D30) --------------------------------------------------------
+    /** Every input channel and every output channel has its own graph.
+        in_1 = the main input (the microphone chosen in Settings > Audio), its
+        graph cleans it up before every output graph hears it; out_1 = the main
+        output (the voice). Extra channels (up to kMaxChannels per direction)
+        have their own device on its own clock, bridged to the main device with
+        drift compensation (like the monitor). An output graph hears in_1
+        through its Microphone node; a Microphone node set to another input
+        channel hears that one instead. The graph editor, the Voice view and
+        My Library work on the channel being edited (setEditChannel). */
+    static constexpr int kMaxChannels = InputChannelTable::kMaxChannels;
+    struct ChannelInfo
+    {
+        std::string id;           // "in_1".."in_8", "out_1".."out_8"
+        juce::String name;
+        bool input = false;
+        bool main = false;        // in_1 / out_1: the devices chosen in Settings > Audio
+        juce::String device;      // extra channels: their own device ("" = not chosen)
+        juce::String status;      // plain-language device state
+        bool running = false;     // its device delivers audio
+        bool custom = false;      // its graph isn't a plain voice chain
+        int latencySamples = 0;   // its graph's latency
+        double bridgeMs = 0.0;    // extra channels: the clock bridge's latency
+    };
+    std::vector<ChannelInfo> getChannels() const;
+    const std::string& getEditChannel() const noexcept { return editId; }
+    juce::String getChannelName (const std::string& id) const;
+    /** Switches what getGraph(), the graph calls above and My Library act on. */
+    bool setEditChannel (const std::string& id);
+    /** Adds a channel (a pass-through input graph, or the default voice for an
+        output) and returns its id, or "" (all slots used). */
+    std::string addChannel (bool input, const juce::String& name);
+    /** in_1 and out_1 can't be removed. */
+    bool removeChannel (const std::string& id);
+    bool renameChannel (const std::string& id, const juce::String& name);
+    bool setChannelDevice (const std::string& id, const juce::String& device);
+    juce::StringArray getChannelDevices (bool input);
+    /** Changes whenever channels are added, removed, renamed or rewired. */
+    std::uint64_t getChannelsChangeCounter() const noexcept { return channelsChange; }
 
     const juce::String& getPowerThrottlingStatus() const noexcept { return powerStatus; }
     void setPowerThrottlingStatus (juce::String s) { powerStatus = std::move (s); }
@@ -341,7 +387,6 @@ private:
     juce::String lastSavedGraph;
     double lastGraphCheck = 0.0;
     std::atomic<bool> bypassed { false };   // not persisted: effects are live on every launch
-    bool customGraph = false;
     juce::String graphProblem;
     OverloadPolicy overload;
     MicGate micGate;                              // push-to-talk, before the graph
@@ -349,6 +394,57 @@ private:
     std::uint64_t hotkeyTargetsKey = 0;
     void applyHotkeys();
     void processGated (const float* const* in, int numIn, float* const* out, int numOut, int numSamples) noexcept;
+
+    // Channels (D30)
+    struct Channel
+    {
+        std::string id;
+        juce::String name;
+        bool input = false;
+        int slot = 0;
+        bool used = false;                         // message thread: the slot holds a channel
+        std::unique_ptr<GraphRuntime> own;         // null for out_1 (uses `graph`)
+        GraphRuntime* rt = nullptr;
+        bool custom = false;
+        std::string libraryVoice;                  // the My Library voice last applied while editing it
+        juce::String device;                       // extra channels
+        std::unique_ptr<MonitorBridge> bridge;     // extra channels: clock bridge to/from the main device
+        std::unique_ptr<MonitorOutput> output;     // extra outputs
+        std::unique_ptr<ChannelInput> capture;     // extra inputs
+        std::vector<float> l, r, rawL, rawR;       // blockCap each
+        float* buf[2] {};
+        float* raw[2] {};
+        std::atomic<bool> active { false };        // the audio thread runs it
+        std::atomic<bool> passthrough { true };    // input graph is Microphone -> Output only (skipped)
+    };
+    std::array<std::unique_ptr<Channel>, kMaxChannels> inSlots, outSlots;
+    Channel* findChannel (const std::string& id) const;
+    Channel& editChannel() const;
+    GraphRuntime& editRt() const { return *editChannel().rt; }
+    NodeContext channelContext();
+    void processAll (const float* const* in, int numIn, float* const* out, int numOut, int n) noexcept;
+    void prepareRuntimes (double rate, int cap);
+    void prepareChannel (Channel& c);
+    Channel& openSlot (bool input, int k, const juce::String& name);
+    void channelGraphChanged (Channel& c);
+    void waitForAudioBlock();
+    void loadChannels();
+    juce::var channelsToVar() const;
+    void saveChannelsIfChanged (bool force);
+    void tickChannels (double now);
+    static NodeGraph defaultChannelGraph (bool input);
+    DeviceTypeFactory channelDeviceTypes;
+    InputChannelTable inputTable;                  // audio thread
+    SoundboardMix sbMix;                           // audio thread
+    std::vector<float> sbL, sbR;
+    int blockCap = 0;
+    double blockRate = 0.0;
+    std::atomic<bool> soundboardInGraphs { true };
+    std::atomic<std::uint32_t> audioBlocks { 0 };
+    std::string editId = "out_1";
+    std::uint64_t channelsChange = 0;
+    juce::File channelsFile;
+    juce::String lastSavedChannels;
 
     juce::String lastMessage, powerStatus;
 

@@ -7,16 +7,60 @@
 namespace vc {
 
 //==============================================================================
+int InputNode::channelIndexOf (const std::string& id) noexcept
+{
+    if (id.size() < 4 || id.compare (0, 3, "in_") != 0)
+        return 0;
+    int k = 0;
+    for (size_t i = 3; i < id.size(); ++i)
+    {
+        if (id[i] < '0' || id[i] > '9' || k > 100)
+            return 0;
+        k = k * 10 + (id[i] - '0');
+    }
+    return k >= 1 && k <= InputChannelTable::kMaxChannels ? k - 1 : 0;
+}
+
+void InputNode::setTextProperty (const std::string& id, const std::string& value)
+{
+    if (id == "channel")
+        channel.store (channelIndexOf (value), std::memory_order_relaxed);
+}
+
+std::string InputNode::getTextProperty (const std::string& id) const
+{
+    if (id != "channel")
+        return {};
+    const int k = channel.load (std::memory_order_relaxed);
+    return k > 0 ? "in_" + std::to_string (k + 1) : std::string();
+}
+
+std::string InputNode::getReadout() const
+{
+    const int k = channel.load (std::memory_order_relaxed);
+    return k > 0 ? "From input channel " + std::to_string (k + 1) : std::string();
+}
+
 void InputNode::process (const std::vector<AudioView>&, std::vector<AudioView>& outputs, int n) noexcept
 {
     // REAL-TIME CRITICAL
     auto& out = outputs[0];
     bool any = false;
+    const float* const* src0 = device;
+    int numSrc = numDevice;
+    if (const int k = channel.load (std::memory_order_relaxed); k > 0 && inputs != nullptr)
+    {
+        // Another input channel's processed audio; silence while it isn't running.
+        const auto& slot = inputs->slots[(size_t) k];
+        const bool ok = slot.valid && slot.numSamples == n;
+        src0 = ok ? slot.channels : nullptr;
+        numSrc = ok ? slot.numChannels : 0;
+    }
     for (int c = 0; c < out.numChannels; ++c)
     {
         const float* src = nullptr;
-        if (device != nullptr && numDevice > 0)
-            src = device[numDevice == 1 ? 0 : std::min (c, numDevice - 1)];
+        if (src0 != nullptr && numSrc > 0)
+            src = src0[numSrc == 1 ? 0 : std::min (c, numSrc - 1)];
         if (src != nullptr)
         {
             if (src != out.channels[c])
@@ -188,88 +232,6 @@ void BlendNode::process (const std::vector<AudioView>& inputs, std::vector<Audio
         gainB.advance (n);
     }
     out.silent = silent;
-}
-
-//==============================================================================
-OffsetNode::OffsetNode()
-{
-    addParameter (ParamDescriptor::number ("time_ms", "Time", 0.0f, kMaxMs, 30.0f, 0.1f, "ms").withCentre (150.0f));
-}
-
-int OffsetNode::targetSamples() const noexcept
-{
-    return (int) std::lround (param (timeMs) * 0.001 * sr);
-}
-
-void OffsetNode::prepare (double sampleRate, int maxBlockSize)
-{
-    sr = sampleRate;
-    int cap = 1;
-    while (cap < (int) std::ceil (kMaxMs * 0.001 * sr) + maxBlockSize + 1)
-        cap <<= 1;
-    capacity = cap;
-    line.assign ((size_t) kGraphChannels * (size_t) capacity, 0.0f);
-    reset();
-}
-
-void OffsetNode::reset() noexcept
-{
-    writePos = 0;
-    valid = 0;
-    delay = prevDelay = targetSamples();
-    fadePos = fadeLen;
-    silentAge = 1LL << 40;
-}
-
-void OffsetNode::process (const std::vector<AudioView>& inputs, std::vector<AudioView>& outputs, int n) noexcept
-{
-    // REAL-TIME CRITICAL
-    auto& out = outputs[0];
-    out.copyFrom (inputs[0], n);   // no-op when in place
-    if (capacity == 0)
-        return;
-    const int mask = capacity - 1;
-    if (skipped.exchange (false, std::memory_order_relaxed))
-    {
-        valid = 0;   // resuming after a bypass: start empty (O(1), see the header)
-        fadePos = fadeLen;
-        delay = prevDelay = std::min (targetSamples(), capacity - n - 1);
-    }
-    const int want = std::min (targetSamples(), capacity - n - 1);
-    if (want != delay)
-    {
-        prevDelay = delay;
-        delay = want;
-        fadePos = 0;
-    }
-    const bool inSilent = out.silent;
-    silentAge = inSilent ? silentAge + n : 0;
-    const bool fading = fadePos < fadeLen;
-    for (int c = 0; c < out.numChannels && c < kGraphChannels; ++c)
-    {
-        float* ch = out.channels[c];
-        float* buf = line.data() + (size_t) c * (size_t) capacity;
-        for (int i = 0; i < n; ++i)
-            buf[(writePos + i) & mask] = ch[i];
-        // Sample i of this block reads the one written d samples earlier; it
-        // exists only if valid + i - d >= 0 (older = before the last clear).
-        auto tap = [&] (int i, int d) { return valid + i - d >= 0 ? buf[(writePos + i - d) & mask] : 0.0f; };
-        for (int i = 0; i < n; ++i)
-        {
-            float v = tap (i, delay);
-            if (fading && fadePos + i < fadeLen)
-            {
-                const float g = (float) (fadePos + i + 1) / (float) fadeLen;
-                v = g * v + (1.0f - g) * tap (i, prevDelay);
-            }
-            ch[i] = v;
-        }
-    }
-    writePos = (writePos + n) & mask;
-    valid = std::min (capacity, valid + n);
-    if (fading)
-        fadePos = std::min (fadeLen, fadePos + n);
-    out.silent = inSilent && silentAge >= (long long) std::max (delay, prevDelay) + n;
 }
 
 //==============================================================================

@@ -8,6 +8,8 @@
 
 namespace vc {
 
+class SoundboardEngine;
+
 /** A short string the message thread writes and the audio thread reads
     without locks (seqlock over atomic words, so it is race-free). */
 class SharedText
@@ -46,7 +48,7 @@ public:
     std::string getInputPortName (int) const override { return "Trigger"; }
     bool isBypassable() const noexcept override { return true; }
     void prepare (double, int) override {}
-    void process (const std::vector<AudioView>&, std::vector<AudioView>&, int) noexcept final;
+    void process (const std::vector<AudioView>&, std::vector<AudioView>&, int) noexcept override;
     std::string getReadout() const override;
 
     int getSentCount() const noexcept { return sent.load (std::memory_order_relaxed); }
@@ -60,12 +62,30 @@ private:
     std::atomic<int> sent { 0 };
 };
 
-/** Play sound: plays / stops a soundboard pad. */
+/**
+    Play sound: plays / stops a soundboard pad, and outputs it.
+
+    The pad plays on the node's OWN soundboard bus and comes out of its Sound
+    output port, so it can be wired anywhere (an effect, a mixer, an output),
+    without a Soundboard node. With nothing wired to Sound, the pad plays on the
+    soundboard mix instead, which goes to the output even when the graph has no
+    Soundboard node. Zero latency (the trigger itself takes up to ~35 ms: the
+    pad is looked up on the message thread).
+*/
 class PlaySoundActionNode final : public AppActionNodeBase
 {
 public:
-    explicit PlaySoundActionNode (AppActionQueue* q);
+    explicit PlaySoundActionNode (AppActionQueue* q, SoundboardEngine* sb = nullptr);
     const char* getTypeId() const noexcept override { return "act_sound"; }
+    int getNumOutputPorts() const noexcept override { return 1; }
+    std::string getOutputPortName (int) const override { return "Sound"; }
+    bool supportsInPlace() const noexcept override { return false; }   // input 0 is a trigger port
+    // Bypass stops new triggers but lets playing sounds finish on the port.
+    bool canSkip() const noexcept override { return false; }
+    void setConnectedOutputs (std::uint32_t mask) noexcept override { wired.store ((mask & 1u) != 0, std::memory_order_relaxed); }
+    void process (const std::vector<AudioView>& inputs, std::vector<AudioView>& outputs, int n) noexcept override;
+    std::uint32_t getBus() const noexcept { return bus; }
+    bool isOutputWired() const noexcept { return wired.load (std::memory_order_relaxed); }
     std::vector<std::string> getTextPropertyIds() const override { return { "pad" }; }
     void setTextProperty (const std::string& id, const std::string& value) override;
     std::string getTextProperty (const std::string& id) const override;
@@ -76,6 +96,9 @@ protected:
 
 private:
     SharedText pad;   // pad id ("pad_3")
+    SoundboardEngine* soundboard;
+    const std::uint32_t bus;
+    std::atomic<bool> wired { false };
 };
 
 /** App action: mute, bypass, next / previous voice. */

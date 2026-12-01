@@ -565,7 +565,7 @@ TEST (feedback_effects_never_run_away)
     struct Case { const char* type; std::vector<std::pair<const char*, float>> params; };
     const std::vector<Case> cases {
         { "delay", { { "time_ms", 10.0f }, { "feedback", 95.0f }, { "tone_hz", 20000.0f }, { "mix", 100.0f } } },
-        { "delay", { { "time_ms", 2000.0f }, { "feedback", 95.0f }, { "ping_pong", 1.0f }, { "mix", 100.0f } } },
+        { "delay", { { "time_ms", 2000.0f }, { "feedback", 95.0f }, { "mix", 100.0f } } },
         { "delay", { { "time_ms", 10000.0f }, { "feedback", 95.0f }, { "mix", 100.0f } } },
         { "chorus", { { "mode", 1.0f }, { "feedback", 95.0f }, { "depth", 100.0f }, { "mix", 100.0f } } },
         { "reverb", { { "size", 100.0f }, { "damping", 0.0f }, { "mix", 100.0f } } },
@@ -969,7 +969,6 @@ TEST (wider_parameter_ranges_work_and_old_values_clamp)
     gain.setParameter ("gain_db", 12.0f);   // values saved by older versions are still in range
     CHECK_NEAR (gain.getParameter ("gain_db"), 12.0, 0.0);
     CHECK_NEAR (DelayEffect::maxTimeMs, 10000.0, 0.0);
-    CHECK_NEAR (OffsetNode::kMaxMs, 2000.0, 0.0);
 
     // A 10 s delay: the echo of an impulse lands at 10 s (48 kHz and 96 kHz).
     for (double sr : { 48000.0, 96000.0 })
@@ -988,46 +987,6 @@ TEST (wider_parameter_ranges_work_and_old_values_clamp)
             if (std::abs (y[i]) > std::abs (y[peak]))
                 peak = i;
         CHECK (std::abs (((double) peak - sr * 0.05) * 1000.0 / sr - 10000.0) < 0.5);
-    }
-
-    // A 2 s time offset, and after a bypass it starts empty (O(1) clear: no
-    // stale audio from before the bypass).
-    {
-        OffsetNode o;
-        o.setParameter ("time_ms", 2000.0f);
-        o.prepare (48000.0, 128);
-        std::vector<float> x ((size_t) (48000 * 2.2), 0.0f);
-        x[4800] = 1.0f;
-        const auto y = render (o, x, 128);
-        size_t peak = 0;
-        for (size_t i = 0; i < y.size(); ++i)
-            if (std::abs (y[i]) > std::abs (y[peak]))
-                peak = i;
-        CHECK_EQ ((long) peak, 4800L + 96000L);
-
-        OffsetNode o2;
-        o2.setParameter ("time_ms", 1000.0f);
-        o2.prepare (48000.0, 128);
-        Runner run (128);
-        for (int b = 0; b < 100; ++b)   // fill the line with loud audio
-        {
-            std::fill (run.l.begin(), run.l.end(), 0.5f);
-            std::fill (run.r.begin(), run.r.end(), 0.5f);
-            run.run (o2, 128);
-        }
-        o2.setBypassed (true);
-        run.run (o2, 128);
-        o2.setBypassed (false);
-        float worst = 0.0f;
-        for (int b = 0; b < 300; ++b)   // silence in for 0.8 s: nothing old may come out
-        {
-            std::fill (run.l.begin(), run.l.end(), 0.0f);
-            std::fill (run.r.begin(), run.r.end(), 0.0f);
-            run.run (o2, 128);
-            for (float v : run.l)
-                worst = std::max (worst, std::abs (v));
-        }
-        CHECK (worst == 0.0f);
     }
 
     // DelayLine::clearFast: older samples read as silence.

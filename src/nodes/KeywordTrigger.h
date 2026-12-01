@@ -38,7 +38,9 @@ std::string normalisePhrase (const std::string& phrase);
     ends (the recogniser needs the end of the word).
 
     Longer, distinctive phrases work best ("activate shield" rather than
-    "go"). Sensitivity trades missed words against false alarms.
+    "go"). Sensitivity trades missed words against false alarms. Every match
+    of the recogniser is checked again (KeywordVerify: long enough, voiced,
+    louder than the background), so breaths, noise and hum don't fire it.
 */
 class KeywordTriggerNode final : public DetectorNode
 {
@@ -57,6 +59,9 @@ public:
     Status getStatus() const noexcept { return (Status) status.load (std::memory_order_acquire); }
     /** Detections so far (tests). */
     int getDetections() const noexcept { return detections.load (std::memory_order_relaxed); }
+    /** Decoder matches the second check (KeywordVerify) turned down: too short,
+        not voiced or not louder than the background. */
+    int getRejected() const noexcept { return rejected.load (std::memory_order_relaxed); }
     /** Tests: block until the worker has decoded everything queued so far (or timeout). */
     bool waitUntilIdle (int timeoutMs) const;
 
@@ -86,6 +91,7 @@ private:
     Ring ring;
     std::atomic<int> status { (int) Status::noKeyword };
     std::atomic<int> detections { 0 };
+    std::atomic<int> rejected { 0 };
     std::atomic<bool> quit { false };
     std::atomic<bool> busy { false };
     std::atomic<std::uint32_t> dropped { 0 };

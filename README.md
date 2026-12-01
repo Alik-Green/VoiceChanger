@@ -379,8 +379,7 @@ The live path is a small node graph, compiled into a flat plan for the audio thr
   banner, never the raw mic. CPU overload is reported, effects are never dropped
   ([D14](docs/DECISIONS.md)).
 
-Built-in node types: `input`, `output`, `eq`, `mixer`, `add`, `blend` (A/B crossfade), `offset`
-(Time offset: a plain delay, never compensated), `limiter`, the voice effects below,
+Built-in node types: `input`, `output`, `eq`, `mixer`, `add`, `blend` (A/B crossfade), `limiter`, the voice effects below,
 `soundboard_source` (at most one per graph), the trigger and action nodes, and subgraphs (below).
 A disabled "Neural Voice (coming soon)" entry is in the add menu.
 
@@ -393,14 +392,31 @@ sit inline: audio passes through unchanged (zero latency) and a second output, *
 |---|---|---|
 | Level, Pitch (above / below / between), Voice Activity (neural), Clap / Hit, **Sound Match** (sounds like a recorded or chosen reference), **Keyword** (offline speech recognition, English) | Button, Timer, Trigger Delay, Hold, Toggle, Every Nth, Chance, Cooldown, Logic (and / or / xor / not) | **Play Sound** (a soundboard pad: play, stop, play while on, stop all), **App Action** (mute, bypass, next / previous voice), **Show Message**, **Trigger Gate** and **Switch** (act on the audio, sample-accurate) |
 
+**Play Sound** works on its own: its sound goes to the soundboard mix (heard on the main output
+even without a Soundboard node). Wire its **Sound** output somewhere and that pad plays only
+through that wire instead (e.g. into one output channel). The **Keyword** trigger double-checks
+every detection (long enough, voiced, louder than the room), so noise, breathing and clicks don't
+fire it; its readout counts what it ignored ([D29](docs/DECISIONS.md)).
+
 App actions run on the message thread (up to ~35 ms after the trigger); audio actions are
 sample-accurate. Templates: "Clap to play a sound", "Say a word to play a sound", "Robot when you
 squeak". The Keyword model (~5 MB) is embedded in the exe and unpacked once to
 `%APPDATA%/VoiceChanger/speech/` ([D26](docs/DECISIONS.md)).
 
+### Channels: a graph per input and output
+
+The row above the graph picks **whose graph** you edit. *In: Microphone* cleans up your mic
+before anything else hears it; *Out: Main output* is your voice. **Add channel** adds another
+input (a second mic, a line in, a virtual cable) or another output (headphones, a second virtual
+cable for a game), each with its own graph and device (**Channel** > Device). Output graphs hear
+your microphone; set a Microphone node's *Input channel* to hear another input instead. Extra
+devices run on their own clock through a drift-compensating buffer, so they add a few ms (shown
+next to the channel); the main output adds nothing ([D30](docs/DECISIONS.md)).
+
 ### Subgraphs
 
-Select nodes and press **Ctrl+G**: they become one **Subgraph** node whose inputs and outputs are
+**Subgraph > New empty subgraph** (toolbar, or Add node > Subgraphs) makes your own: it opens
+straight away with an Input and an Output node; add nodes in between. Or select nodes and press **Ctrl+G**: they become one **Subgraph** node whose inputs and outputs are
 the wires that crossed the selection. Double-click to open it (breadcrumbs / Esc to go back),
 Ctrl+Shift+G to expand it. Every instance shares one definition, so editing it changes them all;
 the add menu's **Subgraphs** has ready-made ones (Walkie-talkie, Giant, Alien, Clean-up, Scream
@@ -448,7 +464,7 @@ empty soundboard.
 | Noise Gate | 0 | threshold, attack, hold, release, range; 6 dB hysteresis (no chatter at the threshold) |
 | Noise Reduction | ~11 ms (Neural +20 ms) | **Method**: Spectral, Neural (RNNoise) or Both. Spectral: steady background noise (fans, hiss, hum): STFT with a Wiener gain from a continuously learned noise floor; Reduction 0–40 dB, Threshold, Release, "Voice band only" (also cuts rumble below 100 Hz and hiss above 9 kHz). 511 samples at 44.1/48 kHz, 1023 at 88.2/96 kHz, 2047 at 192 kHz, **measured in CI** at every rate ([D20](docs/DECISIONS.md)) |
 | Compressor | 0 | feed-forward, soft knee, **no lookahead**; make-up up to +36 dB |
-| Delay | 0 | **one echo** after Time, up to 10 s (500 ms at the knob's centre); **Repeats** 0–95 % (default 0, soft-clipped loop), tone, ping-pong. Creative delay = time |
+| Delay | 0 | **one echo** after Time, up to 10 s (500 ms at the knob's centre); **Repeats** 0–95 % (default 0, soft-clipped loop), tone; Mix 100 % gives only the delayed copy (slapback / doubling). Creative delay = time |
 | Reverb | 0 | Freeverb-style (8 combs + 4 allpasses), pre-delay up to 500 ms, width |
 | Chorus / Flanger | 0 | creative delay 12 ms / 1 ms (part of the sound); rate 0.05–10 Hz; mode and depth changes glide (no click) |
 | Distortion | 0 (0.7 ms with Anti-alias) | soft / hard / fuzz; opt-in **Anti-alias** = 4x oversampling, 32 samples, aliasing −19 → −48 dB ([D27](docs/DECISIONS.md)) |
@@ -502,7 +518,8 @@ empty soundboard.
 - Settings are generated from each effect's parameter descriptors (`EffectInspector`).
 
 An input port takes one connection (see "One wire per input" above). Mixer levels go up to
-+24 dB; the Time offset node up to 2 s.
++24 dB. (The old Time offset node was removed in 0.4.0: it did the same as a Delay at Repeats 0
+and Mix 100 %, and saved graphs that use it load as exactly that.)
 
 The limiter has **no lookahead** (zero latency): attack is instant and output never exceeds the
 ceiling (default −1 dBFS); very fast peaks are reduced abruptly, which can distort slightly.

@@ -195,6 +195,21 @@ Labels used below:
 | E6.18 | Small buffer (32) with heavy effects until the status bar says Overloaded | "use a larger buffer..." appears; clicking asks, then the buffer doubles and dropouts stop | |
 | E6.19 | Change the output device, then **Settings > Audio > Copy diagnostics** | "Recent device opens" shows close / driver open / check times; "UI thread" shows the slowest engine tick and its phase. Please send it | |
 
+## v0.4.0: channels, Play Sound output, keyword check, text fields
+
+| # | Steps | Expected | Fail if |
+|---|---|---|---|
+| E7.1 | Graph > **New** > Clear (no Soundboard node). Add Button -> **Play Sound** (pick a pad), press **Fire** | The pad is heard on the main output | Silence |
+| E7.2 | Soundboard: open a pad's editor with no Soundboard node in the graph, press preview | Heard | Silence |
+| E7.3 | Wire Play Sound's **Sound** output into an Add node in front of the Output, Fire | Heard once (only through that wire) | Heard twice / not at all |
+| E7.4 | Keyword trigger "hello": breathe, tap the desk, hum, type; then say "hello" | Only the word fires; the readout counts "ignored ... noise" | Fires on noise |
+| E7.5 | Type a keyword, then click empty canvas (no Enter) | The keyword is kept (select the node again) | Text lost |
+| E7.6 | Add a **Delay** | No ping-pong option; "Time offset" is gone from the add menu; old graphs with Time offset load as a Delay | |
+| E7.7 | **Subgraph > New empty subgraph** | Asks for a name and opens an empty subgraph with In / Out | |
+| E7.8 | **Add channel > Output channel**, name it, **Channel > Device** = your headphones; give it a Reverb | Your voice with reverb in the headphones (a few ms later); the main output unchanged | Main output changes; crackles |
+| E7.9 | **Add channel > Input channel** on a second mic; in an output graph set the Microphone node's **Input channel** to it | That output hears the second mic | |
+| E7.10 | Restart the app | Channels, their devices and graphs come back | |
+
 ---
 
 **Still unverified until you run it:** real device latency on your hardware, how each effect

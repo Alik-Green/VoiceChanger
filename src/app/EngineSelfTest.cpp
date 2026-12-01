@@ -540,6 +540,59 @@ EngineSelfTestResult runEngineSelfTest()
     }
 
     {
+        r.section ("8c. Channels: an output channel on the headset, an input channel from the headset mic (D30)");
+        Rig rig (savedPreference (DeviceModePolicy::shared, sonarMic, sonarGaming));
+        const auto channelsFile = rig.graphFile.getFile().getSiblingFile (rig.graphFile.getFile().getFileNameWithoutExtension() + ".channels.json");
+        rig.engine->start();
+        rig.run (0.3);
+        auto find = [&rig] (const std::string& id)
+        {
+            AudioEngine::ChannelInfo info;
+            for (const auto& c : rig.engine->getChannels())
+                if (c.id == id)
+                    info = c;
+            return info;
+        };
+        r.check (rig.engine->getChannels().size() == 2 && find ("in_1").main && find ("out_1").main,
+                 "a fresh install has the main input and output channels");
+        const auto out2 = rig.engine->addChannel (false, "Headphones");
+        const auto in2 = rig.engine->addChannel (true, "Headset mic");
+        r.check (out2 == "out_2" && in2 == "in_2", "channels added", juce::String (out2 + " " + in2));
+        rig.engine->setChannelDevice (out2, headsetOut);
+        rig.engine->setChannelDevice (in2, headsetMic);
+        rig.run (1.2);
+        r.check (find (out2).running && find (out2).bridgeMs > 0.0, "output channel plays on the headset through its clock bridge", find (out2).status);
+        r.check (find (in2).running && find (in2).bridgeMs > 0.0, "input channel records the headset mic through its clock bridge", find (in2).status);
+
+        // Its own graph: the output channel hears the second input.
+        r.check (rig.engine->setEditChannel (out2), "editing the output channel's graph");
+        NodeGraph g;
+        g.addNode (chain::mic, "input").props["channel"] = in2;
+        g.addNode (chain::out, "output");
+        g.connect (chain::mic, 0, chain::out, 0);
+        r.check (rig.engine->setCustomGraph (g).isEmpty(), "output channel graph set (Microphone node on input channel 2)");
+        r.check (rig.engine->getMainGraph().getGraph().findNode (chain::soundboard) != nullptr, "the main output's graph is untouched");
+        rig.run (0.3);
+        r.check (rig.engine->getStatus().mutedBlocks == 0, "no blocks muted");
+
+        rig.relaunch();
+        rig.run (1.2);
+        bool restored = rig.engine->getChannels().size() == 4 && find (out2).device == headsetOut && find (in2).device == headsetMic
+                        && find (out2).name == "Headphones";
+        rig.engine->setEditChannel (out2);
+        const auto* mic = rig.engine->getGraphSnapshot().findNode (chain::mic);
+        restored = restored && mic != nullptr && mic->props.count ("channel") != 0 && mic->props.at ("channel") == in2;
+        r.check (restored, "channels, devices and graphs come back after a relaunch");
+        r.check (find (out2).running && find (in2).running, "both channel devices reopened after the relaunch");
+        r.check (! rig.engine->removeChannel ("out_1") && rig.engine->removeChannel (in2) && rig.engine->getEditChannel() == out2,
+                 "main channels can't be removed; an extra one can");
+        rig.engine->removeChannel (out2);
+        r.check (rig.engine->getEditChannel() == "out_1" && rig.engine->getChannels().size() == 2, "back to the main output after removing");
+        rig.engine = nullptr;
+        channelsFile.deleteFile();
+    }
+
+    {
         r.section ("9. Graph voices on a running device: live swaps, alignment, persistence, fail-safe");
         Rig rig (savedPreference (DeviceModePolicy::shared, sonarMic, sonarGaming));
         rig.engine->start();
