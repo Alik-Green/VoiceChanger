@@ -49,7 +49,7 @@ struct LastOpened
 struct UiSettings
 {
     juce::String themeMode = "dark";        // "dark" | "light" | "high_contrast"
-    juce::String accent = "blue";           // preset id or "custom"
+    juce::String accent = "red";            // preset id or "custom"
     juce::String customAccent = "#5B8CFF";  // used when accent == "custom"
     juce::String workspace = "mixer";       // "mixer" | "voice" | "soundboard" | "graph"
     juce::StringArray toolbar;              // ordered toolbar item ids; empty = default set
@@ -57,6 +57,7 @@ struct UiSettings
     juce::String windowState;               // juce::DocumentWindow state string (size, position, maximised)
     bool closeToTray = true;                // closing the window keeps the app running in the system tray
     bool trayHintShown = false;             // the "still running in the tray" notice was shown once
+    int style = 1;                          // 1 = v0.6 "studio" look (older files: the old default accent becomes red once)
 
     bool operator== (const UiSettings&) const = default;
 };

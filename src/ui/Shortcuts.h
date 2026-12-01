@@ -16,7 +16,7 @@ struct ShortcutInfo
 inline const std::vector<ShortcutInfo>& inAppShortcuts()
 {
     static const std::vector<ShortcutInfo> list {
-        { "Ctrl+1 .. Ctrl+4", "Mixer, Voice, Soundboard, Graph" },
+        { "Ctrl+1 .. Ctrl+3", "Mixer, Soundboard, Graph" },
         { "1 .. 9, 0", "Play the first ten soundboard pads" },
         { "Esc", "Stop all sounds" },
         { "Ctrl+B", "Bypass effects on / off" },

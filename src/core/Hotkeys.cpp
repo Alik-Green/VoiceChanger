@@ -212,8 +212,7 @@ std::vector<Binding> suggestedBindings()
 const std::vector<InAppShortcut>& inAppShortcuts()
 {
     static const std::vector<InAppShortcut> list {
-        { { ctrl, '1' }, "", "Mixer view" }, { { ctrl, '2' }, "", "Voice view" }, { { ctrl, '3' }, "", "Soundboard view" },
-        { { ctrl, '4' }, "", "Graph view" }, { { ctrl, 'B' }, "bypass", "Bypass" }, { { ctrl, 'M' }, "mute", "Mute mic" },
+        { { ctrl, '1' }, "", "Mixer view" }, { { ctrl, '2' }, "", "Soundboard view" }, { { ctrl, '3' }, "", "Graph view" }, { { ctrl, 'B' }, "bypass", "Bypass" }, { { ctrl, 'M' }, "mute", "Mute mic" },
         { { ctrl, 'H' }, "monitor", "Monitor" }, { { ctrl, 'S' }, "", "Save voice" }, { { ctrl, vk::oemComma }, "", "Settings" },
         { { 0, vk::f1 }, "", "Shortcut list" }, { { 0, vk::escape }, "stop_sounds", "Stop all sounds" },
     };

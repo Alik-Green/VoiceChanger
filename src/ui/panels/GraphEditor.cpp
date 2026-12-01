@@ -2595,30 +2595,30 @@ void GraphEditor::resized()
     const auto& m = metrics();
     auto r = getLocalBounds();
     {
-        // Graph row: which graph is edited, where it runs, saved state.
+        // ONE bar (v0.6): Graph menu, which graph is edited, Undo / Redo, Use on,
+        // Save as, where it runs and the autosave state.
         auto row = r.removeFromTop (m.rowHeight);
         r.removeFromTop (m.space2);
-        graphCaption.setBounds (row.removeFromLeft (juce::GlyphArrangement::getStringWidthInt (Theme::get().body(), graphCaption.getText()) + m.space2));
-        graphBox.setBounds (row.removeFromLeft (juce::jmin (m.labelColumn * 2 + m.space6, row.getWidth() / 3)).withSizeKeepingCentre (
-            juce::jmin (m.labelColumn * 2 + m.space6, row.getWidth() / 3), m.inputHeight));
+        graphCaption.setVisible (false);
+        const auto place = [&row] (juce::Component& c, int w, int gap)
+        {
+            c.setBounds (row.removeFromLeft (w));
+            row.removeFromLeft (gap);
+        };
+        place (menuButton, menuButton.getIdealWidth(), m.space2);
+        const int boxW = juce::jlimit (150, m.labelColumn * 2 + m.space6, row.getWidth() / 4);
+        graphBox.setBounds (row.removeFromLeft (boxW).withSizeKeepingCentre (boxW, m.inputHeight));
         row.removeFromLeft (m.space2);
-        useOnButton.setBounds (row.removeFromLeft (useOnButton.getIdealWidth()));
-        row.removeFromLeft (m.space1);
-        saveAsButton.setBounds (row.removeFromLeft (saveAsButton.getIdealWidth()));
-        row.removeFromLeft (m.space3);
+        place (undoButton, undoButton.getIdealWidth(), m.space1);
+        place (redoButton, redoButton.getIdealWidth(), m.space3);
+        place (useOnButton, useOnButton.getIdealWidth(), m.space1);
+        place (saveAsButton, saveAsButton.getIdealWidth(), m.space3);
         if (saveState.isVisible())
         {
             saveState.setBounds (row.removeFromRight (saveState.getIdealWidth()).withSizeKeepingCentre (saveState.getIdealWidth(), m.rowHeight - m.space2));
             row.removeFromRight (m.space2);
         }
         runsOn.setBounds (row);
-    }
-    auto bar = r.removeFromTop (m.rowHeight);
-    r.removeFromTop (m.space2);
-    for (auto* b : { &menuButton, &undoButton, &redoButton })
-    {
-        b->setBounds (bar.removeFromLeft (b->getIdealWidth()));
-        bar.removeFromLeft (b == &menuButton ? m.space3 : m.space1);
     }
 
     inspectorCard.setBounds (r.removeFromRight (m.graphInspectorWidth));
@@ -2762,7 +2762,7 @@ void GraphEditor::updateGraphRow()
         juce::String text;
         const auto users = engine.getChannelsUsing (graphId);
         if (engine.isEditingOffline())
-            text = "Not running on any channel: you won't hear these edits. Use on... runs it.";
+            text = "Not running on any channel: you won't hear it. Use on... runs it.";
         else
         {
             text = "Runs on ";
@@ -2770,7 +2770,7 @@ void GraphEditor::updateGraphRow()
                 text << (i == 0 ? "" : ", ") << engine.getChannelName (users[i]);
             if (users.empty())
                 text << engine.getChannelName (engine.getEditChannel());
-            text << ". Changes are heard at once and saved automatically.";
+            text << ". Edits are live and saved automatically.";
         }
         runsOn.setText (text);
         runsOn.setColourRole ((int) (engine.isEditingOffline() ? Role::warning : Role::textSecondary));

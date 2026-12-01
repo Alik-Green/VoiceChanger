@@ -14,10 +14,9 @@
 
 namespace vc::ui {
 
-class ChannelsPanel;
 class GraphEditor;
+class MixerPanel;
 class SoundboardPanel;
-class VoicePanel;
 
 /**
     The main window content.
@@ -36,7 +35,7 @@ class MainComponent final : public juce::Component,
                             private juce::ChangeListener
 {
 public:
-    enum class Workspace { mixer, voice, soundboard, graph };
+    enum class Workspace { mixer, soundboard, graph };
 
     explicit MainComponent (AudioEngine& engine);
     ~MainComponent() override;
@@ -49,7 +48,7 @@ public:
     void showSettings (SettingsTab tab = SettingsTab::audio);
     void showAbout();
     void closeDialogs() { dialogs.close(); }
-    /** Shows the Voice workspace with this effect selected in the inspector. */
+    /** Shows the Graph workspace with this effect node selected. */
     void selectVoiceEffect (const juce::String& effectId);
     /** Copies AudioEngine::getDiagnostics() to the clipboard and confirms with a toast. */
     void copyDiagnostics();
@@ -74,9 +73,8 @@ public:
     /** The keyboard shortcut list (F1). */
     void showShortcuts();
     SoundboardPanel* getSoundboardPanel() noexcept { return soundboardPanel.get(); }
-    VoicePanel* getVoicePanel() noexcept { return voicePanel.get(); }
     GraphEditor* getGraphEditor() noexcept { return graphView.get(); }
-    ChannelsPanel* getChannelsPanel() noexcept { return channelsPanel.get(); }
+    MixerPanel* getMixerPanel() noexcept { return mixerPanel.get(); }
 
     static juce::String workspaceId (Workspace w);
     static Workspace workspaceFromId (const juce::String& id);
@@ -89,8 +87,6 @@ private:
     void updateTrackContent();
     void bindFader (Fader& f, const char* paramId);
     AudioEngine::Status currentStatus() const;
-    void refreshMicList();
-    void updateMicHealth (const AudioEngine::Status& s);
     void updateBanner (const AudioEngine::Status& s);
     /** Records new warnings/errors (fallbacks, failed opens, dropouts, input problems). */
     void logEvents (const AudioEngine::Status& s);
@@ -113,7 +109,7 @@ private:
     InputHealth::State previewHealth = InputHealth::State::ok;
 
     // Top bar
-    SegmentedControl workspaces { { "Mixer", "Voice", "Soundboard", "Graph" } };
+    SegmentedControl workspaces { { "Mixer", "Soundboard", "Graph" } };
     IconButton settingsButton { Icon::gear, "Settings" }, aboutButton { Icon::info, "About VoiceChanger" };
     ToggleChip bypassChip { "Bypass", Icon::power }, muteChip { "Mute mic", Icon::micOff }, eqChip { "EQ", Icon::eq },
         monitorChip { "Monitor", Icon::headphones };
@@ -130,27 +126,17 @@ private:
     InputHealth::State dismissedHealth = InputHealth::State::unknown;
     bool feedbackDismissed = false;
     juce::String dismissedGraphProblem;
-    juce::String micListKey;
 
     // Master strip
     Meter inMeter { Meter::Orientation::vertical, true }, outMeter { Meter::Orientation::vertical, true };
 
     // Workspaces
-    juce::Component mixerPage, voicePage, soundboardPage, graphPage;
+    juce::Component mixerPage, soundboardPage, graphPage;
 
-    // Mixer: track rows
-    // (No soundboard row: sounds are mixed per channel by its graph, D31.)
-    RowHeader micHeader, outHeader;
-    class MicContent;
-    class OutputContent;
-    std::unique_ptr<MicContent> micContent;
-    std::unique_ptr<OutputContent> outContent;
-    std::unique_ptr<TrackRow> micRow, outRow;
-    std::unique_ptr<ChannelsPanel> channelsPanel;
+    // Mixer: a row per channel (D35)
+    std::unique_ptr<MixerPanel> mixerPanel;
     int seenAutosaveNotes = 0;
 
-    // Voice: effect chain + inspector (the Equalizer's inspector is the EQ editor)
-    std::unique_ptr<VoicePanel> voicePanel;
     void setGlobalBypass (bool b);
 
     // Soundboard

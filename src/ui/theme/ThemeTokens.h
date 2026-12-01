@@ -129,14 +129,14 @@ struct AccentPreset
     Argb dark, light;    // tuned per base mode
 };
 
-/** Built-in accents: blue (default), violet, teal, green, orange, pink. */
+/** Built-in accents: studio red (default), blue, violet, teal, green, orange, pink. */
 const std::vector<AccentPreset>& accentPresets();
 
 /** Full set of tokens for a mode + accent. `customAccent` is used when accentId == "custom". */
 struct Tokens
 {
     Mode mode = Mode::dark;
-    std::string accentId = "blue";
+    std::string accentId = "red";
     Palette colours {};
     Metrics metrics {};
 };

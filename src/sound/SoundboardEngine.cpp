@@ -773,6 +773,8 @@ juce::var SoundboardEngine::toVar() const
         o->setProperty ("mode", PadSettings::modeId (s.mode));
         o->setProperty ("loop", s.loop);
         o->setProperty ("colour", s.colour);
+        o->setProperty ("favorite", s.favorite);
+        o->setProperty ("icon", juce::String (s.icon));
         list.add (juce::var (o));
     }
     auto* root = new juce::DynamicObject();
@@ -806,6 +808,8 @@ void SoundboardEngine::loadFromVar (const juce::var& v)
             s.mode = PadSettings::modeFromId (item.getProperty ("mode", "restart").toString());
             s.loop = (bool) item.getProperty ("loop", false);
             s.colour = juce::jlimit (0, 63, (int) item.getProperty ("colour", 0));
+            s.favorite = (bool) item.getProperty ("favorite", false);
+            s.icon = item.getProperty ("icon", "").toString().substring (0, 64).toStdString();
             if (s.id.empty() || find (s.id) != nullptr)
                 s.id = "pad_" + std::to_string (nextPadNumber);
             addPad (s);

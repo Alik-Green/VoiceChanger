@@ -10,6 +10,7 @@
 #include "nodes/ActionNodes.h"
 #include "nodes/BasicNodes.h"
 #include "nodes/TriggerNodes.h"
+#include "sound/PadIcon.h"
 #include "sound/SoundboardEngine.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -421,7 +422,9 @@ TEST (soundboard_json_round_trip_and_hostile_input)
     p.fadeOut = 0.3;
     p.mode = PadSettings::Mode::toggle;
     p.loop = true;
-    p.colour = 3;
+    p.colour = 13;
+    p.favorite = true;
+    p.icon = "megaphone";
     CHECK (a.addPad (p));
     const auto f = tmp.dir.getChildFile ("soundboard.json");
     CHECK (a.saveToFile (f));
@@ -452,6 +455,7 @@ TEST (soundboard_json_round_trip_and_hostile_input)
         CHECK (pi.settings.gainDb >= -60.0f && pi.settings.gainDb <= 12.0f);
     }
     CHECK (pads[0].settings.id != pads[1].settings.id);
+    CHECK (! pads[0].settings.favorite && pads[0].settings.icon.empty());   // older files: no favourites, icon from the name
     c.waitUntilIdle (5000);
     c.tick();
 }
@@ -691,4 +695,18 @@ TEST (microphone_node_reads_another_input_channel)
     for (int i = 0; i < 8; ++i)
         rt.process (in, 2, out, 2, 64);
     CHECK_NEAR (oL[10], 0.1f, 1e-6);
+}
+
+TEST (pad_default_icons_come_from_the_name)
+{
+    CHECK (autoPadIcon ("Air horn") == "megaphone");
+    CHECK (autoPadIcon ("Applause") == "hand");
+    CHECK (autoPadIcon ("Laugh track") == "laugh");
+    CHECK (autoPadIcon ("Ta-da") == "party-popper");
+    CHECK (autoPadIcon ("Rimshot") == "drum");
+    CHECK (autoPadIcon ("sad_trombone.wav") == "frown");
+    CHECK (autoPadIcon ("Wrong buzzer") == "x");
+    CHECK (autoPadIcon ("Notification") == "audio-lines");   // "no" only as a whole word
+    CHECK (autoPadIcon ("Cartoon") == "audio-lines");        // short words don't match word starts
+    CHECK (autoPadIcon ("") == "audio-lines");
 }

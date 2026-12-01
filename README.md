@@ -54,13 +54,20 @@ choose ... as the microphone"). **Name the mic...** there renames the cable's re
 example to *VoiceChanger Mic*, which is then what Discord, OBS and games list (Windows asks for
 administrator rights once; [D33](docs/DECISIONS.md) explains why this isn't a driver of our own).
 
-### Apps as inputs (like SteelSeries Sonar)
+### Apps on channels (like SteelSeries Sonar)
 
-**Mixer > Add channel > Input from an app** records one app's sound (Spotify, a game, a browser;
-Windows 10 version 2004 or later). The app's channel runs its own graph and **Send to** mixes it
-into outputs, for example into your virtual mic so your friends hear the music, and into your
-headphones. **Mute app in Windows** (on by default) keeps you from hearing the app twice; the row
-menu can also move the app itself to another device ([D32](docs/DECISIONS.md)).
+The **Mixer** has one row per channel: volume fader and LED meter, the device it records from or
+plays on, the graph it runs, and the **apps** on it. Apps that play sound and aren't on a channel
+appear in **Master** (the first row). **Drag an app onto a channel** (Windows 10 version 2004 or
+later) and its sound runs **through that channel's graph**: onto *Main output* so your friends hear
+the music in your virtual mic, onto a *Headphones* channel, or onto an input channel like a second
+microphone. The app is muted in Windows so you don't hear it twice (click it for *Also keep playing
+it normally*, or to move it to another channel or device). Drag it back to Master to undo.
+
+**Take over all audio** (Master row) routes *every* app through VoiceChanger, like Sonar: apps on
+Master are recorded, muted in Windows and played on Master's device through Master's graph and
+volume. Turn it off, or quit, and every app plays normally again (even after a crash, the next start
+unmutes them). Details in [D35](docs/DECISIONS.md).
 
 ### System tray
 
@@ -135,7 +142,7 @@ step-by-step hardware checklist is in [docs/TESTING.md](docs/TESTING.md).
 
 ### Troubleshooting: no microphone sound
 
-Choose the microphone in the **Microphone** row of the Mixer view: the **Input device** dropdown is
+Choose the microphone in the **Microphone** row of the Mixer view: the **Records from** dropdown is
 always visible there. The line under it shows what the app detects, and a red banner explains any
 problem:
 
@@ -433,12 +440,12 @@ channel. A graph that runs nowhere can still be edited (the row says you won't h
 Save / Save as / Rename, Import / Export, Arrange, Fit and subgraphs; Undo and Redo stay as
 buttons ([D31](docs/DECISIONS.md)).
 
-Channels live in the **Mixer**: *Input: Microphone* (cleans up your mic before anything else
-hears it), *Output: Main output* (your voice), and any you add with **Add channel**: another mic,
-line in, virtual cable or app as an input, headphones or a second cable as an output, each with
-its own graph and device. Output graphs hear your microphone; set a Microphone node's *Input
-channel* to hear another input instead, or use an input's **Send to** to mix it into outputs after
-their graphs. Extra devices run on their own clock through a drift-compensating buffer, so they
+Channels live in the **Mixer**: *Master* (apps that aren't on a channel), *IN 01 Microphone*
+(cleans up your mic before anything else hears it), *OUT 01 Main output* (your voice), and any
+you add with **Add channel**: another mic, line in or virtual cable as an input, headphones or a
+second cable as an output, each with its own volume, graph, device and apps. Output graphs hear
+your microphone plus their apps; set a Microphone node's *Input channel* to hear another input
+instead. Click a row to select it: the Graph view edits the selected channel's graph. Extra devices run on their own clock through a drift-compensating buffer, so they
 add a few ms; the main output adds nothing ([D30](docs/DECISIONS.md)).
 
 ### Subgraphs
@@ -561,14 +568,19 @@ A flat, dark-by-default design drawn entirely by the app: a custom LookAndFeel p
 control, and dialogs and notifications are in-app (no native message boxes). All colours,
 radii and spacing come from design tokens (`src/ui/theme/ThemeTokens.*`); nothing is hard-coded.
 
-- **Workspaces** (top bar): **Mixer** (track rows for Microphone / Output, each with a header
-  holding mute, meter and level, the latency card, and the channel list: each channel's source,
-  graph, sends and the virtual-mic routing), **Voice** (the effect
-  chain: add from the catalogue, switch off, reorder, remove; the selected effect's settings on
-  the right, e.g. the full EQ editor),
-  **Soundboard** (pads with waveforms; drop files or **Add sounds**; per pad: name, trim, fades,
-  volume, restart / overlap / toggle, loop, colour; keys 1-9 and 0 play the first ten, Esc stops
-  all) and **Graph** (node editor for the live voice: right-click, double-click or **Add node**
+- **Look**: a "studio" theme inspired by hardware mixers: charcoal panels, segmented LED meters
+  (green / amber / red), fader caps with a red line, mono caps labels and a studio-red accent
+  (other accents in Settings > General).
+- **Workspaces** (top bar): **Mixer** (one row per channel, the selected one outlined in red:
+  strip with fader, LED meter and mute | device and its status, e.g. the virtual-mic routing |
+  graph | apps, dragged between rows; **Add channel** in the top bar; Master with **Take over all
+  audio**),
+  **Soundboard** (a **Favorites** row at the top (star a pad); pads with an icon and waveform; drop
+  files or **Add sounds**; per pad: name, trim, fades, volume, restart / overlap / toggle, loop, 18
+  colours and an icon (60 built-in Lucide icons, or picked automatically from the name: "Air horn"
+  gets a megaphone); keys 1-9 and 0 play the first ten, Esc stops
+  all) and **Graph** (one bar: the **Graph** menu, the graph picker, Undo / Redo, Use on, Save as;
+  node editor for the live voice: right-click, double-click or **Add node**
   opens a menu with icons, **Search...** (also Ctrl+F) and one submenu per category; node
   outlines are coloured by category; drag to connect, Undo / Redo buttons and the **Graph** menu (Add node, New graph, templates,
   saved graphs, Save / Save as, JSON import/export, arrange, subgraphs); edits apply live and are
@@ -577,18 +589,17 @@ radii and spacing come from design tokens (`src/ui/theme/ThemeTokens.*`); nothin
   didn't fire; a graph with errors is not applied and the reason is shown on the canvas; Shift+drag
   marquee selection, Ctrl+C / X / V copy and paste between graphs, a minimap when the graph is
   bigger than the view, knob drags as undo steps, subgraphs; see [TESTING E3, E6](docs/TESTING.md)).
-- **My Library** (top of the Voice view): starter voices (Clean, Deep Voice, Chipmunk, Subtle
-  Shift, Off-pitch, and the graph voice Harmony; read-only, values untuned estimates) and your own
-  voices (chains or graphs). Every change is saved automatically ("Saved"); Save as, Rename,
-  Duplicate, Delete. Saved in `library.json`.
-- **Add effect** opens the catalogue: search by name, category or description, filter by
-  category chips. **F1** lists the in-app shortcuts.
+- **My Library** (the graph picker in the Graph view's bar): starter voices (Clean, Deep Voice,
+  Chipmunk, Subtle Shift, Off-pitch, and the graph voice Harmony; read-only, values untuned
+  estimates) and your own graphs. Every change is saved automatically ("Saved"); Save as, Rename,
+  Duplicate, Delete in the Graph menu. Saved in `library.json`. **F1** lists the in-app shortcuts
+  (Ctrl+1..3 switch Mixer / Soundboard / Graph).
 - **Master meter strip** on the right: input and output peak meters with a dB scale, peak hold
   and a clip indicator (click to reset).
 - **Status bar**: device, sample rate, buffer, CPU, latency breakdown, tier and dropouts.
 - **Settings** (gear icon), four tabs. **Audio**: device mode, microphone, output, sample rate,
   buffer, diagnostics. **Monitor**: hear yourself on a second device (see above). **Hotkeys**:
-  global hotkeys (see above). **General**: Dark / Light / High-contrast themes, six accent presets plus a
+  global hotkeys (see above). **General**: Dark / Light / High-contrast themes, seven accent presets (studio red by default) plus a
   custom colour picker, and a customisable toolbar (show/hide/reorder). Changes apply live and
   are saved in `settings.json` (schema v7).
 - **Equalizer settings**: drag the handles on the curve (frequency + gain), use the mouse wheel for Q

@@ -523,7 +523,7 @@ void TextLabel::paint (juce::Graphics& g)
         case Style::small: f = t.small(); role = Role::textSecondary; break;
         case Style::title: f = t.title(); break;
         case Style::display: f = t.display(); break;
-        case Style::caps: f = t.small (true); role = Role::textSecondary; s = text.toUpperCase(); break;
+        case Style::caps: f = t.mono (t.m().fontSmall, true); role = Role::textSecondary; s = text.toUpperCase(); break;   // studio look: mono caps
     }
     g.setFont (f);
     g.setColour (colourRole >= 0 ? col ((Role) colourRole) : col (role));

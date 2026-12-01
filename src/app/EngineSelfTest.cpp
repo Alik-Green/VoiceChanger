@@ -1,5 +1,6 @@
 #include "EngineSelfTest.h"
 
+#include "app/AppAudio.h"
 #include "app/AudioEngine.h"
 #include "graph/VoiceChain.h"
 #include "graph/GraphTemplates.h"
@@ -553,8 +554,8 @@ EngineSelfTestResult runEngineSelfTest()
                     info = c;
             return info;
         };
-        r.check (rig.engine->getChannels().size() == 2 && find ("in_1").main && find ("out_1").main,
-                 "a fresh install has the main input and output channels");
+        r.check (rig.engine->getChannels().size() == 3 && find ("in_1").main && find ("out_1").main && find (AudioEngine::masterId).master,
+                 "a fresh install has the main input and output channels and Master");
         const auto out2 = rig.engine->addChannel (false, "Headphones");
         const auto in2 = rig.engine->addChannel (true, "Headset mic");
         r.check (out2 == "out_2" && in2 == "in_2", "channels added", juce::String (out2 + " " + in2));
@@ -577,7 +578,7 @@ EngineSelfTestResult runEngineSelfTest()
 
         rig.relaunch();
         rig.run (1.2);
-        bool restored = rig.engine->getChannels().size() == 4 && find (out2).device == headsetOut && find (in2).device == headsetMic
+        bool restored = rig.engine->getChannels().size() == 5 && find (out2).device == headsetOut && find (in2).device == headsetMic
                         && find (out2).name == "Headphones";
         rig.engine->setEditChannel (out2);
         const auto restoredGraph = rig.engine->getGraphSnapshot();   // keep it: findNode points into it
@@ -589,10 +590,11 @@ EngineSelfTestResult runEngineSelfTest()
         why << "; mic channel=" << (mic != nullptr && mic->props.count ("channel") != 0 ? juce::String (mic->props.at ("channel")) : juce::String ("none"));
         r.check (restored, "channels, devices and graphs come back after a relaunch", why);
         r.check (find (out2).running && find (in2).running, "both channel devices reopened after the relaunch");
-        r.check (! rig.engine->removeChannel ("out_1") && rig.engine->removeChannel (in2) && rig.engine->getEditChannel() == out2,
-                 "main channels can't be removed; an extra one can");
+        r.check (! rig.engine->removeChannel ("out_1") && ! rig.engine->removeChannel (AudioEngine::masterId) && rig.engine->removeChannel (in2)
+                     && rig.engine->getEditChannel() == out2,
+                 "main channels and Master can't be removed; an extra one can");
         rig.engine->removeChannel (out2);
-        r.check (rig.engine->getEditChannel() == "out_1" && rig.engine->getChannels().size() == 2, "back to the main output after removing");
+        r.check (rig.engine->getEditChannel() == "out_1" && rig.engine->getChannels().size() == 3, "back to the main output after removing");
         rig.engine = nullptr;
         channelsFile.deleteFile();
     }
@@ -665,6 +667,81 @@ EngineSelfTestResult runEngineSelfTest()
         rig.engine->removeChannel (in2);
         rig.engine->removeChannel (out2);
         rig.engine = nullptr;
+        channelsFile.deleteFile();
+    }
+
+    {
+        r.section ("8e. Apps on channels (D35): the built-in test app recorded into a channel, moved, Master and take over");
+        Rig rig (savedPreference (DeviceModePolicy::shared, sonarMic, sonarGaming));
+        const auto stem = rig.graphFile.getFile().getFileNameWithoutExtension();
+        const auto channelsFile = rig.graphFile.getFile().getSiblingFile (stem + ".channels.json");
+        const auto mutedFile = rig.graphFile.getFile().getSiblingFile (stem + ".muted-apps.json");
+        const juce::String tone ("vc-test-tone.exe"), other ("vc-test-tone-2.exe");   // both built-in test apps
+        apps::setPreviewApps (std::vector<apps::AudioApp> { { tone, "Test tone", 1, true }, { other, "Second tone", 2, true } });
+        rig.engine->start();
+        rig.run (0.3);
+        auto app = [&rig] (const juce::String& exe)
+        {
+            AudioEngine::AppInfo info;
+            for (const auto& a : rig.engine->getApps())
+                if (a.exe == exe)
+                    info = a;
+            return info;
+        };
+        auto level = [&rig] (const std::string& id)
+        {
+            auto* m = rig.engine->getChannelMeter (id);
+            if (m == nullptr)
+                return 0.0f;
+            m->left.readHealthAndReset();
+            rig.run (0.4);
+            return m->left.readHealthAndReset();
+        };
+        rig.engine->rescanApps();
+        r.check (app (tone).playing && app (tone).channel.empty() && app (other).channel.empty(),
+                 "playing apps are listed and start on Master");
+        const auto in2 = rig.engine->addChannel (true, "Apps in");   // no device: only its apps
+        const auto out2 = rig.engine->addChannel (false, "Headphones");
+        rig.engine->setChannelDevice (out2, headsetOut);
+        r.check (rig.engine->assignApp (tone, in2), "the test app is put on an input channel");
+        rig.run (1.0);
+        const auto onIn = level (in2);
+        r.check (app (tone).captured && app (tone).status.isEmpty() && app (tone).channel == in2,
+                 "it is recorded into that channel", app (tone).status);
+        r.check (onIn > 0.1f, "its sound arrives in the channel's graph (meter after the graph)", juce::String (onIn));
+        r.check (rig.engine->assignApp (tone, out2) && app (tone).channel == out2, "dragged onto the headphones channel");
+        rig.run (0.5);
+        const auto inAfter = level (in2);
+        r.check (inAfter < 0.01f && app (tone).captured, "moved: no longer on the input channel, still recorded", juce::String (inAfter));
+        r.check (rig.engine->getStatus().mutedBlocks == 0, "no blocks muted with an app on a channel");
+        r.check (! app (other).captured, "an app on Master plays normally (not recorded) while take over is off");
+
+        rig.engine->setTakeOver (true);
+        rig.run (0.8);
+        AudioEngine::ChannelInfo master;
+        for (const auto& c : rig.engine->getChannels())
+            if (c.master)
+                master = c;
+        r.check (app (other).captured && master.device.isNotEmpty(), "take over: the apps on Master are recorded and Master plays on a real device",
+                 master.device + " / " + app (other).status);
+        r.check (mutedFile.existsAsFile() && mutedFile.loadFileAsString().contains (other),
+                 "the apps muted in Windows are remembered (unmuted after a crash)");
+
+        rig.relaunch();
+        rig.run (1.0);
+        r.check (rig.engine->isTakeOver() && app (tone).channel == out2 && app (tone).captured,
+                 "take over and the app's channel come back after a relaunch", app (tone).channel);
+        rig.engine->setTakeOver (false);
+        rig.run (0.3);
+        r.check (! app (other).captured && ! rig.engine->isTakeOver(), "take over off: the other apps play normally again");
+        r.check (rig.engine->assignApp (tone, AudioEngine::masterId) && app (tone).channel.empty() && ! app (tone).captured,
+                 "back to Master: the app plays normally");
+        r.check (! rig.engine->removeChannel (AudioEngine::masterId), "Master can't be removed");
+        rig.engine->assignApp (tone, out2);
+        rig.run (0.3);
+        rig.engine = nullptr;
+        r.check (! mutedFile.existsAsFile(), "quitting unmutes every app (the list is cleared)");
+        apps::setPreviewApps (std::nullopt);
         channelsFile.deleteFile();
     }
 

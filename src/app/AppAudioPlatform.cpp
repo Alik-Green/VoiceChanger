@@ -4,6 +4,8 @@
 #include "AppAudio.h"
 
 #include <algorithm>
+#include <cmath>
+#include <optional>
 #include <mutex>
 #include <thread>
 
@@ -14,6 +16,81 @@ juce::String displayName (const juce::String& exe)
     auto name = exe.endsWithIgnoreCase (".exe") ? exe.dropLastCharacters (4) : exe;
     return name.isNotEmpty() ? name : exe;
 }
+
+std::vector<AudioApp> listPlatform();
+juce::String setAppMutedPlatform (const juce::String& exe, bool mute);
+
+namespace {
+std::mutex previewLock;
+std::optional<std::vector<AudioApp>> previewApps;
+}
+
+void setPreviewApps (std::optional<std::vector<AudioApp>> apps)
+{
+    const std::lock_guard<std::mutex> l (previewLock);
+    previewApps = std::move (apps);
+}
+
+std::vector<AudioApp> list()
+{
+    {
+        const std::lock_guard<std::mutex> l (previewLock);
+        if (previewApps)
+            return *previewApps;
+    }
+    return listPlatform();
+}
+
+juce::String setAppMuted (const juce::String& exe, bool mute)
+{
+    {
+        const std::lock_guard<std::mutex> l (previewLock);
+        if (previewApps || isTestApp (exe))
+            return {};   // previews / the test app: nothing to mute in Windows
+    }
+    return setAppMutedPlatform (exe, mute);
+}
+
+/** The built-in test app: a 440 Hz tone at -12 dBFS in 10 ms packets. */
+struct ProcessCapture::Tone final : private juce::Thread
+{
+    Tone (double r, Sink s) : juce::Thread ("VC test tone"), rate (r > 0.0 ? r : 48000.0), sink (std::move (s)) { startThread(); }
+    ~Tone() override { stopThread (2000); }
+    std::atomic<std::uint32_t> packets { 0 };
+
+private:
+    void run() override
+    {
+        const int n = juce::jmax (16, (int) (rate / 100.0));
+        std::vector<float> l ((size_t) n), r ((size_t) n);
+        const float* ch[2] { l.data(), r.data() };
+        double phase = 0.0;
+        const double step = juce::MathConstants<double>::twoPi * 440.0 / rate;
+        auto next = juce::Time::getMillisecondCounterHiRes();
+        while (! threadShouldExit())
+        {
+            for (int i = 0; i < n; ++i, phase += step)
+                l[(size_t) i] = r[(size_t) i] = 0.25f * (float) std::sin (phase);
+            sink (ch, 2, n);
+            packets.fetch_add (1, std::memory_order_relaxed);
+            next += 1000.0 * n / rate;
+            const auto wait = next - juce::Time::getMillisecondCounterHiRes();
+            if (wait > 0.0)
+                juce::Thread::sleep ((int) wait);
+        }
+    }
+    double rate;
+    Sink sink;
+};
+
+juce::String ProcessCapture::startTone (double sampleRate, Sink sink)
+{
+    tone = std::make_unique<Tone> (sampleRate, std::move (sink));
+    return {};
+}
+void ProcessCapture::stopTone() { tone = nullptr; }
+bool ProcessCapture::toneRunning() const noexcept { return tone != nullptr; }
+std::uint32_t ProcessCapture::tonePackets() const noexcept { return tone != nullptr ? tone->packets.load (std::memory_order_relaxed) : 0u; }
 
 } // namespace vc::apps
 
@@ -263,7 +340,7 @@ bool isCaptureSupported()
     return supported;
 }
 
-std::vector<AudioApp> list()
+std::vector<AudioApp> listPlatform()
 {
     ComScope com;
     std::vector<AudioApp> out;
@@ -294,7 +371,7 @@ std::vector<AudioApp> list()
     return out;
 }
 
-juce::String setAppMuted (const juce::String& exe, bool mute)
+juce::String setAppMutedPlatform (const juce::String& exe, bool mute)
 {
     ComScope com;
     std::map<DWORD, juce::String> exeCache;
@@ -535,6 +612,8 @@ ProcessCapture::~ProcessCapture() { stop(); }
 juce::String ProcessCapture::start (const juce::String& exe, double sampleRate, Sink sink)
 {
     stop();
+    if (isTestApp (exe))
+        return startTone (sampleRate, std::move (sink));
     if (! isCaptureSupported())
         return "Capturing an app needs Windows 10 version 2004 or later.";
     const DWORD pid = rootProcessOf (exe);
@@ -558,14 +637,15 @@ juce::String ProcessCapture::start (const juce::String& exe, double sampleRate, 
 
 void ProcessCapture::stop()
 {
+    stopTone();
     impl->quit.store (true, std::memory_order_release);
     if (impl->thread.joinable())
         impl->thread.join();
     impl->running.store (false);
 }
 
-bool ProcessCapture::isRunning() const noexcept { return impl->running.load(); }
-std::uint32_t ProcessCapture::getPackets() const noexcept { return impl->packets.load (std::memory_order_relaxed); }
+bool ProcessCapture::isRunning() const noexcept { return toneRunning() || impl->running.load(); }
+std::uint32_t ProcessCapture::getPackets() const noexcept { return tonePackets() + impl->packets.load (std::memory_order_relaxed); }
 juce::String ProcessCapture::getError() const
 {
     const std::lock_guard<std::mutex> l (impl->errorLock);
@@ -579,17 +659,23 @@ juce::String ProcessCapture::getError() const
 namespace vc::apps {
 
 bool isCaptureSupported() { return false; }
-std::vector<AudioApp> list() { return {}; }
-juce::String setAppMuted (const juce::String&, bool) { return "Only available on Windows."; }
+std::vector<AudioApp> listPlatform() { return {}; }
+juce::String setAppMutedPlatform (const juce::String&, bool) { return "Only available on Windows."; }
 juce::String setAppOutputDevice (const juce::String&, const juce::String&) { return "Only available on Windows."; }
 
 struct ProcessCapture::Impl {};
 ProcessCapture::ProcessCapture() : impl (std::make_unique<Impl>()) {}
-ProcessCapture::~ProcessCapture() = default;
-juce::String ProcessCapture::start (const juce::String&, double, Sink) { return "Capturing an app's sound is only available on Windows."; }
-void ProcessCapture::stop() {}
-bool ProcessCapture::isRunning() const noexcept { return false; }
-std::uint32_t ProcessCapture::getPackets() const noexcept { return 0; }
+ProcessCapture::~ProcessCapture() { stop(); }
+juce::String ProcessCapture::start (const juce::String& exe, double sampleRate, Sink sink)
+{
+    stop();
+    if (isTestApp (exe))
+        return startTone (sampleRate, std::move (sink));
+    return "Capturing an app's sound is only available on Windows.";
+}
+void ProcessCapture::stop() { stopTone(); }
+bool ProcessCapture::isRunning() const noexcept { return toneRunning(); }
+std::uint32_t ProcessCapture::getPackets() const noexcept { return tonePackets(); }
 juce::String ProcessCapture::getError() const { return {}; }
 
 } // namespace vc::apps

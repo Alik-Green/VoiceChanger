@@ -39,7 +39,7 @@ be set to another input channel. The soundboard mix is rendered once per block a
 every output graph's Soundboard node; Play Sound has its own output for a per-graph send.
 
 Still open:
-- [ ] Mixer rows per channel (level / mute per channel).
+- [x] Mixer rows per channel (level / mute per channel) (`v0.6.0`, D35/D36).
 - [ ] Push-to-talk gate for the extra input channels (today it gates the main mic only).
 
 ### Apps as input channels — done (`v0.5.0`, D32)
@@ -48,8 +48,11 @@ Wanted after all (2026-11-28, "like SteelSeries Sonar"): an app is captured with
 loopback into an input channel, its graph processes it and its sends mix it into outputs; the
 app's own sound can be muted in Windows, or the app moved to another device.
 
+`v0.6.0` (D35): replaced by apps **assigned to channels** (drag between Mixer rows, processed by
+the channel's graph), Master for unassigned apps and **Take over all audio** like Sonar.
+
 Still open:
-- [ ] Per-channel level / mute faders in the Mixer's channel list.
+- [x] Per-channel level / mute faders (`v0.6.0`).
 - [ ] Our own signed virtual audio driver (a device named "VoiceChanger Mic" without VB-CABLE).
       Needs an EV certificate and Microsoft attestation signing (D33); today the cable's recording
       side is renamed instead.

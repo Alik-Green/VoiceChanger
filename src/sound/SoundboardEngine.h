@@ -35,7 +35,9 @@ struct PadSettings
     double fadeOut = 0.0;        // seconds before the (trimmed) end
     Mode mode = Mode::restart;
     bool loop = false;
-    int colour = 0;              // index into the theme's pad palette
+    int colour = 0;              // index into the theme's pad palette (0..17)
+    bool favorite = false;       // pinned in the Favorites row
+    std::string icon;            // embedded icon id ("" = picked from the name, PadIcon.h)
 
     bool operator== (const PadSettings&) const = default;
 
