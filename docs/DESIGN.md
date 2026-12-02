@@ -125,7 +125,8 @@ cmake --build build/linux-ui && ./build/linux-ui/VoiceChanger_artefacts/Debug/Vo
 
 This writes every workspace in every mode, plus the dialogs, as PNGs. CI does the same on every PR
 and uploads them as the **`ui-screenshots`** artifact, so you can review a restyle without
-Windows. `tests/test_persistence.cpp` checks the token defaults and the contrast rules.
+Windows. A copy of the current set lives in [screenshots/](screenshots/README.md); after a visible
+change run `python3 scripts/update-screenshots.py /tmp/shots` and commit the result. `tests/test_persistence.cpp` checks the token defaults and the contrast rules.
 
 ## Rules for new UI code
 

@@ -507,8 +507,7 @@ private:
                     save (juce::String (mode) + "_" + ui::MainComponent::workspaceId (w));
                 }
             }
-            UiSettings s;
-            s.accent = "teal";
+            UiSettings s;   // the default look (dark, studio red); light shows a second accent
             s.toolbar = { "bypass", "mute", "monitor", "eq", "stop_all", "latency" };
             mc.applyUiSettings (s, false);
             mc.setWorkspace (ui::MainComponent::Workspace::mixer, false);
