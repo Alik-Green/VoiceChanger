@@ -42,6 +42,16 @@ Still open:
 - [x] Mixer rows per channel (level / mute per channel) (`v0.6.0`, D35/D36).
 - [ ] Push-to-talk gate for the extra input channels (today it gates the main mic only).
 
+### One main graph — [x] `v0.7.0` ([D38](DECISIONS.md))
+
+Replaces the graph per channel: one main graph (channel nodes left, outputs right, nestable
+subgraphs), the Mixer with Sources / Outputs and Heard-on buttons, every app in Master from the
+first start, app channels that start empty.
+
+Still open:
+- [ ] Drag a Mixer source onto an output to route it (today: the Heard-on buttons).
+- [ ] Per-route volume (a gain on a direct wire) without adding a Gain node.
+
 ### Apps as input channels — done (`v0.5.0`, D32)
 
 Wanted after all (2026-11-28, "like SteelSeries Sonar"): an app is captured with WASAPI process

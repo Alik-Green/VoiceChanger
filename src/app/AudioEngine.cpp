@@ -1,7 +1,10 @@
 #include "AudioEngine.h"
+
+#include "graph/GraphFlatten.h"
 #include "app/AppAudio.h"
 
 #include <cstring>
+#include <map>
 #include <optional>
 
 #include <cmath>
@@ -36,76 +39,103 @@ AudioEngine::AudioEngine (juce::File graphFileToUse, juce::File settingsFileToUs
       probeFactory (probes ? std::move (probes) : ProbeFactory ([] { return createPlatformDeviceProbe(); })),
       library (graphFileToUse == juce::File() ? VoiceLibrary::defaultFile()
                                               : graphFileToUse.getSiblingFile ("library.json")),
-      graph (builtinNodeRegistry(), NodeContext { &soundboard, &actionQueue, &sbMix, &inputTable }),
+      graph (builtinNodeRegistry(), NodeContext { &soundboard, &actionQueue, &sbMix, &inputTable, &outputTable }),
       graphFile (graphFileToUse == juce::File() ? GraphPersistence::defaultFile() : graphFileToUse)
 {
     monitor = std::make_unique<MonitorOutput> (monitorBridge, deviceTypes);
     channelDeviceTypes = deviceTypes;
     setHotkeyBackend (createPlatformHotkeyBackend());
     deviceManager.factory = std::move (deviceTypes);
-    auto live = GraphPersistence::loadLive (graphFile);
-    if (live.failSafe)
-    {
-        // Keep the unusable file for the user / a newer version: it will be
-        // overwritten as soon as the voice changes.
-        graphFile.copyFileTo (graphFile.getSiblingFile (graphFile.getFileNameWithoutExtension() + ".unusable.json"));
-        graphProblem = "Your saved voice couldn't be loaded: " + juce::String (live.problem)
-                       + " The microphone is disconnected so your real voice isn't sent. Choose a voice to continue.";
-    }
-    auto error = graph.setGraph (live.graph);
-    if (! error.empty())
-    {
-        // Values that the nodes reject: same fail-safe, never the raw mic.
-        const auto why = error;
-        error = graph.setGraph (GraphPersistence::failSafeGraph (nullptr));
-        graphProblem = "Your saved voice couldn't be started (" + juce::String (why)
-                       + "). The microphone is disconnected so your real voice isn't sent. Choose a voice to continue.";
-        live.custom = false;
-    }
-    jassert (error.empty());
-    lastSavedGraph = graph.snapshotGraph().toJson();
     soundboardFile = graphFileToUse == juce::File() ? SoundboardEngine::defaultFile()
                                                    : graphFile.getSiblingFile ("soundboard.json");
 
-    // Channels (D30): in_1 and out_1 always exist; out_1 runs `graph`.
-    for (int k = 0; k < kMaxChannels; ++k)
+    // Channels (D38): the microphone, Master and the main output always exist.
+    for (int k = 0; k < kMaxSources; ++k)
     {
-        inSlots[(size_t) k] = std::make_unique<Channel>();
-        inSlots[(size_t) k]->input = true;
-        inSlots[(size_t) k]->slot = k;
-        inSlots[(size_t) k]->id = "in_" + std::to_string (k + 1);
-        outSlots[(size_t) k] = std::make_unique<Channel>();
-        outSlots[(size_t) k]->slot = k;
-        outSlots[(size_t) k]->id = "out_" + std::to_string (k + 1);
+        auto& c = *(sources[(size_t) k] = std::make_unique<Channel>());
+        c.slot = k;
+        c.id = sourceIdOf (k);
+        c.kind = k < kMaxInputs ? ChannelKind::input : ChannelKind::apps;
     }
-    outSlots[(size_t) masterSlot]->master = true;   // D35: the last output slot is Master
-    outSlots[(size_t) masterSlot]->id = masterId;
+    for (int k = 0; k < kMaxOutputs; ++k)
+    {
+        auto& c = *(outputs[(size_t) k] = std::make_unique<Channel>());
+        c.slot = k;
+        c.id = outputIdOf (k);
+        c.kind = ChannelKind::output;
+    }
     for (auto& t : taps)
         t = std::make_unique<AppTap>();
-    auto& out1 = *outSlots[0];
-    out1.rt = &graph;
-    out1.name = "Main output";
-    out1.custom = live.custom;
-    out1.used = true;
-    out1.active.store (true);
-    auto& in1 = *inSlots[0];
-    in1.own = std::make_unique<GraphRuntime> (builtinNodeRegistry(), channelContext());
-    in1.rt = in1.own.get();
-    in1.name = "Microphone";
-    in1.rt->setGraph (defaultChannelGraph (true));
-    in1.custom = true;
-    in1.used = true;
-    in1.active.store (true);
+    for (auto* c : { sources[0].get(), sources[(size_t) InputChannelTable::kMasterSlot].get(), outputs[0].get() })
+        c->used = true;
+    sources[0]->name = "Microphone";
+    sources[(size_t) InputChannelTable::kMasterSlot]->name = "Master";
+    outputs[0]->name = "Main output";
+
     // channels.json next to graph.json (tests: "<their graph file>.channels.json").
-    channelsFile = graphFile.getSiblingFile (graphFile.getFileName() == "graph.json" ? juce::String ("channels.json")
-                                                                                   : graphFile.getFileNameWithoutExtension() + ".channels.json");
-    mutedAppsFile = graphFile.getSiblingFile (graphFile.getFileName() == "graph.json" ? juce::String ("muted-apps.json")
-                                                                                     : graphFile.getFileNameWithoutExtension() + ".muted-apps.json");
-    loadChannels();
-    if (! outSlots[(size_t) masterSlot]->used)
-        openSlot (false, masterSlot, "Master");
-    channelGraphChanged (in1);
-    channelGraphChanged (out1);
+    auto sibling = [this] (const char* name)
+    {
+        return graphFile.getSiblingFile (graphFile.getFileName() == "graph.json" ? juce::String (name)
+                                                                                 : graphFile.getFileNameWithoutExtension() + "." + name);
+    };
+    channelsFile = sibling ("channels.json");
+    mutedAppsFile = sibling ("muted-apps.json");
+
+    // The main graph (D38): graph.json holds it once channels.json is schema 2.
+    // Older files hold the main output's voice: it becomes the Voice subgraph.
+    bool legacy = false;
+    loadChannels (legacy);
+    auto live = GraphPersistence::loadLive (graphFile);
+    if (legacy || (! channelsFile.existsAsFile() && graphFile.existsAsFile()))
+    {
+        const auto v1 = channelsFile.existsAsFile() ? juce::JSON::parse (channelsFile.loadFileAsString()) : juce::var();
+        if (graphFile.existsAsFile())
+            graphFile.copyFileTo (graphFile.getSiblingFile (graphFile.getFileNameWithoutExtension() + ".v0.6.json"));
+        migrateLegacy (v1, live.failSafe ? maingraph::defaultVoiceGraph() : live.graph);
+        if (live.failSafe && graphFile.existsAsFile())
+        {
+            // The old voice can't run: keep the file, and never send the raw mic.
+            graphFile.copyFileTo (graphFile.getSiblingFile (graphFile.getFileNameWithoutExtension() + ".unusable.json"));
+            graphProblem = "Your saved voice couldn't be loaded: " + juce::String (live.problem)
+                           + " The microphone is disconnected so your real voice isn't sent. Pick a voice to continue.";
+            auto cut = graph.snapshotGraph();
+            const auto mics = maingraph::nodesOf (cut, "in_1");
+            cut.connections.erase (std::remove_if (cut.connections.begin(), cut.connections.end(),
+                                                   [&mics] (const Connection& c)
+                                                   { return std::find (mics.begin(), mics.end(), c.from.node) != mics.end(); }),
+                                   cut.connections.end());
+            graph.setGraph (cut);
+        }
+    }
+    else
+    {
+        NodeGraph main = graphFile.existsAsFile() && ! live.failSafe ? live.graph : maingraph::buildDefault ({});
+        if (! graphFile.existsAsFile())
+            pendingAppsOutput = true;   // fresh install: Master's output is picked once devices are known
+        if (live.failSafe && graphFile.existsAsFile())
+        {
+            // Keep the unusable file for the user / a newer version, and never send the raw mic.
+            graphFile.copyFileTo (graphFile.getSiblingFile (graphFile.getFileNameWithoutExtension() + ".unusable.json"));
+            graphProblem = "Your saved graph couldn't be loaded: " + juce::String (live.problem)
+                           + " The microphone is disconnected so your real voice isn't sent. Fix the graph to continue.";
+            main.connections.erase (std::remove_if (main.connections.begin(), main.connections.end(),
+                                                    [] (const Connection& c) { return c.from.node == "in_1"; }),
+                                    main.connections.end());
+        }
+        if (const auto error = graph.setGraph (main); ! error.empty())
+        {
+            graphProblem = "Your saved graph couldn't be started (" + juce::String (error)
+                           + "). The microphone is disconnected so your real voice isn't sent.";
+            auto safe = maingraph::buildDefault ({});
+            safe.connections.erase (std::remove_if (safe.connections.begin(), safe.connections.end(),
+                                                    [] (const Connection& c) { return c.from.node == "in_1"; }),
+                                    safe.connections.end());
+            graph.setGraph (safe);
+            pendingAppsOutput = true;
+        }
+        lastSavedGraph = graph.snapshotGraph().toJson();
+    }
+    graphChanged();
 }
 
 AudioEngine::~AudioEngine()
@@ -124,15 +154,14 @@ AudioEngine::~AudioEngine()
         mutedAppsFile.deleteFile();
     if (started)
         saveChannelsIfChanged (true);
-    for (int k = 1; k < kMaxChannels; ++k)
-    {
-        inSlots[(size_t) k]->active.store (false);
-        outSlots[(size_t) k]->active.store (false);
-        if (inSlots[(size_t) k]->capture != nullptr)
-            inSlots[(size_t) k]->capture->close();
-        if (outSlots[(size_t) k]->output != nullptr)
-            outSlots[(size_t) k]->output->close();
-    }
+    for (auto* c : allSlots())
+        {
+            c->active.store (false);
+            if (c->capture != nullptr)
+                c->capture->close();
+            if (c->output != nullptr)
+                c->output->close();
+        }
     if (monitorDirty)
         store.saveMonitorSettings (monitor->getPreference());
     deviceManager.removeChangeListener (this);
@@ -199,11 +228,13 @@ void AudioEngine::processGated (const float* const* in, int numIn, float* const*
 
 void AudioEngine::processAll (const float* const* in, int numIn, float* const* out, int numOut, int numSamples) noexcept
 {
-    // REAL-TIME CRITICAL: every channel graph for one device block (D30).
-    // Blocks larger than the channel buffers run in pieces.
+    // REAL-TIME CRITICAL: the main graph for one device block (D38). Sources
+    // (mic, inputs, app channels) are filled in, the graph runs once, then
+    // each output's buffer goes to its device. Blocks larger than the channel
+    // buffers run in pieces.
     if (blockCap <= 0)
     {
-        graph.process (in, numIn, out, numOut, numSamples);   // not prepared yet (tests): the main graph alone
+        graph.process (in, numIn, out, numOut, numSamples);   // not prepared yet (tests): the graph alone
         return;
     }
     constexpr int maxCh = 64;
@@ -220,159 +251,129 @@ void AudioEngine::processAll (const float* const* in, int numIn, float* const* o
         const float* const* inP = in != nullptr ? inChunk : nullptr;
         float* const* outP = out != nullptr ? outChunk : nullptr;
 
-        // 0. Apps on channels (D35): each recorded app, once per block.
-        std::uint32_t appsIn = 0, appsOut = 0;
+        // 0. Recorded apps, once per block each.
         for (auto& tp : taps)
         {
             auto& t = *tp;
             t.live = t.active.load (std::memory_order_acquire);
-            if (! t.live)
-                continue;
-            t.bridge->pull (t.buf, 2, n);
-            appsIn |= t.inMask.load (std::memory_order_relaxed);
-            appsOut |= t.outMask.load (std::memory_order_relaxed);
+            if (t.live)
+                t.bridge->pull (t.buf, 2, n);
         }
-        // Copies a channel's graph input into its own buffer (2 ch) and adds its apps.
-        auto withApps = [this, n] (Channel& ch, bool input, const float* const* src, int ns) noexcept
-        {
-            for (int c = 0; c < 2; ++c)
-            {
-                const float* x = src != nullptr && ns > 0 ? src[std::min (c, ns - 1)] : nullptr;
-                if (x != nullptr)
-                {
-                    if (x != ch.raw[c])
-                        std::copy (x, x + n, ch.raw[c]);
-                }
-                else
-                    std::fill (ch.raw[c], ch.raw[c] + n, 0.0f);
-            }
-            addTaps (input, ch.slot, ch.raw, n);
-        };
 
-        // 1. Input channels: each one's graph cleans up its device. In order, so
-        //    an input graph can listen to the input channels before it.
-        for (auto& slot : inputTable.slots)
-            slot.valid = false;
-        for (int k = 0; k < kMaxChannels; ++k)
+        // 1. Sources: the mic (the device input), other inputs (their bridge),
+        //    app channels (the sum of their apps), each after its volume.
+        for (int k = 0; k < kMaxSources; ++k)
         {
-            auto& ch = *inSlots[(size_t) k];
+            auto& ch = *sources[(size_t) k];
             auto& slot = inputTable.slots[(size_t) k];
             if (! ch.active.load (std::memory_order_acquire))
             {
                 slot.valid = false;
                 continue;
             }
-            const float* const* raw = inP;
-            int nr = in != nullptr ? ni : 0;
-            if (k > 0)
+            const float* const* raw = ch.buf;
+            int nr = 2;
+            if (k == 0)
             {
-                ch.bridge->pull (ch.raw, 2, n);
-                raw = ch.raw;
-                nr = 2;
+                raw = inP;
+                nr = in != nullptr ? ni : 0;
             }
-            if (((appsIn >> k) & 1u) != 0)
+            else if (ch.kind == ChannelKind::input)
             {
-                withApps (ch, true, raw, nr);
-                raw = ch.raw;
-                nr = 2;
+                ch.bridge->pull (ch.buf, 2, n);
             }
-            const float* const* processed = raw;
-            int np = nr;
-            if (! ch.passthrough.load (std::memory_order_relaxed))
+            else
             {
-                ch.rt->process (raw, nr, ch.buf, 2, n);
-                processed = ch.buf;
-                np = 2;
+                bool any = false;
+                for (auto& tp : taps)
+                {
+                    const auto& t = *tp;
+                    if (! t.live || t.source.load (std::memory_order_relaxed) != k)
+                        continue;
+                    for (int c = 0; c < 2; ++c)
+                    {
+                        if (! any)
+                            std::copy (t.buf[c], t.buf[c] + n, ch.buf[c]);
+                        else
+                            for (int i = 0; i < n; ++i)
+                                ch.buf[c][i] += t.buf[c][i];
+                    }
+                    any = true;
+                }
+                if (! any)
+                    for (int c = 0; c < 2; ++c)
+                        std::fill (ch.buf[c], ch.buf[c] + n, 0.0f);
             }
-            slot.channels = channelGain (ch, processed, np, n, slot.numChannels);
+            slot.channels = channelGain (ch, raw, nr, n, slot.numChannels);
             slot.numSamples = n;
             slot.valid = true;
         }
 
-        // 2. The soundboard mix, once for every graph.
+        // 2. The soundboard mix, once for every Soundboard node.
         sbMix.silent = ! soundboard.render (sbL.data(), sbR.data(), n);
         sbMix.left = sbL.data();
         sbMix.right = sbR.data();
         sbMix.numSamples = n;
         sbMix.valid = true;
 
-        // 3. Output channels. Every graph's own input is in_1's audio (plus the
-        //    channel's apps); Master's input is its apps only.
-        const auto& main = inputTable.slots[0];
-        auto& out1 = *outSlots[0];
-        if ((appsOut & 1u) != 0)
+        // 3. The main graph; its Output nodes write the outputs' buffers.
+        for (int k = 0; k < kMaxOutputs; ++k)
         {
-            withApps (out1, false, main.channels, main.numChannels);
-            graph.process (out1.raw, 2, outP, no, n);
+            auto& oc = *outputs[(size_t) k];
+            auto& os = outputTable.slots[(size_t) k];
+            os.valid = oc.active.load (std::memory_order_acquire);
+            os.channels[0] = oc.buf[0];
+            os.channels[1] = oc.buf[1];
+            os.numSamples = n;
+            os.written = false;
         }
-        else
-            graph.process (main.channels, main.numChannels, outP, no, n);
-        // Input channels sent to an output channel (D32), after its graph.
-        auto addSends = [this, n] (int outSlot, float* const* dst, int numDst) noexcept
-        {
-            if (dst == nullptr)
-                return;
-            for (int k = 0; k < kMaxChannels; ++k)
-            {
-                const auto& src = inputTable.slots[(size_t) k];
-                if (! src.valid || src.channels == nullptr || src.numChannels <= 0
-                    || ((inSlots[(size_t) k]->sendMask.load (std::memory_order_relaxed) >> outSlot) & 1u) == 0)
-                    continue;
-                for (int c = 0; c < numDst; ++c)
-                {
-                    float* d = dst[c];
-                    const float* x = src.channels[c % src.numChannels];
-                    if (d == nullptr || x == nullptr)
-                        continue;
-                    for (int i = 0; i < n; ++i)
-                        d[i] += x[i];
-                }
-            }
-        };
-        addSends (0, outP, no);
-        if (! sbMix.silent && outP != nullptr && ! soundboardInGraphs.load (std::memory_order_relaxed))
-        {
-            // No Soundboard node anywhere: the soundboard still reaches the main output.
-            for (int c = 0; c < no; ++c)
-                if (float* o = outP[c])
-                {
-                    const float* s = no == 1 ? nullptr : (c % 2 == 0 ? sbL.data() : sbR.data());
-                    for (int i = 0; i < n; ++i)
-                        o[i] += s != nullptr ? s[i] : 0.5f * (sbL[(size_t) i] + sbR[(size_t) i]);
-                }
-        }
-        if (outP != nullptr)
-            gainInPlace (out1, outP, no, n);
-        for (int k = 1; k < kMaxChannels; ++k)
-        {
-            auto& ch = *outSlots[(size_t) k];
-            if (! ch.active.load (std::memory_order_acquire))
-                continue;
-            if (ch.master)
-                withApps (ch, false, nullptr, 0);
-            else if (((appsOut >> k) & 1u) != 0)
-                withApps (ch, false, main.channels, main.numChannels);
-            const bool ownInput = ch.master || ((appsOut >> k) & 1u) != 0;
-            ch.rt->process (ownInput ? ch.raw : main.channels, ownInput ? 2 : main.numChannels, ch.buf, 2, n);
-            addSends (k, ch.buf, 2);
-            gainInPlace (ch, ch.buf, 2, n);
-            ch.bridge->push (ch.buf, 2, n);
-        }
-        sbMix.valid = false;
-    }
-}
+        const auto& mic = inputTable.slots[0];
+        graph.process (mic.valid ? mic.channels : nullptr, mic.valid ? mic.numChannels : 0, nullptr, 0, n);
 
-void AudioEngine::addTaps (bool input, int slot, float* const* dst, int n) noexcept
-{
-    const auto bit = 1u << slot;
-    for (auto& tp : taps)
-    {
-        const auto& t = *tp;
-        if (! t.live || ((input ? t.inMask : t.outMask).load (std::memory_order_relaxed) & bit) == 0)
-            continue;
-        for (int c = 0; c < 2; ++c)
-            for (int i = 0; i < n; ++i)
-                dst[c][i] += t.buf[c][i];
+        // 4. Outputs: volume, meter, then the device (out_1) or its bridge.
+        for (int k = 0; k < kMaxOutputs; ++k)
+        {
+            auto& oc = *outputs[(size_t) k];
+            const auto& os = outputTable.slots[(size_t) k];
+            if (! os.valid)
+                continue;
+            if (! os.written)
+                for (int c = 0; c < 2; ++c)
+                    std::fill (oc.buf[c], oc.buf[c] + n, 0.0f);
+            if (k == 0 && ! sbMix.silent && ! soundboardInGraphs.load (std::memory_order_relaxed))
+                for (int c = 0; c < 2; ++c)   // no Soundboard node anywhere: it still reaches the main output
+                {
+                    const float* x = c == 0 ? sbL.data() : sbR.data();
+                    for (int i = 0; i < n; ++i)
+                        oc.buf[c][i] += x[i];
+                }
+            gainInPlace (oc, oc.buf, 2, n);
+            if (k > 0)
+            {
+                oc.bridge->push (oc.buf, 2, n);
+                continue;
+            }
+            if (outP == nullptr)
+                continue;
+            for (int c = 0; c < no; ++c)
+            {
+                float* d = outP[c];
+                if (d == nullptr)
+                    continue;
+                if (no == 1)
+                    for (int i = 0; i < n; ++i)
+                        d[i] = 0.5f * (oc.buf[0][i] + oc.buf[1][i]);
+                else if (c < 2)
+                    std::copy (oc.buf[c], oc.buf[c] + n, d);
+                else
+                    std::fill (d, d + n, 0.0f);
+            }
+        }
+        if (! outputTable.slots[0].valid && outP != nullptr)
+            for (int c = 0; c < no; ++c)
+                if (outP[c] != nullptr)
+                    std::fill (outP[c], outP[c] + n, 0.0f);
+        sbMix.valid = false;
     }
 }
 
@@ -386,8 +387,7 @@ float channelTarget (float db, bool mute) noexcept
 const float* const* AudioEngine::channelGain (Channel& c, const float* const* src, int numSrc, int n, int& numOut) noexcept
 {
     // REAL-TIME CRITICAL. Unity: the input is passed on untouched (bit-exact).
-    const float target = channelTarget (c.gainDb.load (std::memory_order_relaxed),
-                                        c.slot != 0 && c.mute.load (std::memory_order_relaxed));
+    const float target = channelTarget (c.gainDb.load (std::memory_order_relaxed), c.mute.load (std::memory_order_relaxed));
     if (target == 1.0f && c.appliedGain == 1.0f)
     {
         c.meter.pushBlock (src, numSrc, n);
@@ -433,13 +433,14 @@ void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
     soundboard.prepareAudio (device->getCurrentSampleRate());
     monitorBridge.setProducerFormat (device->getCurrentSampleRate(), device->getCurrentBufferSizeSamples());
     prepareRuntimes (device->getCurrentSampleRate(), juce::jmax (1024, device->getCurrentBufferSizeSamples()));
-    for (int k = 1; k < kMaxChannels; ++k)
-    {
-        if (auto& in = *inSlots[(size_t) k]; in.used && in.bridge != nullptr)
-            in.bridge->prepareConsumer (device->getCurrentSampleRate(), device->getCurrentBufferSizeSamples());
-        if (auto& out = *outSlots[(size_t) k]; out.used && out.bridge != nullptr)
-            out.bridge->setProducerFormat (device->getCurrentSampleRate(), device->getCurrentBufferSizeSamples());
-    }
+    for (auto* c : allSlots())
+            if (c->used && c->bridge != nullptr)
+            {
+                if (c->kind == ChannelKind::output)
+                    c->bridge->setProducerFormat (device->getCurrentSampleRate(), device->getCurrentBufferSizeSamples());
+                else
+                    c->bridge->prepareConsumer (device->getCurrentSampleRate(), device->getCurrentBufferSizeSamples());
+            }
     for (auto& t : taps)
         if (t->used && t->bridge != nullptr)
             t->bridge->prepareConsumer (device->getCurrentSampleRate(), device->getCurrentBufferSizeSamples());
@@ -447,9 +448,9 @@ void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
 
 void AudioEngine::audioDeviceStopped()
 {
-    for (int k = 1; k < kMaxChannels; ++k)
-        if (auto& in = *inSlots[(size_t) k]; in.bridge != nullptr)
-            in.bridge->stopConsumer();
+    for (auto& c : sources)
+        if (c->bridge != nullptr)
+            c->bridge->stopConsumer();
     for (auto& t : taps)
         if (t->bridge != nullptr)
             t->bridge->stopConsumer();
@@ -753,14 +754,6 @@ void AudioEngine::start()
     savedSoundboardChange = soundboard.getChangeCounter();
     library.load();
     savedLibraryChange = library.getChangeCounter();
-    if (editChannel().libraryVoice.empty())
-        editChannel().libraryVoice = library.getActiveId();
-    library.setActiveId (editChannel().libraryVoice);
-    for (const auto* slots : { &inSlots, &outSlots })
-        for (const auto& c : *slots)
-            if (c != nullptr && c->used)
-                baseline (*c);
-    followedLibraryChange = library.getChangeCounter();
     monitor->setPreference (store.loadMonitorSettings());
     hotkeyManager->apply (store.loadHotkeySettings(), {});
     applyHotkeys();
@@ -778,9 +771,30 @@ void AudioEngine::start()
         }
     }
 
+    // The main output's default name says what it is (D38).
+    auto& out1 = *outputs[0];
+    if (out1.name == "Main output" && DeviceModePolicy::looksLikeVirtualCable (activeOutput.toStdString()))
+        out1.name = "Virtual mic";
+    if (pendingAppsOutput)
+    {
+        // Master (every app) plays on a real device: a second output when the
+        // main output is the virtual cable, else the main output itself.
+        pendingAppsOutput = false;
+        auto g = graph.snapshotGraph();
+        if (! DeviceModePolicy::looksLikeVirtualCable (activeOutput.toStdString()) && activeOutput.isNotEmpty())
+            maingraph::setDirectRoute (g, masterId, "out_1", true);
+        else if (const auto device = defaultAppsDevice(); device.isNotEmpty())
+        {
+            auto& o = openOutput (1, "Headphones");
+            setChannelDevice (o.id, device);
+            maingraph::setDirectRoute (g, masterId, o.id, true);
+        }
+        applyGraphEdit (g);
+    }
+
     started = true;
     restoreMutedApps();
-    rescanApps();   // starts recording the apps that are on channels (D35)
+    rescanApps();   // every app plays through its channel (D38)
     if (isDeviceRunning() && settings.autoBufferSize)
     {
         if (settings.bufferSize == 0)
@@ -821,23 +835,15 @@ void AudioEngine::setBypassed (bool shouldBypass)
 
 void AudioEngine::applyBypassToEffects()
 {
-    // Every effect AND every other bypassable node (triggers, actions): with Bypass
-    // on, a graph voice is the plain voice too.
-    // Every channel's graph (D30).
+    // Every effect AND every other bypassable node (triggers, actions), inside
+    // subgraphs too: with Bypass on, everything plays plain.
     const bool b = bypassed.load();
-    for (const auto* slots : { &inSlots, &outSlots })
-        for (const auto& c : *slots)
+    for (const auto& spec : graph.getFlatGraph().nodes)
+        if (auto node = graph.getNode (spec.id))
         {
-            if (c == nullptr || c->rt == nullptr || ! c->used)
-                continue;
-            auto& rt = *c->rt;
-            for (const auto& spec : rt.getGraph().nodes)
-                if (auto node = rt.getNode (spec.id))
-                {
-                    const auto* info = builtinNodeRegistry().find (spec.type);
-                    if ((info != nullptr && info->isUserEffect) || node->isBypassable())
-                        node->setSuspended (b);
-                }
+            const auto* info = builtinNodeRegistry().find (spec.type);
+            if ((info != nullptr && info->isUserEffect) || node->isBypassable())
+                node->setSuspended (b);
         }
 }
 
@@ -849,352 +855,82 @@ void AudioEngine::renderPreviewBlock()
     std::vector<float> l (n), r (n), ol (n), orr (n);
     const float* in[2] { l.data(), r.data() };
     float* out[2] { ol.data(), orr.data() };
-    for (const auto* slots : { &inSlots, &outSlots })
-        for (const auto& c : *slots)
-        {
-            if (c == nullptr || ! c->used || c->rt == nullptr)
-                continue;
-            auto& rt = *c->rt;
-            if (! rt.isPrepared())
-                rt.prepare (48000.0, n);
-            for (int i = 0; i < 4; ++i)   // fade-out + fade-in of a pending swap
-                rt.process (in, 2, out, 2, n);
-            rt.collectGarbage();
-        }
-}
-
-juce::String AudioEngine::setGraphVoice (const NodeGraph& voiceGraph)
-{
-    VoicePreset p;
-    p.graph = voiceGraph;
-    return applyPresetOn (editChannel(), p);
-}
-
-juce::String AudioEngine::setCustomGraph (const NodeGraph& g)
-{
-    return setCustomGraphOn (editChannel(), g);
-}
-
-juce::String AudioEngine::setCustomGraphOn (Channel& ch, const NodeGraph& g)
-{
-    const auto issues = GraphRules::check (g);
-    if (GraphRules::hasErrors (issues))
-        return juce::String (GraphRules::firstError (issues));
-    const auto error = ch.rt->setGraph (g);
-    if (! error.empty())
-        return juce::String (error);
-    ch.custom = ch.input || ! voice::isChainGraph (g);
-    if (ch.rt == &graph)
-        graphProblem.clear();
-    applyBypassToEffects();
-    channelGraphChanged (ch);
-    if (&ch == scratch.get())
-        pumpOffline();
-    lastGraphCheck = 0.0;   // persist on the next tick
-    return {};
-}
-
-std::vector<NodeSpec> AudioEngine::getVoiceEffects() const
-{
-    return voice::effects (editRt().snapshotGraph());
+    if (! graph.isPrepared())
+        graph.prepare (48000.0, n);
+    for (int i = 0; i < 4; ++i)   // fade-out + fade-in of a pending swap
+        graph.process (in, 2, out, 2, n);
+    graph.collectGarbage();
 }
 
 std::vector<NodeSpec> AudioEngine::getAdjustableNodes() const
 {
-    const auto g = editRt().snapshotGraph();
-    return isCustomGraph() ? voice::adjustableNodes (g) : voice::effects (g);
+    const auto flat = flattenSubgraphs (graph.snapshotGraph());
+    return flat ? voice::adjustableNodes (flat->graph) : std::vector<NodeSpec> {};
 }
 
-juce::String AudioEngine::setVoiceEffects (const std::vector<NodeSpec>& effects)
+juce::String AudioEngine::setCustomGraph (const NodeGraph& g)
 {
-    return setVoiceEffectsOn (editChannel(), effects);
-}
-
-juce::String AudioEngine::setVoiceEffectsOn (Channel& ch, const std::vector<NodeSpec>& effects)
-{
-    auto next = voice::buildGraph (effects);
-    if (ch.input)
-    {
-        // An input channel's chain has no soundboard (it reaches every output already).
-        next.connections.erase (std::remove_if (next.connections.begin(), next.connections.end(),
-                                                [] (const Connection& c) { return c.from.node == chain::soundboard || c.to.node == chain::soundboard; }),
-                                next.connections.end());
-        next.nodes.erase (std::remove_if (next.nodes.begin(), next.nodes.end(),
-                                          [] (const NodeSpec& n) { return n.id == chain::soundboard; }),
-                          next.nodes.end());
-    }
-    // Keep the live values of the fixed nodes (mixer faders, limiter); effects
-    // take exactly what the caller passed.
-    const auto live = ch.rt->snapshotGraph();
-    for (auto& node : next.nodes)
-        if (const auto* s = live.findNode (node.id);
-            s != nullptr && s->type == node.type
-            && std::none_of (effects.begin(), effects.end(), [&] (const NodeSpec& e) { return e.id == node.id; }))
-        {
-            node.params = s->params;
-            node.bypassed = s->bypassed;
-        }
-    const auto error = ch.rt->setGraph (next);
-    if (error.empty())
-    {
-        ch.custom = ch.input;
-        if (ch.rt == &graph)
-            graphProblem.clear();
-        channelGraphChanged (ch);
-        if (&ch == scratch.get())
-            pumpOffline();
-    }
-    applyBypassToEffects();
+    const auto issues = GraphRules::check (g);
+    if (GraphRules::hasErrors (issues))
+        return juce::String (GraphRules::firstError (issues));
+    if (const auto error = graph.setGraph (g); ! error.empty())
+        return juce::String (error);
+    graphProblem.clear();
+    graphChanged();
     lastGraphCheck = 0.0;   // persist on the next tick
-    return juce::String (error);
-}
-
-juce::String AudioEngine::applyPresetOn (Channel& ch, const VoicePreset& p)
-{
-    if (! p.isGraphVoice())
-        return setVoiceEffectsOn (ch, p.effects);
-    auto g = *p.graph;
-    const auto live = ch.rt->snapshotGraph();
-    for (auto& n : g.nodes)
-        if (n.type == "mixer" || n.type == "limiter")
-            if (const auto* s = live.findNode (n.id); s != nullptr && s->type == n.type)
-                n.params = s->params;
-    return setCustomGraphOn (ch, g);
-}
-
-//==============================================================================
-// Graphs (D31): standalone, autosaved, each channel runs one.
-
-AudioEngine::Channel& AudioEngine::ensureScratch()
-{
-    if (scratch == nullptr)
-    {
-        scratch = std::make_unique<Channel>();
-        scratch->id = scratchId;
-        scratch->name = "Not on a channel";
-        // No soundboard, action queue or audio tables: it is never heard and
-        // its nodes must never send actions.
-        scratch->own = std::make_unique<GraphRuntime> (builtinNodeRegistry(), NodeContext {});
-        scratch->rt = scratch->own.get();
-        scratch->rt->prepare (blockRate > 0.0 ? blockRate : 48000.0, blockCap > 0 ? blockCap : 512);
-        scratch->rt->setGraph (defaultChannelGraph (false));
-        pumpOffline();
-    }
-    return *scratch;
-}
-
-void AudioEngine::pumpOffline()
-{
-    // Message thread: the offline graph is never processed by the audio
-    // thread; a few silent blocks complete its plan swap.
-    if (scratch == nullptr)
-        return;
-    auto& rt = *scratch->rt;
-    const int n = 256;
-    std::vector<float> l ((size_t) n), r ((size_t) n), ol ((size_t) n), orr ((size_t) n);
-    const float* in[2] { l.data(), r.data() };
-    float* out[2] { ol.data(), orr.data() };
-    for (int i = 0; i < 4; ++i)
-        rt.process (in, 2, out, 2, n);
-    rt.collectGarbage();
-}
-
-juce::String AudioEngine::graphJson (const Channel& ch) const
-{
-    auto g = ch.rt->snapshotGraph();
-    if (auto* m = g.findNode (chain::mixer))
-        m->params.erase ("mic_mute");   // the Mute switch, not part of the graph
-    return juce::JSON::toString (g.toVar(), true);
-}
-
-juce::String AudioEngine::entryJson (const VoicePreset& p)
-{
-    if (p.isGraphVoice())
-        return juce::JSON::toString (p.graph->toVar(), true);
-    return juce::JSON::toString (voice::buildGraph (p.effects).toVar(), true);
-}
-
-void AudioEngine::baseline (Channel& ch)
-{
-    ch.autosaved = graphJson (ch);
-    if (const auto* p = library.find (ch.libraryVoice))
-        ch.followed = entryJson (*p);
-}
-
-std::string AudioEngine::autosaveEdited()
-{
-    auto& c = editChannel();
-    const auto json = graphJson (c);
-    if (json == c.autosaved)
-        return c.libraryVoice;
-    const auto snap = c.rt->snapshotGraph();
-    const auto* p = library.find (c.libraryVoice);
-    if (p == nullptr && json == juce::JSON::toString (defaultChannelGraph (c.input).toVar(), true))
-    {
-        c.autosaved = json;   // a plain new channel: nothing worth saving
-        return {};
-    }
-    const bool asGraph = c.custom || c.input || (p != nullptr && p->isGraphVoice());
-    std::string id;
-    if (p != nullptr && ! p->builtin)
-    {
-        id = p->id;
-        if (! (asGraph ? library.updateGraphVoice (id, snap) : library.updateVoice (id, voice::effects (snap))))
-            return c.libraryVoice;   // invalid right now: retried on the next change
-    }
-    else
-    {
-        // A starter is a read-only template, and an unsaved graph has no
-        // entry yet: the changes become a new user graph.
-        const auto name = p != nullptr ? "My " + p->name
-                        : c.slot == 0 && ! c.input && &c != scratch.get() ? juce::String ("My voice")
-                                                                          : c.name + " graph";
-        id = asGraph ? library.addGraphVoice (name, snap) : library.addChainVoice (name, voice::effects (snap));
-        if (id.empty())
-        {
-            c.autosaved = json;   // library full (shown in the editor); don't retry every second
-            autosaveNote = "My Library is full: your changes couldn't be saved. Delete some graphs to make room.";
-            ++autosaveNotes;
-            return {};
-        }
-        const auto* added = library.find (id);
-        autosaveNote = (p != nullptr ? "\"" + p->name + "\" is a starter graph: your changes were saved as \""
-                                     : juce::String ("Saved as \""))
-                     + (added != nullptr ? added->name : juce::String()) + "\" in My Library.";
-        ++autosaveNotes;
-        c.libraryVoice = id;
-        library.setActiveId (id);
-        ++channelsChange;
-    }
-    c.autosaved = json;
-    if (const auto* now = library.find (id))
-        c.followed = entryJson (*now);
-    return id;
-}
-
-void AudioEngine::followLibrary()
-{
-    // Other channels running the edited graph pick up its saved changes.
-    if (library.getChangeCounter() == followedLibraryChange)
-        return;
-    followedLibraryChange = library.getChangeCounter();
-    auto& edit = editChannel();
-    for (const auto* slots : { &inSlots, &outSlots })
-        for (const auto& c : *slots)
-        {
-            if (c == nullptr || ! c->used || c.get() == &edit)
-                continue;
-            const auto* p = library.find (c->libraryVoice);
-            if (p == nullptr || p->builtin)
-                continue;
-            const auto json = entryJson (*p);
-            if (json == c->followed)
-                continue;
-            c->followed = json;
-            const auto preset = *p;
-            applyPresetOn (*c, preset);
-        }
-}
-
-juce::String AudioEngine::editGraph (const std::string& graphId)
-{
-    if (graphId == getEditGraph() && ! graphId.empty())
-        return {};
-    const auto* p = library.find (graphId);
-    if (p == nullptr)
-        return "That graph is no longer in My Library.";
-    autosaveEdited();
-    // Live on a channel that runs it (the edited channel first).
-    if (editChannel().libraryVoice == graphId && editId != scratchId)
-        return {};
-    for (const auto* slots : { &outSlots, &inSlots })
-        for (const auto& c : *slots)
-            if (c != nullptr && c->used && c->libraryVoice == graphId)
-            {
-                setEditChannel (c->id);
-                return {};
-            }
-    // Offline.
-    const auto preset = *p;
-    auto& s = ensureScratch();
-    const auto error = applyPresetOn (s, preset);
-    if (error.isNotEmpty())
-        return error;
-    s.libraryVoice = graphId;
-    editId = scratchId;
-    library.setActiveId (graphId);
-    baseline (s);
-    ++channelsChange;
     return {};
 }
 
-std::vector<std::string> AudioEngine::getChannelsUsing (const std::string& graphId) const
+bool AudioEngine::applyGraphEdit (const NodeGraph& g)
 {
-    std::vector<std::string> out;
-    if (graphId.empty())
-        return out;
-    for (const auto* slots : { &inSlots, &outSlots })
-        for (const auto& c : *slots)
-            if (c != nullptr && c->used && c->libraryVoice == graphId)
-                out.push_back (c->id);
-    return out;
+    return setCustomGraph (g).isEmpty();
 }
 
-juce::String AudioEngine::assignGraph (const std::string& channelId, const std::string& graphId)
+void AudioEngine::graphChanged()
 {
-    auto* c = findChannel (channelId);
-    if (c == nullptr)
-        return "That channel no longer exists.";
-    if (library.find (graphId) == nullptr)
-        return "That graph is no longer in My Library.";
-    autosaveEdited();
-    const auto* p = library.find (graphId);   // autosave may have added an entry
+    // After any change to the main graph: bypass state for new nodes, the
+    // soundboard fallback, the mic mute, which apps are recorded.
+    applyBypassToEffects();
+    bool sb = false;
+    for (const auto& n : graph.getFlatGraph().nodes)
+        sb = sb || n.type == "soundboard_source";
+    soundboardInGraphs.store (sb, std::memory_order_relaxed);
+    ++channelsChange;
+    if (started)
+        updateTaps();   // an app channel that no longer reaches an output gives its apps back
+}
+
+juce::String AudioEngine::applyLibraryVoice (const std::string& id)
+{
+    const auto* p = library.find (id);
     if (p == nullptr)
         return "That graph is no longer in My Library.";
-    const auto preset = *p;
-    const auto error = applyPresetOn (*c, preset);
-    if (error.isNotEmpty())
+    auto g = graph.snapshotGraph();
+    const auto standalone = p->isGraphVoice() ? *p->graph : voice::buildGraph (p->effects);
+    if (! maingraph::setVoice (g, standalone, p->name.toStdString()))
+        return "The Voice node isn't a subgraph.";
+    if (const auto error = setCustomGraph (g); error.isNotEmpty())
         return error;
-    c->libraryVoice = graphId;
-    baseline (*c);
-    if (editId == scratchId && scratch != nullptr && scratch->libraryVoice == graphId)
-        setEditChannel (channelId);   // the graph being edited offline now runs: edit it live
-    else if (c == &editChannel())
-        library.setActiveId (graphId);
-    ++channelsChange;
-    return {};
-}
-
-std::string AudioEngine::saveEditedGraph()
-{
-    return autosaveEdited();
-}
-
-std::string AudioEngine::saveEditedGraphAs (const juce::String& name)
-{
-    auto& c = editChannel();
-    const auto snap = c.rt->snapshotGraph();
-    const auto* p = library.find (c.libraryVoice);
-    const bool asGraph = c.custom || c.input || (p != nullptr && p->isGraphVoice());
-    const auto id = asGraph ? library.addGraphVoice (name, snap) : library.addChainVoice (name, voice::effects (snap));
-    if (id.empty())
-        return {};
-    // The original keeps what it had saved; the live graph is the copy now.
-    c.libraryVoice = id;
     library.setActiveId (id);
-    baseline (c);
-    ++channelsChange;
-    return id;
+    return {};
 }
 
-std::string AudioEngine::createGraph (const juce::String& name, const NodeGraph& g)
+juce::String AudioEngine::getVoiceName() const
 {
-    const auto id = library.addGraphVoice (name, g);
-    if (id.empty())
+    const auto& g = graph.getGraph();
+    if (const auto* n = g.findNode (maingraph::voiceNodeId); n != nullptr && n->type == "subgraph")
+        if (auto it = n->props.find ("def"); it != n->props.end())
+            if (const auto* d = g.findSubgraph (it->second))
+                return juce::String (d->name);
+    return {};
+}
+
+std::string AudioEngine::saveSubgraphToLibrary (const std::string& defId, const juce::String& name)
+{
+    const auto snap = graph.snapshotGraph();
+    if (snap.findSubgraph (defId) == nullptr)
         return {};
-    if (editGraph (id).isNotEmpty())
-        return {};
-    return id;
+    return library.addGraphVoice (name, maingraph::definitionAsGraph (snap, defId));
 }
 
 void AudioEngine::saveGraphIfChanged (double now)
@@ -1208,6 +944,13 @@ void AudioEngine::saveGraphIfChanged (double now)
     if (json != lastSavedGraph && GraphPersistence::save (graphFile, snapshot))
         lastSavedGraph = json;
     saveChannelsIfChanged (false);
+}
+
+void AudioEngine::saveNow()
+{
+    lastGraphCheck = -1.0e9;
+    saveGraphIfChanged (nowSeconds());
+    saveSoundboardIfChanged (false);
 }
 
 void AudioEngine::saveSoundboardIfChanged (bool force)
@@ -1408,8 +1151,7 @@ juce::String AudioEngine::runHotkeyAction (const hotkeys::Binding& b)
     }
     else if (a == "voice" || a == "next_voice" || a == "prev_voice")
     {
-        // Voice hotkeys (and triggers) change the MAIN output's voice, whichever
-        // channel the editor shows.
+        // Voice hotkeys (and triggers) switch the main graph's Voice subgraph (D38).
         std::string id = b.target;
         if (a != "voice")
         {
@@ -1418,22 +1160,18 @@ juce::String AudioEngine::runHotkeyAction (const hotkeys::Binding& b)
             {
                 int index = -1;
                 for (int i = 0; i < (int) all.size(); ++i)
-                    if (all[(size_t) i]->id == outSlots[0]->libraryVoice)
+                    if (all[(size_t) i]->id == library.getActiveId())
                         index = i;
                 const int n = (int) all.size();
                 index = a == "next_voice" ? (index + 1) % n : (index <= 0 ? n - 1 : index - 1);
                 id = all[(size_t) index]->id;
             }
         }
-        juce::String kept;
-        const auto before = library.getUserVoices().size();
-        const auto error = id.empty() ? juce::String ("My Library is empty.") : assignGraph ("out_1", id);
-        if (library.getUserVoices().size() > before && ! library.getUserVoices().empty())
-            kept = library.getUserVoices().back().name;   // autosave kept unsaved changes as a new graph
+        const auto error = id.empty() ? juce::String ("My Library is empty.") : applyLibraryVoice (id);
         if (error.isNotEmpty())
             what = "Couldn't load the voice: " + error;
         else if (const auto* p = library.find (id))
-            what = "Voice: " + p->name + (kept.isNotEmpty() ? " (your changes were saved as \"" + kept + "\")" : juce::String());
+            what = "Voice: " + p->name;
     }
     if (onHotkeyAction)
         onHotkeyAction (b, what);
@@ -1513,26 +1251,6 @@ juce::String AudioEngine::runTriggerAction (const AppAction& a)
     return {};
 }
 
-bool AudioEngine::isVoiceModified() const
-{
-    // Edits are autosaved (D31): "modified" only until the next save.
-    auto& c = editChannel();
-    return graphJson (c) != c.autosaved;
-}
-
-juce::String AudioEngine::applyLibraryVoice (const std::string& id, juce::String* keptAs)
-{
-    if (library.find (id) == nullptr)
-        return "That voice is no longer in My Library.";
-    const auto before = library.getUserVoices().size();
-    const auto saved = autosaveEdited();
-    if (keptAs != nullptr && library.getUserVoices().size() > before)
-        if (const auto* v = library.find (saved))
-            *keptAs = v->name;
-    const auto target = editId == scratchId ? std::string ("out_1") : editId;
-    return assignGraph (target, id);
-}
-
 void AudioEngine::setMonitorSettings (const MonitorSettings& s)
 {
     MonitorSettings clean = s;
@@ -1569,12 +1287,6 @@ void AudioEngine::tick()
     }
     mark ("hotkeys and triggers");
     const double now = nowSeconds();
-    if (started && now - lastAutosave >= 1.0)
-    {
-        lastAutosave = now;
-        autosaveEdited();   // D31: every edit is saved into My Library
-        followLibrary();
-    }
     saveGraphIfChanged (now);
     if (now - lastGraphCheck < 0.05)   // same once-a-second cadence as the graph
         saveSoundboardIfChanged (false);
@@ -1810,10 +1522,7 @@ void AudioEngine::setMuted (bool shouldMute)
 void AudioEngine::applyMute (bool shouldMute)
 {
     muted = shouldMute;
-    for (const auto& c : outSlots)   // every output channel's voice
-        if (c != nullptr && c->used && c->rt != nullptr)
-            if (auto mixer = c->rt->getNode (chain::mixer))
-                mixer->setParameter ("mic_mute", shouldMute ? 1.0f : 0.0f);
+    sources[0]->mute.store (shouldMute, std::memory_order_relaxed);   // the microphone channel, before the graph (D38)
 }
 
 void AudioEngine::changeListenerCallback (juce::ChangeBroadcaster*)
@@ -1944,7 +1653,7 @@ juce::String AudioEngine::getDiagnostics() const
       << juce::String (juce::roundToInt (overload.getAverage() * 100.0)) << "%, "
       << (s.overload == OverloadPolicy::State::overloaded ? "OVERLOADED" : s.overload == OverloadPolicy::State::high ? "high" : "ok")
       << ", overload events " << overload.getOverloadEvents() << ")\n"
-      << "Graph: " << (outSlots[0]->custom ? "custom" : "chain") << ", " << (int) graph.getGraph().nodes.size() << " nodes, "
+      << "Main graph: " << (int) graph.getGraph().nodes.size() << " nodes (" << (int) graph.getFlatGraph().nodes.size() << " with subgraphs), voice \"" << getVoiceName() << "\", "
       << (graph.getPlan() != nullptr ? graph.getPlan()->getNumAlignedConnections() : 0) << " aligned connections, "
       << "plan swaps " << graph.getEngine().getSwapCount() << ", muted (NaN) blocks " << s.mutedBlocks << ", trigger actions dropped " << getDroppedTriggerActions()
       << (graphProblem.isNotEmpty() ? ", FAIL-SAFE: " + graphProblem : juce::String()) << "\n"
@@ -2000,40 +1709,29 @@ juce::String AudioEngine::getDiagnostics() const
 }
 
 //==============================================================================
-// Channels (D30)
+// Channels and outputs (D38)
 
 NodeContext AudioEngine::channelContext()
 {
-    return NodeContext { &soundboard, &actionQueue, &sbMix, &inputTable };
+    return NodeContext { &soundboard, &actionQueue, &sbMix, &inputTable, &outputTable };
 }
 
-NodeGraph AudioEngine::defaultChannelGraph (bool input)
+std::vector<AudioEngine::Channel*> AudioEngine::allSlots() const
 {
-    if (! input)
-        return voice::buildGraph ({});
-    NodeGraph g;
-    g.addNode (chain::mic, "input", 0.0f, 0.0f);
-    g.addNode (chain::out, "output", 2.0f, 0.0f);
-    g.connect (chain::mic, 0, chain::out, 0);
-    return g;
+    std::vector<Channel*> all;
+    for (const auto& c : sources)
+        all.push_back (c.get());
+    for (const auto& c : outputs)
+        all.push_back (c.get());
+    return all;
 }
 
 AudioEngine::Channel* AudioEngine::findChannel (const std::string& id) const
 {
-    for (const auto* slots : { &inSlots, &outSlots })
-        for (const auto& c : *slots)
-            if (c != nullptr && c->used && c->id == id)
-                return c.get();
+    for (auto* c : allSlots())
+            if (c->used && c->id == id)
+                return c;
     return nullptr;
-}
-
-AudioEngine::Channel& AudioEngine::editChannel() const
-{
-    if (editId == scratchId && scratch != nullptr)
-        return *scratch;
-    if (auto* c = findChannel (editId))
-        return *c;
-    return *outSlots[0];
 }
 
 void AudioEngine::prepareChannel (Channel& c)
@@ -2041,14 +1739,10 @@ void AudioEngine::prepareChannel (Channel& c)
     // The audio thread doesn't run this channel (inactive or stopped device).
     if (blockCap <= 0)
         return;
-    if (c.rt != nullptr && c.rt != &graph)
-        c.rt->prepare (blockRate, blockCap);
-    for (auto* v : { &c.l, &c.r, &c.rawL, &c.rawR })
-        v->assign ((size_t) blockCap, 0.0f);
+    c.l.assign ((size_t) blockCap, 0.0f);
+    c.r.assign ((size_t) blockCap, 0.0f);
     c.buf[0] = c.l.data();
     c.buf[1] = c.r.data();
-    c.raw[0] = c.rawL.data();
-    c.raw[1] = c.rawR.data();
 }
 
 void AudioEngine::prepareRuntimes (double rate, int cap)
@@ -2059,14 +1753,8 @@ void AudioEngine::prepareRuntimes (double rate, int cap)
     sbL.assign ((size_t) blockCap, 0.0f);
     sbR.assign ((size_t) blockCap, 0.0f);
     graph.prepare (rate, blockCap);
-    if (scratch != nullptr)
-    {
-        scratch->rt->prepare (rate, blockCap);
-        pumpOffline();
-    }
-    for (const auto* slots : { &inSlots, &outSlots })
-        for (const auto& c : *slots)
-            if (c != nullptr && c->used)
+    for (auto* c : allSlots())
+            if (c->used)
             {
                 prepareChannel (*c);
                 c->active.store (true, std::memory_order_release);
@@ -2090,57 +1778,26 @@ void AudioEngine::waitForAudioBlock()
         juce::Thread::sleep (1);
 }
 
-void AudioEngine::channelGraphChanged (Channel& c)
-{
-    if (c.input)
-    {
-        // A plain Microphone -> Output graph is skipped (bit-exact, no work).
-        const auto& g = c.rt->getFlatGraph();
-        bool plain = g.nodes.size() == 2 && g.connections.size() == 1;
-        for (const auto& n : g.nodes)
-            plain = plain && (n.type == "output" || (n.type == "input" && n.props.count ("channel") == 0));
-        c.passthrough.store (plain, std::memory_order_relaxed);
-    }
-    bool sb = false;
-    for (const auto& o : outSlots)
-        if (o != nullptr && o->used)
-            for (const auto& n : o->rt->getFlatGraph().nodes)
-                sb = sb || n.type == "soundboard_source";
-    soundboardInGraphs.store (sb, std::memory_order_relaxed);
-    if (! c.input)
-        if (auto mixer = c.rt->getNode (chain::mixer))
-            mixer->setParameter ("mic_mute", muted ? 1.0f : 0.0f);
-    ++channelsChange;
-}
-
 std::vector<AudioEngine::ChannelInfo> AudioEngine::getChannels() const
 {
     std::vector<ChannelInfo> out;
-    for (const auto* slots : { &inSlots, &outSlots })
-        for (const auto& c : *slots)
+    const auto& g = graph.getGraph();
+    for (auto* c : allSlots())
         {
             if (c == nullptr || ! c->used)
                 continue;
             ChannelInfo i;
             i.id = c->id;
             i.name = c->name;
-            i.input = c->input;
-            i.main = c->slot == 0;
-            i.device = c->slot == 0 ? (c->input ? activeInput : activeOutput) : c->device;
-            i.custom = c->custom;
-            i.graphId = c->libraryVoice;
-            if (const auto* v = library.find (c->libraryVoice))
-                i.graphName = v->name;
-            i.master = c->master;
+            i.kind = c->kind;
+            i.main = c->slot == 0 && c->kind != ChannelKind::apps;
+            i.master = c->id == masterId;
+            i.device = ! i.main ? c->device : c->kind == ChannelKind::input ? activeInput : activeOutput;
             i.gainDb = c->gainDb.load();
-            i.muted = c->slot == 0 && c->input ? muted : c->mute.load();
-            if (c->input)
-                for (int k = 0; k < kMaxChannels; ++k)
-                    if ((c->sendMask.load() >> k) & 1u)
-                        if (outSlots[(size_t) k]->used)
-                            i.sends.push_back (outSlots[(size_t) k]->id);
-            i.latencySamples = c->input && c->passthrough.load() ? 0 : c->rt->getLatencySamples();
-            if (c->slot == 0)
+            i.muted = c->mute.load();
+            if (c->kind != ChannelKind::output)
+                i.routes = maingraph::routesFrom (g, c->id);
+            if (i.main)
             {
                 i.running = isDeviceRunning();
                 i.status = i.running ? juce::String ("Main device (Settings > Audio)") : juce::String ("The main device isn't running");
@@ -2152,8 +1809,8 @@ std::vector<AudioEngine::ChannelInfo> AudioEngine::getChannels() const
                 i.bridgeMs = st.bridgeMs;
                 i.status = i.running ? "Running, +" + juce::String (st.bridgeMs, 1) + " ms clock bridge"
                          : st.state == MonitorOutput::State::sameAsMain ? juce::String ("This is the main output's device: pick another one.")
-                         : st.state == MonitorOutput::State::notChosen ? juce::String ("Choose an output device for this channel.")
-                         : st.message.replace ("monitor", "channel").replace ("Monitor", "Channel");
+                         : st.state == MonitorOutput::State::notChosen ? juce::String ("Choose an output device.")
+                         : st.message.replace ("monitor", "output").replace ("Monitor", "Output");
             }
             else if (c->capture != nullptr)
             {
@@ -2161,6 +1818,14 @@ std::vector<AudioEngine::ChannelInfo> AudioEngine::getChannels() const
                 i.running = st.state == ChannelInput::State::running;
                 i.bridgeMs = st.bridgeMs;
                 i.status = i.running ? "Running, +" + juce::String (st.bridgeMs, 1) + " ms clock bridge" : st.message;
+            }
+            else if (c->kind == ChannelKind::apps)
+            {
+                i.running = runApps && apps::isCaptureSupported();
+                i.status = ! apps::isCaptureSupported() ? juce::String ("Recording apps needs Windows 10 version 2004 or later.")
+                         : ! runApps ? juce::String ("Apps play normally: \"Run apps through VoiceChanger\" is off in Settings.")
+                         : i.routes.empty() ? juce::String ("Not connected to an output: these apps play normally through Windows.")
+                                            : juce::String();
             }
             out.push_back (std::move (i));
         }
@@ -2173,102 +1838,118 @@ juce::String AudioEngine::getChannelName (const std::string& id) const
     return c != nullptr ? c->name : juce::String();
 }
 
-bool AudioEngine::setEditChannel (const std::string& id)
+AudioEngine::Channel& AudioEngine::openSource (int k, ChannelKind kind, const juce::String& name)
 {
-    auto* next = findChannel (id);
-    if (next == nullptr)
-        return false;
-    if (id == editId)
-        return true;
-    autosaveEdited();   // every edit is kept before switching (D31)
-    editId = id;
-    library.setActiveId (next->libraryVoice);
-    baseline (*next);
-    ++channelsChange;
-    return true;
-}
-
-std::string AudioEngine::addChannel (bool input, const juce::String& name)
-{
-    auto& slots = input ? inSlots : outSlots;
-    for (int k = 1; k < (input ? kMaxChannels : masterSlot); ++k)
-        if (! slots[(size_t) k]->used)
-            return openSlot (input, k, name).id;
-    return {};
-}
-
-AudioEngine::Channel& AudioEngine::openSlot (bool input, int k, const juce::String& name)
-{
-    auto& c = input ? *inSlots[(size_t) k] : *outSlots[(size_t) k];
+    auto& c = *sources[(size_t) k];
     if (c.used)
         return c;
-    if (c.own == nullptr)
-        c.own = std::make_unique<GraphRuntime> (builtinNodeRegistry(), channelContext());
-    c.rt = c.own.get();
+    c.kind = kind;
     c.name = name.trim().isNotEmpty() ? name.trim().substring (0, 40)
-                                      : juce::String (input ? "Input " : "Output ") + juce::String (k + 1);
+           : kind == ChannelKind::input ? "Input " + juce::String (k + 1)
+                                        : "Apps " + juce::String (k - InputChannelTable::kMasterSlot + 1);
     c.device = {};
-    c.libraryVoice = {};
-    c.rt->setGraph (defaultChannelGraph (input || c.master));   // Master: its apps straight through
-    c.custom = input || c.master;
+    if (kind == ChannelKind::input)
+    {
+        if (c.bridge == nullptr)
+            c.bridge = std::make_unique<MonitorBridge>();
+        c.capture = std::make_unique<ChannelInput> (*c.bridge, channelDeviceTypes);
+        if (auto* d = isDeviceRunning() ? deviceManager.getCurrentAudioDevice() : nullptr)
+            c.bridge->prepareConsumer (d->getCurrentSampleRate(), d->getCurrentBufferSizeSamples());
+    }
+    prepareChannel (c);
+    c.used = true;
+    c.active.store (blockCap > 0, std::memory_order_release);   // else: when the device starts
+    ++channelsChange;
+    return c;
+}
+
+AudioEngine::Channel& AudioEngine::openOutput (int k, const juce::String& name)
+{
+    auto& c = *outputs[(size_t) k];
+    if (c.used)
+        return c;
+    c.name = name.trim().isNotEmpty() ? name.trim().substring (0, 40) : "Output " + juce::String (k + 1);
+    c.device = {};
     if (c.bridge == nullptr)
         c.bridge = std::make_unique<MonitorBridge>();
-    if (input)
+    c.output = std::make_unique<MonitorOutput> (*c.bridge, channelDeviceTypes);
+    c.output->setPreference ({ true, {}, 0.0f });
+    if (auto* d = isDeviceRunning() ? deviceManager.getCurrentAudioDevice() : nullptr)
+        c.bridge->setProducerFormat (d->getCurrentSampleRate(), d->getCurrentBufferSizeSamples());
+    prepareChannel (c);
+    c.used = true;
+    c.active.store (blockCap > 0, std::memory_order_release);
+    ++channelsChange;
+    return c;
+}
+
+void AudioEngine::closeChannel (Channel& c)
+{
+    c.active.store (false, std::memory_order_release);
+    waitForAudioBlock();
+    if (c.output != nullptr)
+        c.output->close();
+    if (c.capture != nullptr)
+        c.capture->close();
+    c.output.reset();
+    c.capture.reset();
+    if (c.bridge != nullptr && c.kind == ChannelKind::input)
+        c.bridge->stopConsumer();
+    c.gainDb.store (0.0f);
+    c.mute.store (false);
+    c.appliedGain = 1.0f;
+    c.device = {};
+    c.used = false;
+    ++channelsChange;
+}
+
+std::string AudioEngine::addChannel (ChannelKind kind, const juce::String& name)
+{
+    Channel* added = nullptr;
+    if (kind == ChannelKind::output)
     {
-        c.capture = std::make_unique<ChannelInput> (*c.bridge, channelDeviceTypes);
+        for (int k = 1; k < kMaxOutputs && added == nullptr; ++k)
+            if (! outputs[(size_t) k]->used)
+                added = &openOutput (k, name);
     }
     else
     {
-        c.output = std::make_unique<MonitorOutput> (*c.bridge, channelDeviceTypes);
-        c.output->setPreference ({ ! c.master || takeOver, {}, 0.0f });   // Master plays only while it takes over
+        const int from = kind == ChannelKind::input ? 1 : InputChannelTable::kMasterSlot + 1;
+        const int to = kind == ChannelKind::input ? kMaxInputs : kMaxSources;
+        for (int k = from; k < to && added == nullptr; ++k)
+            if (! sources[(size_t) k]->used)
+                added = &openSource (k, kind, name);
     }
-    prepareChannel (c);
-    if (auto* d = isDeviceRunning() ? deviceManager.getCurrentAudioDevice() : nullptr)
+    if (added == nullptr)
+        return {};
+    auto g = graph.snapshotGraph();
+    if (kind == ChannelKind::apps)
     {
-        if (input)
-            c.bridge->prepareConsumer (d->getCurrentSampleRate(), d->getCurrentBufferSizeSamples());
-        else
-            c.bridge->setProducerFormat (d->getCurrentSampleRate(), d->getCurrentBufferSizeSamples());
+        // Heard where Master is heard, so moving an app here doesn't silence it.
+        const auto masterRoutes = maingraph::routesFrom (g, masterId);
+        for (const auto& r : masterRoutes)
+            maingraph::setDirectRoute (g, added->id, r.output, true);
+        if (masterRoutes.empty())
+            maingraph::addChannelNode (g, added->id);
     }
-    c.used = true;
-    applyBypassToEffects();
-    channelGraphChanged (c);
-    c.active.store (blockCap > 0, std::memory_order_release);   // else: when the device starts
-    return c;
+    else
+        maingraph::addChannelNode (g, added->id);
+    applyGraphEdit (g);
+    return added->id;
 }
 
 bool AudioEngine::removeChannel (const std::string& id)
 {
     auto* c = findChannel (id);
-    if (c == nullptr || c->slot == 0 || c->master)
+    if (c == nullptr || id == "in_1" || id == "out_1" || id == masterId)
         return false;
-    c->active.store (false, std::memory_order_release);
-    waitForAudioBlock();
-    c->sendMask.store (0);
-    c->gainDb.store (0.0f);
-    c->mute.store (false);
-    c->appliedGain = 1.0f;
-    for (auto& route : appRoutes)   // its apps go back to Master
-        if (route.channel == id)
-            route.channel.clear();
-    appRoutes.erase (std::remove_if (appRoutes.begin(), appRoutes.end(), [] (const AppRoute& r) { return r.channel.empty(); }),
-                     appRoutes.end());
-    if (! c->input)
-        for (auto& in : inSlots)
-            in->sendMask.store (in->sendMask.load() & ~(1u << c->slot));
-    if (c->output != nullptr)
-        c->output->close();
-    if (c->capture != nullptr)
-        c->capture->close();
-    c->output.reset();
-    c->capture.reset();
-    if (c->bridge != nullptr && c->input)
-        c->bridge->stopConsumer();
-    c->used = false;
-    c->rt->setGraph (defaultChannelGraph (c->input));   // frees the old nodes (worker threads, buffers)
-    if (editId == id)
-        setEditChannel ("out_1");
-    channelGraphChanged (*outSlots[0]);
+    appRoutes.erase (std::remove_if (appRoutes.begin(), appRoutes.end(), [&id] (const AppRoute& r) { return r.channel == id; }),
+                     appRoutes.end());   // its apps go back to Master
+    closeChannel (*c);
+    auto g = graph.snapshotGraph();
+    maingraph::removeChannelNodes (g, id);
+    applyGraphEdit (g);
+    ++appsChange;
     updateTaps();
     return true;
 }
@@ -2286,28 +1967,27 @@ bool AudioEngine::renameChannel (const std::string& id, const juce::String& name
 bool AudioEngine::setChannelDevice (const std::string& id, const juce::String& device)
 {
     auto* c = findChannel (id);
-    if (c == nullptr || c->slot == 0)
+    if (c == nullptr || c->slot == 0 || c->kind == ChannelKind::apps)
         return false;
     c->device = device;
     if (c->output != nullptr)
-        c->output->setPreference ({ ! c->master || takeOver, device, 0.0f });
+        c->output->setPreference ({ true, device, 0.0f });
     if (c->capture != nullptr)
         c->capture->setDevice (device);
     ++channelsChange;
     return true;
 }
 
-bool AudioEngine::setChannelSend (const std::string& inputId, const std::string& outputId, bool on)
+bool AudioEngine::setRoute (const std::string& sourceId, const std::string& outputId, bool on)
 {
-    auto* in = findChannel (inputId);
-    auto* out = findChannel (outputId);
-    if (in == nullptr || out == nullptr || ! in->input || out->input || out->master)
+    const auto* src = findChannel (sourceId);
+    const auto* dst = findChannel (outputId);
+    if (src == nullptr || dst == nullptr || src->kind == ChannelKind::output || dst->kind != ChannelKind::output)
         return false;
-    const auto bit = 1u << out->slot;
-    const auto mask = in->sendMask.load();
-    in->sendMask.store (on ? (mask | bit) : (mask & ~bit), std::memory_order_relaxed);
-    ++channelsChange;
-    return true;
+    auto g = graph.snapshotGraph();
+    if (! maingraph::setDirectRoute (g, sourceId, outputId, on))
+        return false;
+    return applyGraphEdit (g);
 }
 
 bool AudioEngine::setChannelGain (const std::string& id, float db)
@@ -2324,7 +2004,7 @@ bool AudioEngine::setChannelMute (const std::string& id, bool mute)
     auto* c = findChannel (id);
     if (c == nullptr)
         return false;
-    if (c->input && c->slot == 0)
+    if (id == "in_1")
         setMuted (mute);
     else
         c->mute.store (mute, std::memory_order_relaxed);
@@ -2340,42 +2020,48 @@ StereoLevelMeter* AudioEngine::getChannelMeter (const std::string& id)
 
 juce::StringArray AudioEngine::getChannelDevices (bool input)
 {
-    for (int k = 1; k < kMaxChannels; ++k)
+    for (auto* c : allSlots())
     {
-        auto& c = input ? *inSlots[(size_t) k] : *outSlots[(size_t) k];
-        if (input && c.capture != nullptr)
-            return c.capture->getAvailableDevices();
-        if (! input && c.output != nullptr)
-            return c.output->getAvailableDevices();
+        if (input && c->capture != nullptr)
+            return c->capture->getAvailableDevices();
+        if (! input && c->output != nullptr)
+            return c->output->getAvailableDevices();
     }
     if (! input)
         return monitor->getAvailableDevices();
-    MonitorBridge scratch;
-    ChannelInput probe (scratch, channelDeviceTypes);
+    MonitorBridge probeBridge;
+    ChannelInput probe (probeBridge, channelDeviceTypes);
     return probe.getAvailableDevices();
+}
+
+juce::String AudioEngine::defaultAppsDevice()
+{
+    // A real device for the apps: not the main output (often the virtual
+    // cable), not another virtual cable, not used by another output.
+    for (const auto& d : getChannelDevices (false))
+    {
+        if (d == activeOutput || DeviceModePolicy::looksLikeVirtualCable (d.toStdString()))
+            continue;
+        const bool taken = std::any_of (outputs.begin(), outputs.end(), [&d] (const auto& c) { return c->used && c->device == d; });
+        if (! taken)
+            return d;
+    }
+    return {};
 }
 
 void AudioEngine::tickChannels (double now)
 {
+    graph.collectGarbage();
     auto* device = isDeviceRunning() ? deviceManager.getCurrentAudioDevice() : nullptr;
     const double rate = device != nullptr ? device->getCurrentSampleRate() : 0.0;
     const double inMs = device != nullptr && rate > 0.0 ? device->getInputLatencyInSamples() * 1000.0 / rate : 0.0;
-    for (int k = 0; k < kMaxChannels; ++k)
-    {
-        if (auto& in = *inSlots[(size_t) k]; in.used)
-        {
-            in.rt->collectGarbage();
-            if (in.capture != nullptr)
-                in.capture->tick (now, device != nullptr ? activeInput : juce::String(), rate);
-        }
-        if (auto& out = *outSlots[(size_t) k]; out.used && k > 0)
-        {
-            out.rt->collectGarbage();
-            const double appMs = rate > 0.0 ? out.rt->getLatencySamples() * 1000.0 / rate : 0.0;
-            if (out.output != nullptr)
-                out.output->tick (now, device != nullptr ? activeOutput : juce::String(), rate, inMs, appMs);
-        }
-    }
+    const double appMs = rate > 0.0 ? graph.getLatencySamples() * 1000.0 / rate : 0.0;
+    for (auto& c : sources)
+        if (c->used && c->capture != nullptr)
+            c->capture->tick (now, device != nullptr ? activeInput : juce::String(), rate);
+    for (auto& c : outputs)
+        if (c->used && c->output != nullptr)
+            c->output->tick (now, device != nullptr ? activeOutput : juce::String(), rate, inMs, appMs);
     for (auto& t : taps)
         if (t->used && t->input != nullptr)
             t->input->tick (now, device != nullptr ? activeInput : juce::String(), rate);
@@ -2383,40 +2069,28 @@ void AudioEngine::tickChannels (double now)
         rescanApps();
 }
 
+//==============================================================================
+// channels.json (schema 2, D38)
+
 juce::var AudioEngine::channelsToVar() const
 {
     auto* root = new juce::DynamicObject();
-    root->setProperty ("schemaVersion", 1);
-    root->setProperty ("edit", juce::String (editId == scratchId ? std::string ("out_1") : editId));
+    root->setProperty ("schemaVersion", 2);
+    root->setProperty ("runApps", runApps);
     juce::Array<juce::var> list;
-    for (const auto* slots : { &inSlots, &outSlots })
-        for (const auto& c : *slots)
+    for (auto* c : allSlots())
         {
             if (c == nullptr || ! c->used)
                 continue;
             auto* o = new juce::DynamicObject();
             o->setProperty ("id", juce::String (c->id));
             o->setProperty ("name", c->name);
-            const auto& voiceId = c->libraryVoice;
-            if (! voiceId.empty())
-                o->setProperty ("voice", juce::String (voiceId));
-            if (c->slot > 0)
+            if (c->slot > 0 && c->kind != ChannelKind::apps)
                 o->setProperty ("device", c->device);
             if (c->gainDb.load() != 0.0f)
                 o->setProperty ("gainDb", c->gainDb.load());
-            if (c->mute.load())
+            if (c->mute.load() && c->id != "in_1")   // the mic mute lives in settings.json
                 o->setProperty ("muted", true);
-            if (c->input)
-            {
-                juce::Array<juce::var> sends;
-                for (int k = 0; k < kMaxChannels; ++k)
-                    if (((c->sendMask.load() >> k) & 1u) && outSlots[(size_t) k]->used)
-                        sends.add (juce::String (outSlots[(size_t) k]->id));
-                if (! sends.isEmpty())
-                    o->setProperty ("sends", sends);
-            }
-            if (c->rt != &graph)   // out_1's graph is graph.json
-                o->setProperty ("graph", c->rt->snapshotGraph().toVar());
             list.add (juce::var (o));
         }
     root->setProperty ("channels", list);
@@ -2426,76 +2100,49 @@ juce::var AudioEngine::channelsToVar() const
         auto* o = new juce::DynamicObject();
         o->setProperty ("exe", r.exe);
         o->setProperty ("channel", juce::String (r.channel));
-        if (r.alsoMaster)
-            o->setProperty ("alsoMaster", true);
         appList.add (juce::var (o));
     }
     root->setProperty ("apps", appList);
-    root->setProperty ("takeOver", takeOver);
     return juce::var (root);
 }
 
-void AudioEngine::loadChannels()
+void AudioEngine::loadChannels (bool& legacy)
 {
+    legacy = false;
     if (! channelsFile.existsAsFile())
         return;
     const auto v = juce::JSON::parse (channelsFile.loadFileAsString());
-    if (! v.isObject() || (int) v.getProperty ("schemaVersion", 1) > 1)
+    if (! v.isObject())
         return;
-    takeOver = (bool) v.getProperty ("takeOver", false);
-    std::vector<AppRoute> migrated;
+    const int schema = (int) v.getProperty ("schemaVersion", 1);
+    if (schema < 2)
+    {
+        legacy = true;   // v0.4 - v0.6: migrated with the old graph (migrateLegacy)
+        return;
+    }
+    if (schema > 2)
+        return;   // a newer version's file: defaults, and it isn't overwritten until something changes
+    runApps = (bool) v.getProperty ("runApps", true);
     if (auto* arr = v.getProperty ("channels", {}).getArray())
         for (const auto& item : *arr)
         {
             const auto id = item.getProperty ("id", "").toString().toStdString();
-            const bool master = id == masterId;
-            const bool input = id.rfind ("in_", 0) == 0;
-            if (! input && ! master && id.rfind ("out_", 0) != 0)
+            const bool output = id.rfind ("out_", 0) == 0;
+            const int k = output ? outputSlotOf (id) : sourceSlotOf (id);
+            if (k < 0 || id != (output ? outputIdOf (k) : sourceIdOf (k)))
                 continue;
-            int k = masterSlot;
-            if (! master)
-            {
-                k = InputNode::channelIndexOf ("in_" + id.substr (input ? 3 : 4));
-                if (id != (input ? "in_" : "out_") + std::to_string (k + 1) || (! input && k == masterSlot))
-                    continue;
-            }
-            const auto device = item.getProperty ("device", "").toString();
-            if (input && k > 0 && device.startsWith ("app:"))
-            {
-                // v0.5 app input channel -> the app is put on the channel it was sent to (D35).
-                AppRoute r;
-                r.exe = device.fromFirstOccurrenceOf ("app:", false, false);
-                r.channel = "out_1";
-                if (auto* sends = item.getProperty ("sends", {}).getArray(); sends != nullptr && ! sends->isEmpty())
-                    r.channel = sends->getFirst().toString().toStdString();
-                r.alsoMaster = ! (bool) item.getProperty ("muteApp", false);
-                if (r.exe.isNotEmpty())
-                    migrated.push_back (r);
-                continue;
-            }
-            auto& c = k == 0 ? (input ? *inSlots[0] : *outSlots[0]) : openSlot (input, k, master ? juce::String ("Master") : juce::String());
-            if (auto name = item.getProperty ("name", "").toString(); name.isNotEmpty())
+            const auto name = item.getProperty ("name", "").toString();
+            auto& c = output ? (k == 0 ? *outputs[0] : openOutput (k, name))
+                             : (sources[(size_t) k]->used ? *sources[(size_t) k]
+                                                          : openSource (k, k < kMaxInputs ? ChannelKind::input : ChannelKind::apps, name));
+            if (name.isNotEmpty())
                 c.name = name.substring (0, 40);
-            c.libraryVoice = item.getProperty ("voice", "").toString().toStdString();
-            if (k > 0)
-                setChannelDevice (c.id, device);
+            if (c.slot > 0 && c.kind != ChannelKind::apps)
+                setChannelDevice (c.id, item.getProperty ("device", "").toString());
             c.gainDb.store (juce::jlimit (-60.0f, 12.0f, (float) (double) item.getProperty ("gainDb", 0.0)));
-            c.mute.store ((bool) item.getProperty ("muted", false));
-            if (c.rt != &graph)
-            {
-                const auto g = item.getProperty ("graph", {});
-                if (auto parsed = g.isObject() ? NodeGraph::fromVar (g) : std::nullopt)
-                    if (c.rt->setGraph (*parsed).empty())
-                        c.custom = c.input || c.master || ! voice::isChainGraph (*parsed);
-            }
-            channelGraphChanged (c);
+            if (c.id != "in_1")
+                c.mute.store ((bool) item.getProperty ("muted", false));
         }
-    // Sends need every output channel open first.
-    if (auto* arr = v.getProperty ("channels", {}).getArray())
-        for (const auto& item : *arr)
-            if (auto* sends = item.getProperty ("sends", {}).getArray())
-                for (const auto& to : *sends)
-                    setChannelSend (item.getProperty ("id", "").toString().toStdString(), to.toString().toStdString(), true);
     appRoutes.clear();
     if (auto* arr = v.getProperty ("apps", {}).getArray())
         for (const auto& item : *arr)
@@ -2503,20 +2150,141 @@ void AudioEngine::loadChannels()
             AppRoute r;
             r.exe = item.getProperty ("exe", "").toString().substring (0, 260);
             r.channel = item.getProperty ("channel", "").toString().toStdString();
-            r.alsoMaster = (bool) item.getProperty ("alsoMaster", false);
-            if (r.exe.isNotEmpty() && findChannel (r.channel) != nullptr && r.channel != masterId && findRoute (r.exe) == nullptr)
+            const auto* c = findChannel (r.channel);
+            if (r.exe.isNotEmpty() && c != nullptr && c->kind == ChannelKind::apps && r.channel != masterId && findRoute (r.exe) == nullptr)
                 appRoutes.push_back (r);
         }
-    for (const auto& r : migrated)
-        if (findChannel (r.channel) != nullptr && findRoute (r.exe) == nullptr)
-            appRoutes.push_back (r);
-    if (auto* c = findChannel (v.getProperty ("edit", "out_1").toString().toStdString()))
-        editId = c->id;
-    lastSavedChannels = migrated.empty() ? juce::JSON::toString (channelsToVar()) : juce::String();
+    lastSavedChannels = juce::JSON::toString (channelsToVar());
+}
+
+void AudioEngine::migrateLegacy (const juce::var& v1, const NodeGraph& voice)
+{
+    // v0.4 - v0.6 (D30 / D35): every channel ran its own graph. Now (D38) one
+    // main graph: the main output's voice becomes the Voice subgraph, each
+    // extra output's graph a subgraph between the mic and that output, the
+    // mic's own graph (if any) a "Microphone cleanup" subgraph after it. Apps
+    // that were on channels go back to Master; Master's device becomes an
+    // output called Headphones.
+    auto main = maingraph::buildDefault ({});
+    maingraph::replaceDefinition (main, maingraph::voiceNodeId, voice, "Voice");
+    const auto* arr = v1.getProperty ("channels", {}).getArray();
+    auto parsedGraph = [] (const juce::var& item) -> std::optional<NodeGraph>
+    {
+        const auto g = item.getProperty ("graph", {});
+        return g.isObject() ? NodeGraph::fromVar (g) : std::nullopt;
+    };
+    auto applyLevels = [] (Channel& c, const juce::var& item)
+    {
+        c.gainDb.store (juce::jlimit (-60.0f, 12.0f, (float) (double) item.getProperty ("gainDb", 0.0)));
+        if (c.id != "in_1")
+            c.mute.store ((bool) item.getProperty ("muted", false));
+    };
+    std::string micHead = "in_1";
+    float y = maingraph::nodesOf (main, masterId).empty() ? 240.0f : main.findNode (masterId)->y + 120.0f;
+    juce::var masterItem;
+    if (arr != nullptr)
+    {
+        for (const auto& item : *arr)   // the microphone first: other paths start after its cleanup
+            if (item.getProperty ("id", "").toString() == "in_1")
+            {
+                applyLevels (*sources[0], item);
+                if (auto g = parsedGraph (item); g && g->nodes.size() > 2)
+                {
+                    const auto def = maingraph::addAsDefinition (main, *g, "Microphone cleanup");
+                    main.addNode ("mic_fx", "subgraph", 120.0f, -120.0f).props["def"] = def;
+                    for (auto& c : main.connections)
+                        if (c.from.node == "in_1")
+                            c.from.node = "mic_fx";
+                    main.connect ("in_1", 0, "mic_fx", 0);
+                    micHead = "mic_fx";
+                }
+            }
+        for (const auto& item : *arr)
+        {
+            const auto id = item.getProperty ("id", "").toString().toStdString();
+            const auto name = item.getProperty ("name", "").toString();
+            const auto device = item.getProperty ("device", "").toString();
+            if (id == masterId)
+                masterItem = item;
+            else if (id == "out_1")
+            {
+                if (name.isNotEmpty())
+                    outputs[0]->name = name.substring (0, 40);
+                applyLevels (*outputs[0], item);
+            }
+            else if (id.rfind ("in_", 0) == 0 && id != "in_1")
+            {
+                const int k = sourceSlotOf (id);
+                if (k <= 0 || k >= kMaxInputs || device.startsWith ("app:"))
+                    continue;   // v0.5 app channels: the apps are on Master now
+                auto& c = openSource (k, ChannelKind::input, name);
+                setChannelDevice (c.id, device);
+                applyLevels (c, item);
+                maingraph::addChannelNode (main, c.id);
+            }
+            else if (id.rfind ("out_", 0) == 0 && id != "out_1")
+            {
+                const int k = outputSlotOf (id);
+                if (k <= 0)
+                    continue;
+                auto& c = openOutput (k, name);
+                setChannelDevice (c.id, device);
+                applyLevels (c, item);
+                const auto outNode = maingraph::addChannelNode (main, c.id);
+                main.findNode (outNode)->y = y;
+                if (auto g = parsedGraph (item))
+                {
+                    const auto def = maingraph::addAsDefinition (main, *g, c.name.toStdString() + " graph");
+                    const auto inst = maingraph::freeNodeId (main, "fx_" + c.id);
+                    main.addNode (inst, "subgraph", 240.0f, y).props["def"] = def;
+                    main.connect (micHead, 0, inst, 0);
+                    main.connect (inst, 0, outNode, 0);
+                }
+                else
+                    main.connect (micHead, 0, outNode, 0);
+                y += 120.0f;
+            }
+        }
+    }
+    pendingAppsOutput = true;
+    if (masterItem.isObject())
+    {
+        auto& m = *sources[(size_t) InputChannelTable::kMasterSlot];
+        applyLevels (m, masterItem);
+        const auto device = masterItem.getProperty ("device", "").toString();
+        const bool taken = std::any_of (outputs.begin(), outputs.end(), [&device] (const auto& c) { return c->used && c->device == device; });
+        if (device.isNotEmpty() && ! taken)
+            for (int k = 1; k < kMaxOutputs; ++k)
+                if (! outputs[(size_t) k]->used)
+                {
+                    auto& o = openOutput (k, "Headphones");
+                    setChannelDevice (o.id, device);
+                    maingraph::setDirectRoute (main, masterId, o.id, true);
+                    pendingAppsOutput = false;
+                    break;
+                }
+    }
+    if (const auto error = graph.setGraph (main); ! error.empty())
+    {
+        graph.setGraph (maingraph::buildDefault ({}));
+        graphProblem = "Your old channel graphs couldn't be combined into the main graph (" + juce::String (error)
+                       + "). They are kept in " + graphFile.getFileNameWithoutExtension() + ".v0.6.json.";
+    }
+    lastSavedGraph = {};       // saved on the first tick
+    lastSavedChannels = {};
+}
+
+void AudioEngine::saveChannelsIfChanged (bool force)
+{
+    if (! started && ! force)
+        return;
+    const auto json = juce::JSON::toString (channelsToVar());
+    if (json != lastSavedChannels && channelsFile.replaceWithText (json))
+        lastSavedChannels = json;
 }
 
 //==============================================================================
-// Apps on channels (D35)
+// Apps (D38)
 
 AudioEngine::AppRoute* AudioEngine::findRoute (const juce::String& exe)
 {
@@ -2547,8 +2315,11 @@ void AudioEngine::rescanApps()
 std::vector<AudioEngine::AppInfo> AudioEngine::getApps() const
 {
     std::vector<AppInfo> out;
-    auto status = [this] (const juce::String& exe, AppInfo& i)
+    auto fill = [this] (const juce::String& exe, AppInfo& i)
     {
+        for (const auto& r : appRoutes)
+            if (r.exe.equalsIgnoreCase (exe))
+                i.channel = r.channel;
         for (const auto& t : taps)
             if (t->used && t->exe.equalsIgnoreCase (exe) && t->input != nullptr)
             {
@@ -2563,26 +2334,17 @@ std::vector<AudioEngine::AppInfo> AudioEngine::getApps() const
         i.exe = a.exe;
         i.name = a.name.isNotEmpty() ? a.name : apps::displayName (a.exe);
         i.playing = a.playing;
-        for (const auto& r : appRoutes)
-            if (r.exe.equalsIgnoreCase (a.exe))
-            {
-                i.channel = r.channel;
-                i.alsoMaster = r.alsoMaster;
-            }
-        status (a.exe, i);
+        fill (a.exe, i);
         out.push_back (std::move (i));
     }
     for (const auto& r : appRoutes)
     {
-        const bool listed = std::any_of (out.begin(), out.end(), [&r] (const AppInfo& i) { return i.exe.equalsIgnoreCase (r.exe); });
-        if (listed)
+        if (std::any_of (out.begin(), out.end(), [&r] (const AppInfo& i) { return i.exe.equalsIgnoreCase (r.exe); }))
             continue;
         AppInfo i;
         i.exe = r.exe;
         i.name = apps::displayName (r.exe);
-        i.channel = r.channel;
-        i.alsoMaster = r.alsoMaster;
-        status (r.exe, i);
+        fill (r.exe, i);
         out.push_back (std::move (i));
     }
     return out;
@@ -2600,17 +2362,13 @@ bool AudioEngine::assignApp (const juce::String& exe, const std::string& channel
     }
     else
     {
-        if (findChannel (channelId) == nullptr)
+        const auto* c = findChannel (channelId);
+        if (c == nullptr || c->kind != ChannelKind::apps)
             return false;
         if (auto* r = findRoute (exe))
             r->channel = channelId;
         else
-        {
-            // Default: muted in Windows (heard only through the channel), except on
-            // the mic and the main output: you'd stop hearing it yourself.
-            const bool keepPlaying = channelId == "out_1" || channelId.rfind ("in_", 0) == 0;
-            appRoutes.push_back ({ exe.trim(), channelId, keepPlaying });
-        }
+            appRoutes.push_back ({ exe.trim(), channelId });
     }
     ++appsChange;
     ++channelsChange;
@@ -2618,40 +2376,19 @@ bool AudioEngine::assignApp (const juce::String& exe, const std::string& channel
     return true;
 }
 
-bool AudioEngine::setAppAlsoMaster (const juce::String& exe, bool also)
+void AudioEngine::setRunApps (bool on)
 {
-    auto* r = findRoute (exe);
-    if (r == nullptr)
-        return false;
-    r->alsoMaster = also;
-    ++appsChange;
-    ++channelsChange;
-    updateTaps();
-    return true;
-}
-
-void AudioEngine::setTakeOver (bool on)
-{
-    if (on == takeOver)
+    if (on == runApps)
         return;
-    takeOver = on;
-    auto& m = *outSlots[(size_t) masterSlot];
-    if (on && m.device.isEmpty())
-    {
-        // Master plays on a real device: not the main output (often the virtual
-        // cable) and not another virtual cable.
-        for (const auto& d : getChannelDevices (false))
-            if (d != activeOutput && ! DeviceModePolicy::looksLikeVirtualCable (d.toStdString()))
-            {
-                m.device = d;
-                break;
-            }
-    }
-    if (m.output != nullptr)
-        m.output->setPreference ({ on, m.device, 0.0f });
+    runApps = on;
     ++appsChange;
     ++channelsChange;
     updateTaps();
+}
+
+bool AudioEngine::canRecordApps() const
+{
+    return apps::isCaptureSupported();
 }
 
 void AudioEngine::prepareTap (AppTap& t)
@@ -2673,33 +2410,41 @@ void AudioEngine::releaseTap (AppTap& t)
     t.input.reset();   // unmutes the app in Windows
     if (t.bridge != nullptr)
         t.bridge->stopConsumer();
-    t.inMask.store (0);
-    t.outMask.store (0);
+    t.source.store (-1);
     t.used = false;
     t.exe = {};
 }
 
 void AudioEngine::updateTaps()
 {
-    // What should be recorded, where it goes and whether Windows plays it too.
-    struct Want { juce::String exe; std::uint32_t in = 0, out = 0; bool mute = false; };
+    // Every app plays through its channel (Master unless moved), unless that
+    // channel reaches no output: then Windows keeps playing it.
+    struct Want { juce::String exe; int source = -1; };
     std::vector<Want> want;
-    for (const auto& r : appRoutes)
+    const auto& g = graph.getGraph();
+    std::map<std::string, bool> heard;
+    auto channelOf = [this] (const juce::String& exe)
     {
-        const auto* c = findChannel (r.channel);
-        if (c == nullptr)
-            continue;
-        Want w { r.exe };
-        (c->input ? w.in : w.out) |= 1u << c->slot;
-        if (r.alsoMaster && takeOver)
-            w.out |= 1u << masterSlot;
-        w.mute = ! r.alsoMaster || takeOver;
-        want.push_back (w);
-    }
-    if (takeOver)
+        const auto* r = findRoute (exe);
+        return r != nullptr && findChannel (r->channel) != nullptr ? r->channel : std::string (masterId);
+    };
+    auto consider = [&] (const juce::String& exe)
+    {
+        if (std::any_of (want.begin(), want.end(), [&exe] (const Want& w) { return w.exe.equalsIgnoreCase (exe); }))
+            return;
+        const auto ch = channelOf (exe);
+        if (heard.count (ch) == 0)
+            heard[ch] = maingraph::reachesAnOutput (g, ch);
+        if (heard[ch])
+            want.push_back ({ exe, sourceSlotOf (ch) });
+    };
+    if (runApps)
+    {
         for (const auto& a : playingApps)
-            if (findRoute (a.exe) == nullptr)
-                want.push_back ({ a.exe, 0u, 1u << masterSlot, true });
+            consider (a.exe);
+        for (const auto& r : appRoutes)
+            consider (r.exe);
+    }
     if (want.size() > (size_t) kMaxTaps)
         want.resize ((size_t) kMaxTaps);
 
@@ -2732,16 +2477,11 @@ void AudioEngine::updateTaps()
                 tap->bridge->prepareConsumer (device->getCurrentSampleRate(), device->getCurrentBufferSizeSamples());
             tap->input = std::make_unique<ChannelInput> (*tap->bridge, channelDeviceTypes);
             tap->input->setDevice ("app:" + w.exe);
-            tap->muteInWindows = ! w.mute;   // forces the call below
+            tap->input->setMuteApp (true);   // heard only through VoiceChanger
+            tap->muteInWindows = true;
             prepareTap (*tap);
         }
-        tap->inMask.store (w.in, std::memory_order_relaxed);
-        tap->outMask.store (w.out, std::memory_order_relaxed);
-        if (tap->muteInWindows != w.mute)
-        {
-            tap->muteInWindows = w.mute;
-            tap->input->setMuteApp (w.mute);
-        }
+        tap->source.store (w.source, std::memory_order_relaxed);
         tap->active.store (blockCap > 0, std::memory_order_release);
     }
 
@@ -2771,15 +2511,6 @@ void AudioEngine::restoreMutedApps()
         if (exe.trim().isNotEmpty())
             apps::setAppMuted (exe.trim(), false);
     mutedAppsFile.deleteFile();
-}
-
-void AudioEngine::saveChannelsIfChanged (bool force)
-{
-    if (! started && ! force)
-        return;
-    const auto json = juce::JSON::toString (channelsToVar());
-    if (json != lastSavedChannels && channelsFile.replaceWithText (json))
-        lastSavedChannels = json;
 }
 
 

@@ -411,16 +411,17 @@ TEST (graph_rules_report_errors_and_warnings)
     // Default chain: clean.
     CHECK (GraphRules::check (voice::buildGraph ({})).empty());
 
-    // No output.
+    // No output: a warning (D38: nothing is heard, but it is a valid graph).
     auto g = voice::buildGraph ({});
     g.removeNode (chain::out);
-    CHECK (GraphRules::hasErrors (GraphRules::check (g)));
+    CHECK (! GraphRules::hasErrors (GraphRules::check (g)));
+    CHECK (! GraphRules::check (g).empty());
 
-    // Two outputs.
+    // Two outputs are fine (the virtual mic and headphones).
     g = voice::buildGraph ({});
-    g.addNode ("out_2", "output");
+    g.addNode ("out_2", "output").props["output"] = "out_2";
     g.connect (chain::limiter, 0, "out_2", 0);
-    CHECK (GraphRules::firstError (GraphRules::check (g)).find ("one Output") != std::string::npos);
+    CHECK (! GraphRules::hasErrors (GraphRules::check (g)));
 
     // Unavailable node type (Neural Voice).
     g = voice::buildGraph ({ { "neural_voice_1", "neural_voice", {} } });
@@ -596,9 +597,9 @@ TEST (graph_custom_topology_persists_and_bad_files_fail_safe)
     live = GraphPersistence::loadLive (file);
     CHECK (live.failSafe && ! micReaches (live.graph));
 
-    // A custom graph that breaks the rules (no output) -> fail-safe.
+    // A custom graph that breaks the rules (a node this version lacks) -> fail-safe.
     auto broken = custom;
-    broken.removeNode (chain::out);
+    broken.addNode ("neural_voice_1", "neural_voice");
     CHECK (GraphPersistence::save (file, broken));
     live = GraphPersistence::loadLive (file);
     CHECK (live.failSafe && ! micReaches (live.graph));
@@ -777,10 +778,11 @@ TEST (graph_document_edits_undo_redo_and_gestures)
     doc.endGesture();
     CHECK (doc.undoName() == before);
 
-    // Duplicate copies values and internal wires, not the unique nodes.
+    // Duplicate copies values and internal wires; outputs and soundboards too (D38).
     CHECK (doc.syncValues ([&] { auto g = doc.graph(); g.findNode (id)->params["gain_db"] = -4.0f; return g; }()));
     const auto copies = doc.duplicate ({ id, chain::out, chain::soundboard });
-    CHECK_EQ (copies.size(), (size_t) 1);
+    CHECK_EQ (copies.size(), (size_t) 3);
+    CHECK (doc.removeNodes ({ copies[1], copies[2] }));
     CHECK_NEAR (doc.graph().findNode (copies[0])->params.at ("gain_db"), -4.0f, 1e-6);
 
     // Remove (with its wires), bypass, disconnect-all.

@@ -38,10 +38,13 @@ class EffectInspector;
     Everything else (Add node, New graph, templates, saved graphs, Save /
     Save as, import, export, arrange, subgraphs) is in the Graph menu.
 
-    Graphs are standalone (D31): the row at the top picks which My Library
-    graph is edited and shows the channels that run it ("Use on..." assigns
-    it). Every edit is saved automatically; a graph no channel runs is edited
-    offline (not heard), which the row says.
+    ONE main graph (D38): Channel nodes (the microphone, other inputs, Master
+    and app channels) on the left, Output nodes (the virtual mic, headphones)
+    on the right, effects and nestable subgraphs in between. The "Voice"
+    subgraph (Microphone -> Voice -> Virtual mic) is what the Voice picker and
+    voice hotkeys swap; My Library graphs, templates and imported files come
+    in as subgraphs, and any subgraph can be saved to My Library. Every edit
+    is saved automatically.
 
     Message thread only.
 */
@@ -59,8 +62,12 @@ public:
     std::function<void()> onGraphChanged;
     /** Ctrl+S / Graph > Save: saves now (edits are saved automatically anyway). */
     void saveNow();
-    /** Graph > Save as: a copy under a new name, which is then edited. */
+    /** Save to My Library: the selected subgraph (or the one being edited, or the Voice). */
     void saveAs();
+    /** Runs a My Library graph as the Voice subgraph (undoable). */
+    void useAsVoice (const std::string& libraryId);
+    /** Adds a standalone graph (library, template, file) as a subgraph in the middle of the view. */
+    void insertAsSubgraph (const juce::String& name, const NodeGraph& standalone);
     /** Opens the Graph menu (screenshots: shows nothing offscreen). */
     void showGraphMenu();
 
@@ -70,11 +77,11 @@ public:
     /** Screenshots: a fixed view (zoom, world point at the canvas's top-left). */
     void zoomTo (float zoom, juce::Point<float> worldTopLeft);
     GraphDocument& getDocument() noexcept { return doc; }
-    /** Applies a template like the toolbar menu (undoable). */
+    /** Makes a template the Voice subgraph (undoable). */
     void loadTemplate (const std::string& templateId);
-    /** "New > Clear": replaces the graph with Microphone -> Output (undoable). */
+    /** Removes every effect: channel and output nodes stay, the mic plays on the main output (undoable). */
     void clearGraph();
-    /** The toolbar's New: asks Clear / Simple chain / Cancel. */
+    /** A new empty subgraph (asks for a name). */
     void newGraph();
     /** Screenshots: a static rendering of the add-node menu with `openCategory`'s submenu open. */
     static std::unique_ptr<juce::Component> createAddMenuPreview (const juce::String& openCategory);
@@ -89,6 +96,8 @@ public:
     /** Edit inside a subgraph instance (double-click); back out to `level` (0 = top). */
     void enterSubgraph (const std::string& instanceId);
     void leaveSubgraphTo (int level);
+    /** Opens the Voice subgraph (from anywhere); false if the main graph has none. */
+    bool openVoice();
     /** Screenshots: copy the selection to the clipboard and paste it at a canvas point. */
     void copyAndPasteSelection (juce::Point<float> at);
 
@@ -106,12 +115,10 @@ private:
     /** Asks for a name, adds an empty subgraph (Input -> Output) at `world`
         (or the middle of the view) and opens it. */
     void newEmptySubgraph (std::optional<juce::Point<float>> world = std::nullopt);
-    // Channels (D30): one graph per input and output channel.
-    /** The graph row: which graph, where it runs, saved state. */
+    /** The bar: the Voice picker and the hint. */
     void updateGraphRow();
-    void showUseOnMenu();
-    /** Asks for a name and creates a new My Library graph from `g`, then edits it. */
-    void createNamedGraph (const juce::String& suggested, const NodeGraph& g);
+    /** The definition "Save to My Library" saves ("" = none). */
+    std::string selectedDefinition() const;
     void importGraph();
     void exportGraph();
     void addNodeAt (const std::string& type, juce::Point<float> world);
@@ -140,14 +147,9 @@ private:
     PushButton redoButton { "Redo", PushButton::Kind::ghost };
     TextLabel graphCaption { "Graph", TextLabel::Style::secondary };
     Dropdown graphBox;
-    PushButton useOnButton { "Use on...", PushButton::Kind::ghost, Icon::speaker };
-    PushButton saveAsButton { "Save as...", PushButton::Kind::ghost, Icon::star };
-    StatusChip saveState;
+    PushButton saveAsButton { "Save to My Library...", PushButton::Kind::ghost, Icon::star };
     TextLabel runsOn { {}, TextLabel::Style::small };
     std::uint64_t graphRowKey = ~std::uint64_t {};
-    juce::String graphRowText;
-    int seenAutosaveNotes = 0;
-    std::string channelShown;              // the channel the document belongs to ("graph_edit" = offline)
     TextLabel nodeTitle { {}, TextLabel::Style::body };
     TextLabel nodeInfo { {}, TextLabel::Style::small };
     PushButton bypassButton { "Switch off", PushButton::Kind::neutral, Icon::power };

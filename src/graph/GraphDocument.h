@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+
 #include "NodeGraph.h"
 #include "NodeRegistry.h"
 
@@ -137,6 +139,9 @@ public:
     /** Display name: the registry's name, numbered when the type repeats
         ("Pitch Shift 2"); "Soundboard" for the soundboard source. */
     static std::string displayName (const NodeGraph& g, const NodeSpec& n, const NodeRegistry& registry = builtinNodeRegistry());
+    /** Names of the main graph's channels for Channel / Output nodes ("Master",
+        "Headphones"); set by the app (D38). "" or unset = generic names. */
+    static inline std::function<std::string (const std::string& channelId)> channelNames;
     /** Input / output port labels ("Voice", "Soundboard", "A", "B", or ""). */
     static std::string inputPortName (const std::string& type, int port);
 

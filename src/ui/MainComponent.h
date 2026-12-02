@@ -135,7 +135,6 @@ private:
 
     // Mixer: a row per channel (D35)
     std::unique_ptr<MixerPanel> mixerPanel;
-    int seenAutosaveNotes = 0;
 
     void setGlobalBypass (bool b);
 

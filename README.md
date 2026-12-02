@@ -3,11 +3,13 @@
 A low-latency desktop voice changer and soundboard for Windows, written in C++20 with
 [JUCE](https://juce.com) 8 and CMake.
 
-![The Mixer: one row per channel, apps on channels, Master with "Take over all audio"](docs/screenshots/dark_mixer_take_over.png)
+![The Mixer: Microphone, Master (every app) and a Media channel as sources; the virtual mic and headphones as outputs](docs/screenshots/dark_mixer.png)
+
+![The Graph view: one main graph, channels on the left, outputs on the right](docs/screenshots/dark_graph_channels.png)
 
 **Screenshots of every view, theme and dialog:** [docs/screenshots](docs/screenshots/README.md).
 
-> **Status: `v0.6.0`.** The microphone runs through a node graph inside the audio
+> **Status: `v0.7.0`.** The microphone runs through a node graph inside the audio
 > callback with **zero added latency** when no latency-adding effect is on. There are 27 voice effects
 > (including a 4-mode pitch shifter, noise reduction and neural **voice isolation**), **triggers**
 > ("say a word / clap / go above a pitch → play a sound, mute, switch voice"), reusable
@@ -53,25 +55,30 @@ This app does **not** install a virtual audio driver. To route its output into o
 On first launch the app picks VB-Cable as the output automatically if it finds it. If it can't
 find a virtual cable, it **starts with the mic muted** to avoid speaker feedback.
 
-The **Mixer** shows the routing on the *Main output* row ("plays into CABLE Input; in Discord
+The **Mixer** shows the routing on the *OUT 01* row (the virtual mic) ("plays into CABLE Input; in Discord
 choose ... as the microphone"). **Name the mic...** there renames the cable's recording side, for
 example to *VoiceChanger Mic*, which is then what Discord, OBS and games list (Windows asks for
 administrator rights once; [D33](docs/DECISIONS.md) explains why this isn't a driver of our own).
 
-### Apps on channels (like SteelSeries Sonar)
+### Channels and apps (like SteelSeries Sonar)
 
-The **Mixer** has one row per channel: volume fader and LED meter, the device it records from or
-plays on, the graph it runs, and the **apps** on it. Apps that play sound and aren't on a channel
-appear in **Master** (the first row). **Drag an app onto a channel** (Windows 10 version 2004 or
-later) and its sound runs **through that channel's graph**: onto *Main output* so your friends hear
-the music in your virtual mic, onto a *Headphones* channel, or onto an input channel like a second
-microphone. The app is muted in Windows so you don't hear it twice (click it for *Also keep playing
-it normally*, or to move it to another channel or device). Drag it back to Master to undo.
+The **Mixer** has two lists ([D38](docs/DECISIONS.md)):
 
-**Take over all audio** (Master row) routes *every* app through VoiceChanger, like Sonar: apps on
-Master are recorded, muted in Windows and played on Master's device through Master's graph and
-volume. Turn it off, or quit, and every app plays normally again (even after a crash, the next start
-unmutes them). Details in [D35](docs/DECISIONS.md).
+- **Sources**: your *Microphone*, **Master** and any *app channels* you add. **Every app that
+  plays sound starts in Master**: VoiceChanger records it (Windows 10 version 2004 or later),
+  mutes it in Windows so you don't hear it twice, and plays it through the main graph. Add an app
+  channel (**Add channel > App channel**, e.g. "Media") and **drag Chrome onto it**: all of
+  Chrome's sound then goes through that channel, with its own volume and meter. Drag it back to
+  Master to undo.
+- **Outputs**: *OUT 01* (usually the virtual mic, see above) and any you add, e.g. *Headphones*.
+  Each has a device and a volume.
+
+Each source row has **Heard on** buttons, one per output: click *Headphones* on Master to hear
+your apps there. These are plain wires in the main graph; a button marked *(effects)* means the
+sound goes through effects on its way (click it to open the Graph view). A source that is heard
+nowhere isn't recorded at all, so its apps play normally. Quit, and every app plays normally again
+(even after a crash, the next start unmutes them). More microphones, line ins or cables are in
+**Add channel > More inputs**.
 
 ### System tray
 
@@ -433,24 +440,23 @@ sample-accurate. Templates: "Clap to play a sound", "Say a word to play a sound"
 squeak". The Keyword model (~5 MB) is embedded in the exe and unpacked once to
 `%APPDATA%/VoiceChanger/speech/` ([D26](docs/DECISIONS.md)).
 
-### Graphs and channels
+### The main graph
 
-Graphs are **standalone documents in My Library**, saved automatically as you edit (a starter
-graph's first edit is saved as a copy, "My <name>"; **Save as** makes a copy under a new name).
-Every channel *runs* one graph, and one graph can run on several channels. The row above the
-graph editor picks which graph you edit and shows where it runs; **Use on...** runs it on a
-channel. A graph that runs nowhere can still be edited (the row says you won't hear it). The
-**Graph** menu holds Add node, New graph (empty, simple chain or a template), Open saved graph,
-Save / Save as / Rename, Import / Export, Arrange, Fit and subgraphs; Undo and Redo stay as
-buttons ([D31](docs/DECISIONS.md)).
+There is **one main graph** ([D38](docs/DECISIONS.md)). Channel nodes are on the left (your
+microphone, Master, app channels, extra inputs), Output nodes on the right (the virtual mic,
+headphones, ...), and everything in between is effects and **subgraphs**, which can nest. Wires
+into one output are summed. By default: *Microphone -> Voice -> Virtual mic*, where **Voice** is a
+subgraph; picking a voice from My Library (the picker in the bar, or a voice hotkey) replaces what's
+inside it. To put a reverb on your music only, wire *Media -> Reverb -> Headphones*. Changes are
+live and saved automatically.
 
-Channels live in the **Mixer**: *Master* (apps that aren't on a channel), *IN 01 Microphone*
-(cleans up your mic before anything else hears it), *OUT 01 Main output* (your voice), and any
-you add with **Add channel**: another mic, line in or virtual cable as an input, headphones or a
-second cable as an output, each with its own volume, graph, device and apps. Output graphs hear
-your microphone plus their apps; set a Microphone node's *Input channel* to hear another input
-instead. Click a row to select it: the Graph view edits the selected channel's graph. Extra devices run on their own clock through a drift-compensating buffer, so they
-add a few ms; the main output adds nothing ([D30](docs/DECISIONS.md)).
+The **Graph** menu holds Add node, New subgraph, Templates (they become the Voice), Import (a
+graph file becomes a subgraph), Save to My Library, Arrange, Fit and the subgraph actions; Undo
+and Redo stay as buttons. A channel node may be used more than once and inside subgraphs; Output
+nodes live in the main graph only. Extra devices run on their own clock through a
+drift-compensating buffer, so they add a few ms; the main output adds nothing
+([D30](docs/DECISIONS.md)). Graphs and channels from v0.6 are migrated: each old output graph becomes a
+subgraph in front of its output (a copy of the old file is kept as `graph.v0.6.json`).
 
 ### Subgraphs
 
@@ -575,16 +581,16 @@ radii and spacing come from design tokens (`src/ui/theme/ThemeTokens.*`); nothin
 - **Look**: a "studio" theme inspired by hardware mixers: charcoal panels, segmented LED meters
   (green / amber / red), fader caps with a red line, mono caps labels and a studio-red accent
   (other accents in Settings > General).
-- **Workspaces** (top bar): **Mixer** (one row per channel, the selected one outlined in red:
-  strip with fader, LED meter and mute | device and its status, e.g. the virtual-mic routing |
-  graph | apps, dragged between rows; **Add channel** in the top bar; Master with **Take over all
-  audio**),
+- **Workspaces** (top bar): **Mixer** (Sources and Outputs, one row each: strip with fader, LED
+  meter and mute | device and its status (e.g. the virtual-mic routing) or the apps, dragged
+  between rows | **Heard on** buttons (sources) or **Fed by** (outputs); **Add channel** in the top
+  bar),
   **Soundboard** (a **Favorites** row at the top (star a pad); pads with an icon and waveform; drop
   files or **Add sounds**; per pad: name, trim, fades, volume, restart / overlap / toggle, loop, 18
   colours and an icon (60 built-in Lucide icons, or picked automatically from the name: "Air horn"
   gets a megaphone); keys 1-9 and 0 play the first ten, Esc stops
-  all) and **Graph** (one bar: the **Graph** menu, the graph picker, Undo / Redo, Use on, Save as;
-  node editor for the live voice: right-click, double-click or **Add node**
+  all) and **Graph** (one bar: the **Graph** menu, the voice picker, Undo / Redo, Save to My Library;
+  node editor for the one main graph: right-click, double-click or **Add node**
   opens a menu with icons, **Search...** (also Ctrl+F) and one submenu per category; node
   outlines are coloured by category; drag to connect, Undo / Redo buttons and the **Graph** menu (Add node, New graph, templates,
   saved graphs, Save / Save as, JSON import/export, arrange, subgraphs); edits apply live and are
@@ -593,10 +599,10 @@ radii and spacing come from design tokens (`src/ui/theme/ThemeTokens.*`); nothin
   didn't fire; a graph with errors is not applied and the reason is shown on the canvas; Shift+drag
   marquee selection, Ctrl+C / X / V copy and paste between graphs, a minimap when the graph is
   bigger than the view, knob drags as undo steps, subgraphs; see [TESTING E3, E6](docs/TESTING.md)).
-- **My Library** (the graph picker in the Graph view's bar): starter voices (Clean, Deep Voice,
+- **My Library** (the voice picker in the Graph view's bar): starter voices (Clean, Deep Voice,
   Chipmunk, Subtle Shift, Off-pitch, and the graph voice Harmony; read-only, values untuned
-  estimates) and your own graphs. Every change is saved automatically ("Saved"); Save as, Rename,
-  Duplicate, Delete in the Graph menu. Saved in `library.json`. **F1** lists the in-app shortcuts
+  estimates) and your own (Graph > Save to My Library saves a subgraph). Picking one fills the
+  Voice subgraph. Saved in `library.json`. **F1** lists the in-app shortcuts
   (Ctrl+1..3 switch Mixer / Soundboard / Graph).
 - **Master meter strip** on the right: input and output peak meters with a dB scale, peak hold
   and a clip indicator (click to reset).
@@ -609,7 +615,8 @@ radii and spacing come from design tokens (`src/ui/theme/ThemeTokens.*`); nothin
 - **Equalizer settings**: drag the handles on the curve (frequency + gain), use the mouse wheel for Q
   and double-click a handle to turn the band on or off. Every EQ setting has zero latency.
 
-The voice (a chain or a custom graph, with every value and node position), mixer and limiter are saved to `graph.json` next to `settings.json` (at most
+The main graph (every node, value and position) is saved to `graph.json` and the channels and
+app assignments to `channels.json`, next to `settings.json` (at most
 once a second while you edit, and on exit). Every JSON file carries a `schemaVersion`, and
 files from older versions are migrated on load (a one-time `.v<N>.bak` copy is kept).
 
@@ -623,6 +630,8 @@ files from older versions are migrated on load (a one-time `.v<N>.bak` copy is k
 | 4 (done) | Pitch Shift (Signalsmith Stretch) with latency/quality modes |
 | Stage 3 (`v0.3.0`) | Delay plays once, voice isolation (RNNoise), 15 new effects, triggers and actions (keyword, sound match, pitch, clap, ...), subgraphs, graph editor search / marquee / copy-paste / minimap / knob undo, anti-alias, pitch-synchronous granular, pad-editor hotkeys, "use a larger buffer" offer |
 | `v0.5.0` | Standalone autosaved graphs, apps as input channels with sends (Sonar-style), virtual-mic name and routing, system tray, Subtract node, Graph menu, OFF state for nodes, keyword diagnostics |
+| `v0.6.0` | Studio theme, apps on channels, take-over of all app audio, soundboard favorites and icons, Voice view removed |
+| `v0.7.0` | One main graph (channels left, outputs right, nestable subgraphs), Mixer with Sources / Outputs and Heard-on buttons, every app in Master from the first start, app channels |
 | Stage 2 (done, `v0.2.0`) | Effects (`v0.2.0-alpha.1`), devices (`alpha.2`), design system (`alpha.3`), pitch worst case (`alpha.4`), soundboard + My Library + catalogue (`alpha.5`), monitor output (`alpha.6`), graph engine + editor (`alpha.7`), global hotkeys (`alpha.8`), audit + Noise Reduction + graph editor polish (`v0.2.0`). Next ideas in [docs/TODO.md](docs/TODO.md) |
 
 Ideas for later, such as per-channel faders and a signed virtual audio driver, are in

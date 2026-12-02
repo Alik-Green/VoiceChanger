@@ -26,6 +26,14 @@ std::string GraphRules::firstError (const std::vector<GraphIssue>& issues)
     return {};
 }
 
+bool GraphRules::isMicrophone (const NodeSpec& n)
+{
+    if (n.type != "input")
+        return false;
+    const auto it = n.props.find ("channel");
+    return it == n.props.end() || it->second.empty() || it->second.rfind ("in_", 0) == 0;
+}
+
 std::vector<GraphIssue> GraphRules::check (const NodeGraph& g, const NodeRegistry& registry)
 {
     std::vector<GraphIssue> issues;
@@ -48,12 +56,10 @@ std::vector<GraphIssue> GraphRules::check (const NodeGraph& g, const NodeRegistr
         if (n.type == "soundboard_source")
             ++soundboards;
     }
+    // Several Outputs (one per Mixer output, D38) and several Soundboards are fine.
+    (void) soundboards;
     if (outputs == 0)
-        error ("Add an Output node: nothing reaches your output device.");
-    if (outputs > 1)
-        error ("Only one Output node is allowed.");
-    if (soundboards > 1)
-        error ("Only one Soundboard node is allowed.");
+        warning ("Nothing reaches an output: add an Output node.");
 
     if (auto structural = g.validate (registry); ! structural.empty())
     {
@@ -92,7 +98,7 @@ std::vector<GraphIssue> GraphRules::check (const NodeGraph& g, const NodeRegistr
     };
     bool hasMic = false;
     for (const auto& n : g.nodes)
-        if (n.type == "input")
+        if (n.type == "input" && isMicrophone (n))
         {
             hasMic = true;
             walk (n.id, true);
@@ -105,6 +111,8 @@ std::vector<GraphIssue> GraphRules::check (const NodeGraph& g, const NodeRegistr
         if (! fed.insert ({ c.to.node, c.to.port }).second && reported.insert ({ c.to.node, c.to.port }).second)
         {
             const auto* n = g.findNode (c.to.node);
+            if (n != nullptr && n->type == "output")
+                continue;   // an output adds up everything wired into it (D38)
             const auto* info = n != nullptr ? registry.find (n->type) : nullptr;
             const std::string name = info != nullptr ? info->displayName : c.to.node;
             warning ("\"" + name + "\" has several wires into one input; they are added together. "
@@ -112,7 +120,8 @@ std::vector<GraphIssue> GraphRules::check (const NodeGraph& g, const NodeRegistr
         }
 
     if (! hasMic || ! reaches)
-        warning ("Your voice doesn't reach the Output: only the soundboard (if connected) will be heard.");
+        warning (hasMic ? "Your microphone doesn't reach an Output: your voice isn't sent anywhere."
+                        : "Your microphone isn't in this graph: your voice isn't sent anywhere.");
     else if (anyDisguise && rawReaches)
         warning ("A dry path sends your unprocessed voice to the Output alongside the effects.");
     return issues;

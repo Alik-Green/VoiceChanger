@@ -1,5 +1,7 @@
 #include "GraphEditor.h"
 
+#include "graph/GraphMain.h"
+
 #include "EffectInspector.h"
 #include "graph/GraphTemplates.h"
 #include "graph/PortLayout.h"
@@ -475,7 +477,7 @@ public:
         g.setColour (col (Role::divider));
         g.drawRoundedRectangle (pill.reduced (0.5f), pill.getHeight() * 0.5f, 1.0f);
         auto inner = pill.reduced ((float) m.space2, 0.0f);
-        g.setColour (col (bad ? Role::danger : editor.engine.isEditingOffline() ? Role::warning : Role::success));
+        g.setColour (col (bad ? Role::danger : Role::success));
         g.fillEllipse (inner.removeFromLeft (8.0f).withSizeKeepingCentre (8.0f, 8.0f));
         inner.removeFromLeft ((float) m.space2);
         g.setColour (col (Role::textSecondary));
@@ -1386,8 +1388,6 @@ public:
                           { return categoryRank (x) < categoryRank (y); });
         for (const auto& cat : cats)
         {
-            if (cat == "IO" && inside)
-                continue;   // Microphone / Output live at the top level
             juce::PopupMenu sub;
             juce::StringArray names;
             Icon icon = Icon::graph;
@@ -1438,7 +1438,7 @@ public:
             else
             {
                 for (const auto& e : entries)
-                    if (e.category == cat)
+                    if (e.category == cat && ! (inside && e.id == "output"))   // outputs: main graph only (D38)
                     {
                         if (names.isEmpty())
                             icon = e.icon;
@@ -1517,10 +1517,10 @@ public:
             menu.addItem (1, n->bypassed ? "Switch on" : "Switch off", (rt.bypassable || n->bypassed) && ! many);
             menu.addItem (5, "Copy  Ctrl+C");
             menu.addItem (6, "Cut  Ctrl+X");
-            menu.addItem (2, "Duplicate  Ctrl+D", n->type != "output" && n->type != "soundboard_source");
+            menu.addItem (2, "Duplicate  Ctrl+D");
             menu.addItem (7, many ? "Make subgraph from " + juce::String ((int) editor.selection.size()) + " nodes  Ctrl+G"
                                   : juce::String ("Make subgraph  Ctrl+G"),
-                          n->type != "input" && n->type != "output" && n->type != "soundboard_source" && n->type != "sub_in" && n->type != "sub_out");
+                          n->type != "output" && n->type != "sub_in" && n->type != "sub_out");
             menu.addItem (3, "Disconnect all", ! many);
             menu.addSeparator();
             menu.addItem (4, many ? "Delete " + juce::String ((int) editor.selection.size()) + " nodes" : juce::String ("Delete"));
@@ -1661,35 +1661,27 @@ GraphEditor::GraphEditor (AudioEngine& e, DialogHost& d) : engine (e), dialogs (
         updateToolbar();
     };
 
-    // Graphs (D31): which My Library graph is edited, and where it runs.
-    graphBox.setTitle ("Graph");
-    graphBox.setPlaceholder ("Unsaved graph");
-    graphBox.setTooltip ("The graph being edited. Every change is saved into My Library automatically.");
+    // The main graph (D38): channels on the left, outputs on the right. The
+    // Voice picker swaps the "Voice" subgraph (Mic -> Voice -> Virtual mic)
+    // for a My Library graph; "Save to My Library" keeps a subgraph.
+    GraphDocument::channelNames = [this] (const std::string& id) { return engine.getChannelName (id).toStdString(); };
+    graphBox.setTitle ("Voice");
+    graphBox.setPlaceholder ("Voice: none");
+    graphBox.setTooltip ("Which My Library graph runs in the Voice subgraph (Microphone -> Voice -> Virtual mic)");
     graphBox.onChange = [this] (const juce::String& id)
     {
         juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<GraphEditor> (this), id]
         {
-            if (safe == nullptr || id.toStdString() == safe->engine.getEditGraph())
-                return;
-            safe->flushTextSettings();
-            if (safe->doc.inGesture())
-                safe->doc.endGesture();
-            const auto error = safe->engine.editGraph (id.toStdString());
-            if (error.isNotEmpty())
-                safe->dialogs.message ("Couldn't open the graph", error);
-            safe->refresh();
+            if (safe != nullptr)
+                safe->useAsVoice (id.toStdString());
         });
     };
-    useOnButton.setTooltip ("Run this graph on a channel (the Mixer lists every channel and its graph)");
-    useOnButton.onClick = [this] { showUseOnMenu(); };
-    saveAsButton.setTooltip ("Save a copy under a new name and edit the copy");
+    saveAsButton.setTooltip ("Save the selected subgraph (or the Voice) into My Library");
     saveAsButton.onClick = [this] { saveAs(); };
     runsOn.setColourRole ((int) Role::textSecondary);
     for (auto* c : std::initializer_list<juce::Component*> { &menuButton, &undoButton, &redoButton, &graphCaption, &graphBox,
-                                                            &useOnButton, &saveAsButton, &saveState, &runsOn })
+                                                            &saveAsButton, &runsOn })
         addAndMakeVisible (c);
-    channelShown = engine.getEditChannel();
-    seenAutosaveNotes = engine.getAutosaveNoteCount();
     updateGraphRow();
 
     const auto live = engine.getGraphSnapshot();
@@ -1701,7 +1693,10 @@ GraphEditor::GraphEditor (AudioEngine& e, DialogHost& d) : engine (e), dialogs (
     updateInspector();
 }
 
-GraphEditor::~GraphEditor() = default;
+GraphEditor::~GraphEditor()
+{
+    GraphDocument::channelNames = nullptr;
+}
 
 void GraphEditor::commit (bool notify, bool pullValues)
 {
@@ -1775,6 +1770,15 @@ void GraphEditor::leaveSubgraphTo (int level)
     canvas->fit();
 }
 
+bool GraphEditor::openVoice()
+{
+    leaveSubgraphTo (0);
+    if (doc.graph().findNode (maingraph::voiceNodeId) == nullptr)
+        return false;
+    enterSubgraph (maingraph::voiceNodeId);
+    return doc.inSubgraph();
+}
+
 void GraphEditor::copyAndPasteSelection (juce::Point<float> at)
 {
     if (canvas->copySelection())
@@ -1788,28 +1792,12 @@ std::string GraphEditor::runtimeId (const std::string& viewId) const
 
 void GraphEditor::refresh()
 {
-    if (engine.getEditChannel() != channelShown)
-    {
-        // Another channel's graph (picked here, or by a voice hotkey): start over on it.
-        channelShown = engine.getEditChannel();
-        const auto g = engine.getGraphSnapshot();
-        doc.reset (g);
-        lastApplied = g;
-        issues = GraphRules::check (g);
-        applyError.clear();
-        selection.clear();
-        canvas->selectedWire.reset();
-        canvas->userMovedView = false;
-        updateToolbar();
-        updateInspector();
-        canvas->fit();
-    }
     updateGraphRow();
     const auto live = engine.getGraphSnapshot();
     if (! sameLayout (live, lastApplied))
     {
-        // The voice was changed outside the editor (Voice view, library):
-        // follow it. (While the document has errors, `live` still equals
+        // The main graph was changed outside the editor (Mixer routes, a
+        // channel added, a voice hotkey): follow it. (While the document has errors, `live` still equals
         // `lastApplied`, so the user's unfinished edit is kept.)
         doc.reset (live);
         lastApplied = live;
@@ -1970,7 +1958,7 @@ void GraphEditor::updateInspector()
                    "Ctrl+G makes a subgraph. Drag empty space to move around, mouse wheel to zoom, F to fit.\n\n"
                    "Your own subgraphs: Graph > Subgraph > New empty subgraph (or Ctrl+G on selected nodes). "
                    "Delete removes the selection (or right-click a node > Delete).\n\n"
-                   "Graphs are saved automatically in My Library. Each channel runs one: pick which in the Mixer, or Use on... above.";
+                   "This is the one main graph: channels on the left, outputs on the right. Changes are saved automatically. Pick a voice above, or Graph > Save to My Library to keep a subgraph.";
         nodeInfo.setText (help);
         inspector->setNode (nullptr);
         inspector->setVisible (false);
@@ -2061,7 +2049,8 @@ void GraphEditor::buildNodeExtras (const NodeSpec* spec, const std::shared_ptr<I
         { "trig_match", "sound", "Reference sound file", "a short WAV / MP3 / FLAC, or record one below", "Choose file..." },
         { "act_sound", "pad", "Soundboard pad", "name of a pad", "Pick pad..." },
         { "act_notify", "message", "Message", "shown as a notification", nullptr },
-        { "input", "channel", "Input channel", "empty = this graph's own input", "Pick channel..." },
+        { "input", "channel", "Channel", "in_1 = the microphone, master = every app", "Pick channel..." },
+        { "output", "output", "Output", "out_1 = the main output (virtual mic)", "Pick output..." },
         { "sub_in", "name", "Port name", "e.g. Voice, Sidechain, Trigger", nullptr },
         { "sub_out", "name", "Port name", "e.g. Wet, Trigger", nullptr },
     };
@@ -2094,30 +2083,31 @@ void GraphEditor::buildNodeExtras (const NodeSpec* spec, const std::shared_ptr<I
             auto* pickRaw = ts->pick.get();
             if (spec->type == "act_sound")
                 ts->pick->onClick = [this, nodeId, pickRaw] { choosePad (pickRaw, nodeId); };
-            else if (spec->type == "input")
-                ts->pick->onClick = [this, nodeId, pickRaw]
+            else if (spec->type == "input" || spec->type == "output")
+                ts->pick->onClick = [this, nodeId, pickRaw, output = spec->type == "output"]
                 {
-                    // Input channels (D30): "" = the graph's own input.
+                    // The Mixer's channels (D38): sources for a Channel node, outputs for an Output node.
                     juce::PopupMenu menu;
-                    std::vector<std::string> ids { std::string() };
+                    std::vector<std::string> ids;
                     const auto* n = doc.view().findNode (nodeId);
-                    const auto current = n != nullptr && n->props.count ("channel") != 0 ? n->props.at ("channel") : std::string();
-                    menu.addItem (1, "This graph's own input", true, current.empty() || current == "in_1");
+                    const auto current = n == nullptr ? std::string() : output ? maingraph::outputOf (*n) : maingraph::sourceOf (*n);
                     for (const auto& c : engine.getChannels())
-                        if (c.input && ! c.main)
+                        if ((c.kind == AudioEngine::ChannelKind::output) == output)
                         {
                             ids.push_back (c.id);
-                            menu.addItem ((int) ids.size(), c.name + "  (input channel " + juce::String (c.id.substr (3)) + ")",
-                                          true, current == c.id);
+                            const auto kind = c.kind == AudioEngine::ChannelKind::output ? juce::String ("output")
+                                            : c.kind == AudioEngine::ChannelKind::apps   ? juce::String (c.master ? "every other app" : "apps")
+                                                                                         : juce::String ("input device");
+                            menu.addItem ((int) ids.size(), c.name + "  (" + kind + ")", true, current == c.id);
                         }
-                    if (ids.size() == 1)
-                        menu.addItem (-1, "Add input channels with \"Add channel\" above", false, false);
+                    menu.addSeparator();
+                    menu.addItem (-1, "Add channels in the Mixer (Add channel)", false, false);
                     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (pickRaw),
-                                        [safe = juce::Component::SafePointer<GraphEditor> (this), ids, nodeId] (int r)
+                                        [safe = juce::Component::SafePointer<GraphEditor> (this), ids, nodeId, output] (int r)
                                         {
                                             if (safe == nullptr || r <= 0 || r > (int) ids.size())
                                                 return;
-                                            if (safe->doc.setTextProperty (nodeId, "channel", ids[(size_t) r - 1]))
+                                            if (safe->doc.setTextProperty (nodeId, output ? "output" : "channel", ids[(size_t) r - 1]))
                                                 safe->commit();
                                         });
                 };
@@ -2309,16 +2299,19 @@ void GraphEditor::addNodeAt (const std::string& type, juce::Point<float> world)
 
 void GraphEditor::loadTemplate (const std::string& templateId)
 {
+    // The template becomes the voice (one undo step): the Voice subgraph's
+    // contents, or a new Voice subgraph between the mic and the main output.
     const auto* t = findGraphTemplate (templateId);
     if (t == nullptr)
         return;
-    auto g = t->graph;
-    // Keep the live mixer faders and limiter (the template doesn't own them).
-    for (auto& n : g.nodes)
-        if (n.type == "mixer" || n.type == "limiter")
-            if (const auto* cur = doc.graph().findNode (n.id); cur != nullptr && cur->type == n.type)
-                n.params = cur->params;
+    auto g = doc.graph();
+    if (! maingraph::setVoice (g, t->graph, t->name))
+    {
+        insertAsSubgraph (juce::String (t->name), t->graph);
+        return;
+    }
     std::string err;
+    doc.exitToTop();
     if (doc.importJson (g.toJson().toStdString(), &err))
     {
         selection.clear();
@@ -2438,32 +2431,29 @@ std::unique_ptr<juce::Component> GraphEditor::createAddMenuPreview (const juce::
 
 void GraphEditor::newGraph()
 {
-    // Two starts: a clear canvas (Microphone -> Output) or the simple chain
-    // (with the soundboard, mixer and limiter). Both are one undo step.
-    auto text = std::make_unique<TextLabel> ("A new graph in My Library. Empty is just Microphone -> Output (add a Soundboard "
-                                             "node to hear pads). Simple chain adds the soundboard, mixer and limiter.\n"
-                                             "The current graph is already saved. The new one runs nowhere until you pick "
-                                             "Use on... (or choose it for a channel in the Mixer).",
-                                             TextLabel::Style::secondary);
-    text->setJustification (juce::Justification::topLeft);
-    const auto& m = metrics();
-    text->setSize (m.dialogMinWidth + m.space6 * 2, m.dialogFooterHeight + m.space4);
-    auto safe = juce::Component::SafePointer<GraphEditor> (this);
-    dialogs.show ("New graph", std::move (text),
-                  { { "Cancel", PushButton::Kind::neutral, {} },
-                    { "Simple chain", PushButton::Kind::neutral, [safe]
-                      {
-                          if (safe != nullptr)
-                              if (const auto* t = findGraphTemplate ("chain"))
-                                  safe->createNamedGraph ("New graph", t->graph);
-                      } },
-                    { "Empty", PushButton::Kind::primary, [safe] { if (safe != nullptr) safe->createNamedGraph ("New graph", blankGraph()); } } });
+    // One main graph (D38): "new" means a new subgraph inside it.
+    newEmptySubgraph();
 }
 
 void GraphEditor::clearGraph()
 {
+    // Back to plain wires: channel and output nodes stay (with the wires
+    // between them); everything else goes. The mic plays on the main output.
+    auto g = doc.graph();
+    NodeGraph plain;
+    for (const auto& n : g.nodes)
+        if (n.type == "input" || n.type == "output")
+            plain.nodes.push_back (n);
+    for (const auto& c : g.connections)
+        if (plain.findNode (c.from.node) != nullptr && plain.findNode (c.to.node) != nullptr)
+            plain.connections.push_back (c);
+    const auto mics = maingraph::nodesOf (plain, "in_1");
+    if (maingraph::routesFrom (plain, "in_1").empty())
+        maingraph::setDirectRoute (plain, "in_1", "out_1", true);
+    juce::ignoreUnused (mics);
     std::string err;
-    if (doc.importJson (blankGraph().toJson().toStdString(), &err))
+    doc.exitToTop();
+    if (doc.importJson (plain.toJson().toStdString(), &err))
     {
         selection.clear();
         commit();
@@ -2502,7 +2492,7 @@ void GraphEditor::importGraph()
                                   safe->dialogs.message ("Couldn't import", "The file is too large to be a graph.");
                                   return;
                               }
-                              // Imported graphs become new My Library graphs (D31), checked like any edit.
+                              // An imported graph comes in as a subgraph of the main graph (D38).
                               std::string err;
                               GraphDocument probe;
                               if (! probe.importJson (file.loadFileAsString().toStdString(), &err))
@@ -2513,7 +2503,7 @@ void GraphEditor::importGraph()
                               auto name = file.getFileNameWithoutExtension();
                               if (name.endsWithIgnoreCase (".graph"))
                                   name = name.dropLastCharacters (6);
-                              safe->createNamedGraph (name, probe.graph());
+                              safe->insertAsSubgraph (name, probe.graph());
                           });
 }
 
@@ -2579,9 +2569,7 @@ juce::String GraphEditor::statusText() const
     if (const auto* plan = rt.getPlan())
         for (const auto& e : plan->getAppliedAlignment())
             aligned += e.samples > 0 ? 1 : 0;
-    juce::String s = GraphRules::hasErrors (issues) || applyError.isNotEmpty() ? "Not applied"
-                   : engine.isEditingOffline()                                 ? "Offline (not heard)"
-                                                                               : "Live";
+    juce::String s = GraphRules::hasErrors (issues) || applyError.isNotEmpty() ? "Not applied" : "Live";
     s << "  |  " << (int) doc.view().nodes.size() << " nodes  |  " << (lat == 0 ? juce::String ("0 ms") : msText (lat, sr));
     if (aligned > 0)
         s << "  |  " << aligned << " aligned";
@@ -2595,8 +2583,7 @@ void GraphEditor::resized()
     const auto& m = metrics();
     auto r = getLocalBounds();
     {
-        // ONE bar (v0.6): Graph menu, which graph is edited, Undo / Redo, Use on,
-        // Save as, where it runs and the autosave state.
+        // ONE bar: Graph menu, the Voice picker, Undo / Redo, Save to My Library, a hint.
         auto row = r.removeFromTop (m.rowHeight);
         r.removeFromTop (m.space2);
         graphCaption.setVisible (false);
@@ -2611,13 +2598,7 @@ void GraphEditor::resized()
         row.removeFromLeft (m.space2);
         place (undoButton, undoButton.getIdealWidth(), m.space1);
         place (redoButton, redoButton.getIdealWidth(), m.space3);
-        place (useOnButton, useOnButton.getIdealWidth(), m.space1);
         place (saveAsButton, saveAsButton.getIdealWidth(), m.space3);
-        if (saveState.isVisible())
-        {
-            saveState.setBounds (row.removeFromRight (saveState.getIdealWidth()).withSizeKeepingCentre (saveState.getIdealWidth(), m.rowHeight - m.space2));
-            row.removeFromRight (m.space2);
-        }
         runsOn.setBounds (row);
     }
 
@@ -2741,141 +2722,130 @@ void GraphEditor::newEmptySubgraph (std::optional<juce::Point<float>> world)
 void GraphEditor::updateGraphRow()
 {
     auto& lib = engine.getLibrary();
-    const auto graphId = engine.getEditGraph();
-    const auto key = lib.getChangeCounter() * 1000003u + engine.getChannelsChangeCounter() * 31u + std::hash<std::string> {} (graphId)
-                     + (engine.isEditingOffline() ? 7u : 0u);
-    if (key != graphRowKey && ! graphBox.isPopupOpen())
+    const auto voiceName = engine.getVoiceName();
+    const auto key = lib.getChangeCounter() * 1000003u + std::hash<std::string> {} (voiceName.toStdString() + lib.getActiveId());
+    if (key == graphRowKey || graphBox.isPopupOpen())
+        return;
+    graphRowKey = key;
+    std::vector<DropdownItem> items;
+    for (const auto* v : lib.all())
     {
-        graphRowKey = key;
-        std::vector<DropdownItem> items;
-        for (const auto* v : lib.all())
-        {
-            const auto users = engine.getChannelsUsing (v->id);
-            juce::String detail;
-            for (const auto& u : users)
-                detail << (detail.isEmpty() ? "" : ", ") << engine.getChannelName (u);
-            items.push_back ({ v->id, v->name, v->builtin ? "Starters (editing saves a copy)" : "My graphs", true, detail });
-        }
-        graphBox.setItems (std::move (items));
-        graphBox.setSelectedId (juce::String (graphId));
-
-        juce::String text;
-        const auto users = engine.getChannelsUsing (graphId);
-        if (engine.isEditingOffline())
-            text = "Not running on any channel: you won't hear it. Use on... runs it.";
-        else
-        {
-            text = "Runs on ";
-            for (size_t i = 0; i < users.size(); ++i)
-                text << (i == 0 ? "" : ", ") << engine.getChannelName (users[i]);
-            if (users.empty())
-                text << engine.getChannelName (engine.getEditChannel());
-            text << ". Edits are live and saved automatically.";
-        }
-        runsOn.setText (text);
-        runsOn.setColourRole ((int) (engine.isEditingOffline() ? Role::warning : Role::textSecondary));
-        runsOn.setTip (text);
-        resized();
+        const juce::String detail = v->isGraphVoice() ? juce::String ((int) v->graph->nodes.size()) + " nodes"
+                                  : v->effects.empty() ? juce::String ("no effects")
+                                                       : juce::String ((int) v->effects.size()) + (v->effects.size() == 1 ? " effect" : " effects");
+        items.push_back ({ v->id, v->name, v->builtin ? "Starters" : "My Library", true, detail });
     }
-    // Saved state (autosave runs once a second in the engine tick).
-    const auto* p = lib.find (graphId);
-    const bool pending = engine.isVoiceModified();
-    const juce::String state = pending ? juce::String ("Saving...") : p != nullptr && ! p->builtin ? juce::String ("Saved") : juce::String();
-    if (state != graphRowText)
-    {
-        graphRowText = state;
-        saveState.set (state, (int) (pending ? Role::warning : Role::success));
-        saveState.setVisible (state.isNotEmpty());
-        saveState.setTooltip ("Every change is saved into My Library automatically (starters: as a copy called \"My <name>\").");
-        resized();
-    }
+    graphBox.setItems (std::move (items));
+    // The active library entry while the Voice subgraph still has its name.
+    const auto* active = lib.find (lib.getActiveId());
+    graphBox.setSelectedId (active != nullptr && voiceName.isNotEmpty() && active->name == voiceName ? juce::String (active->id) : juce::String());
+    graphBox.setPlaceholder (voiceName.isNotEmpty() ? "Voice: " + voiceName : juce::String ("Voice: none"));
+    const juce::String text = "Channels on the left, outputs on the right. Double-click a subgraph to edit it. Changes are live and saved automatically.";
+    runsOn.setText (text);
+    runsOn.setTip (text);
+    resized();
 }
 
-void GraphEditor::showUseOnMenu()
+void GraphEditor::useAsVoice (const std::string& libraryId)
 {
-    const auto graphId = engine.getEditGraph();
-    if (graphId.empty())
+    if (libraryId.empty() || engine.getLibrary().find (libraryId) == nullptr)
+        return;
+    flushTextSettings();
+    if (doc.inGesture())
+        doc.endGesture();
+    // Through the document, so it is one undo step like any other edit.
+    const auto* p = engine.getLibrary().find (libraryId);
+    auto g = doc.graph();
+    const auto standalone = p->isGraphVoice() ? *p->graph : voice::buildGraph (p->effects);
+    if (g.findNode (maingraph::voiceNodeId) == nullptr)
     {
-        engine.saveEditedGraph();
+        // No Voice subgraph any more: let the engine put one back between the mic and the main output.
+        const auto error = engine.applyLibraryVoice (libraryId);
+        if (error.isNotEmpty())
+            dialogs.message ("Couldn't use \"" + p->name + "\"", error);
+        refresh();
         return;
     }
-    juce::PopupMenu menu;
-    menu.addSectionHeader ("Run this graph on");
-    std::vector<std::string> ids;
-    for (const auto& c : engine.getChannels())
+    if (! maingraph::replaceDefinition (g, maingraph::voiceNodeId, standalone, p->name.toStdString()))
+        return;
+    std::string err;
+    doc.exitToTop();
+    if (doc.importJson (g.toJson().toStdString(), &err))
     {
-        ids.push_back (c.id);
-        const bool runs = c.graphId == graphId;
-        menu.addItem ((int) ids.size(), (c.input ? "Input: " : "Output: ") + c.name
-                                          + (runs ? juce::String() : c.graphName.isNotEmpty() ? "   (now: " + c.graphName + ")" : juce::String()),
-                      ! runs, runs);
+        engine.getLibrary().setActiveId (libraryId);
+        selection.clear();
+        commit();
     }
-    menu.addSeparator();
-    menu.addItem (-1, "Add channels and pick devices in the Mixer", false, false);
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&useOnButton),
-                        [safe = juce::Component::SafePointer<GraphEditor> (this), ids, graphId] (int r)
-                        {
-                            if (safe == nullptr || r <= 0 || r > (int) ids.size())
-                                return;
-                            safe->flushTextSettings();
-                            const auto error = safe->engine.assignGraph (ids[(size_t) r - 1], safe->engine.getEditGraph());
-                            if (error.isNotEmpty())
-                                safe->dialogs.message ("Couldn't use the graph there", error);
-                            safe->refresh();
-                            if (safe->onGraphChanged)
-                                safe->onGraphChanged();
-                        });
+    else
+        dialogs.message ("Couldn't use \"" + p->name + "\"", juce::String (err));
+    graphRowKey = ~std::uint64_t {};
+    updateGraphRow();
+}
+
+void GraphEditor::insertAsSubgraph (const juce::String& name, const NodeGraph& standalone)
+{
+    // A library graph, template or imported file becomes a subgraph of the
+    // graph being edited, in the middle of the view (wire it up yourself).
+    flushTextSettings();
+    if (doc.inGesture())
+        doc.endGesture();
+    const auto& m = metrics();
+    const auto at = canvas->toWorld (canvas->getLocalBounds().getCentre().toFloat())
+                    - juce::Point<float> (m.graphNodeWidth * 0.5f, m.graphNodeHeight * 0.5f);
+    const float grid = m.graphGrid;
+    std::string why;
+    const auto clip = maingraph::asSubgraphClip (standalone, name.toStdString());
+    const auto fresh = doc.paste (clip.toJson().toStdString(), std::round (at.x / grid) * grid, std::round (at.y / grid) * grid, &why);
+    if (fresh.empty())
+    {
+        dialogs.message ("Couldn't add \"" + name + "\"", why.empty() ? juce::String ("It isn't a usable graph.") : juce::String (why));
+        return;
+    }
+    selection = { fresh.begin(), fresh.end() };
+    commit();
+}
+
+std::string GraphEditor::selectedDefinition() const
+{
+    // The selected subgraph, else the one being edited, else the Voice.
+    if (selection.size() == 1)
+        if (const auto* n = doc.view().findNode (*selection.begin()); n != nullptr && n->type == "subgraph")
+            if (auto it = n->props.find ("def"); it != n->props.end())
+                return it->second;
+    if (doc.inSubgraph())
+        return doc.scopePath().back();
+    if (const auto* n = doc.graph().findNode (maingraph::voiceNodeId); n != nullptr && n->type == "subgraph")
+        if (auto it = n->props.find ("def"); it != n->props.end())
+            return it->second;
+    return {};
 }
 
 void GraphEditor::saveNow()
 {
     flushTextSettings();
-    engine.saveEditedGraph();
-    updateGraphRow();
+    engine.saveNow();
 }
 
 void GraphEditor::saveAs()
 {
     flushTextSettings();
+    const auto defId = selectedDefinition();
+    const auto* d = doc.graph().findSubgraph (defId);
+    if (d == nullptr)
+    {
+        dialogs.message ("Save to My Library", "Select a subgraph first: My Library keeps subgraphs (the Voice, or one you made with Ctrl+G).");
+        return;
+    }
     auto& lib = engine.getLibrary();
-    const auto* p = lib.find (engine.getEditGraph());
-    const auto base = p != nullptr ? (p->builtin ? "My " + p->name : p->name + " copy") : juce::String ("My graph");
-    dialogs.prompt ("Save as", "NAME", lib.uniqueName (base), "Save copy",
-                    [safe = juce::Component::SafePointer<GraphEditor> (this)] (const juce::String& name)
+    dialogs.prompt ("Save to My Library", "NAME", lib.uniqueName (juce::String (d->name)), "Save",
+                    [safe = juce::Component::SafePointer<GraphEditor> (this), defId] (const juce::String& name)
                     {
                         if (safe == nullptr)
                             return;
-                        if (safe->engine.saveEditedGraphAs (name).empty())
+                        if (safe->engine.saveSubgraphToLibrary (defId, name.trim().isEmpty() ? juce::String ("My graph") : name.trim()).empty())
                             safe->dialogs.message ("My Library is full", "Delete some graphs to make room.");
-                        safe->refresh();
-                    },
-                    VoiceLibrary::kMaxNameLength);
-}
-
-void GraphEditor::createNamedGraph (const juce::String& suggested, const NodeGraph& g)
-{
-    auto& lib = engine.getLibrary();
-    dialogs.prompt ("New graph", "NAME", lib.uniqueName (suggested), "Create",
-                    [safe = juce::Component::SafePointer<GraphEditor> (this), g] (const juce::String& name)
-                    {
-                        if (safe == nullptr)
-                            return;
-                        safe->flushTextSettings();
-                        if (safe->doc.inGesture())
-                            safe->doc.endGesture();
-                        const auto issues = GraphRules::check (g);
-                        if (GraphRules::hasErrors (issues))
-                        {
-                            safe->dialogs.message ("Couldn't create the graph", juce::String (GraphRules::firstError (issues)));
-                            return;
-                        }
-                        if (safe->engine.createGraph (name.trim().isEmpty() ? juce::String ("New graph") : name.trim(), g).empty())
-                        {
-                            safe->dialogs.message ("Couldn't create the graph", "My Library is full: delete some graphs to make room.");
-                            return;
-                        }
-                        safe->refresh();
-                        safe->canvas->fit();
+                        safe->graphRowKey = ~std::uint64_t {};
+                        safe->updateGraphRow();
                     },
                     VoiceLibrary::kMaxNameLength);
 }
@@ -2895,49 +2865,58 @@ void GraphEditor::showGraphMenu()
     menu.addSubMenu ("Subgraph", sub);
     menu.addSeparator();
 
+    // My Library and templates come in as subgraphs (D38): there is one graph.
+    auto& lib = engine.getLibrary();
+    std::vector<std::string> libIds;
+    juce::PopupMenu fromLib, asVoice, removeLib;
+    for (const bool builtin : { false, true })
+    {
+        fromLib.addSectionHeader (builtin ? "Starters" : "My Library");
+        asVoice.addSectionHeader (builtin ? "Starters" : "My Library");
+        for (const auto* v : lib.all())
+            if (v->builtin == builtin)
+            {
+                libIds.push_back (v->id);
+                const int k = (int) libIds.size() - 1;
+                fromLib.addItem (1000 + k, v->name);
+                asVoice.addItem (3000 + k, v->name, true, v->name == engine.getVoiceName());
+                if (! builtin)
+                    removeLib.addItem (5000 + k, v->name);
+            }
+    }
+    menu.addSubMenu ("Use as the Voice", asVoice);
+    menu.addSubMenu ("Add from My Library (as a subgraph)", fromLib);
     juce::PopupMenu fresh;
-    fresh.addItem (10, "Empty (Microphone -> Output)");
-    fresh.addItem (11, "Simple chain (soundboard, mixer, limiter)");
-    fresh.addSeparator();
-    fresh.addSectionHeader ("From a template");
     const auto& templates = graphTemplates();
     for (size_t i = 0; i < templates.size(); ++i)
         fresh.addItem (100 + (int) i, juce::String (templates[i].name) + "  -  "
                                           + juce::String (templates[i].description).upToFirstOccurrenceOf (".", false, false));
-    menu.addSubMenu ("New graph", fresh);
-
-    juce::PopupMenu saved;
-    std::vector<std::string> savedIds;
-    const auto current = engine.getEditGraph();
-    for (const bool builtin : { false, true })
-    {
-        saved.addSectionHeader (builtin ? "Starters" : "My graphs");
-        for (const auto* v : engine.getLibrary().all())
-            if (v->builtin == builtin)
-            {
-                savedIds.push_back (v->id);
-                saved.addItem (1000 + (int) savedIds.size() - 1, v->name, true, v->id == current);
-            }
-    }
-    menu.addSubMenu ("Open saved graph", saved);
+    menu.addSubMenu ("Add a template (as a subgraph)", fresh);
     menu.addSeparator();
     menu.addItem (20, "Save now   Ctrl+S   (changes save automatically)");
-    menu.addItem (21, "Save as...");
-    menu.addItem (22, "Rename graph...", engine.getLibrary().find (current) != nullptr && ! engine.getLibrary().find (current)->builtin);
+    menu.addItem (21, "Save the selected subgraph to My Library...", selectedDefinition().size() > 0);
+    menu.addSubMenu ("Delete from My Library", removeLib, removeLib.getNumItems() > 0);
     menu.addSeparator();
-    menu.addItem (30, "Import as a new graph...");
-    menu.addItem (31, "Export this graph...");
+    menu.addItem (30, "Import a graph file (as a subgraph)...");
+    menu.addItem (31, "Export the main graph...");
     menu.addSeparator();
     menu.addItem (32, "Arrange nodes");
     menu.addItem (33, "Fit to view   F");
-    menu.addItem (34, "Clear this graph (undoable)");
+    menu.addItem (34, "Remove all effects (keeps channels and outputs, undoable)");
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&menuButton),
-                        [safe = juce::Component::SafePointer<GraphEditor> (this), savedIds] (int r)
+                        [safe = juce::Component::SafePointer<GraphEditor> (this), libIds] (int r)
     {
         if (safe == nullptr || r <= 0)
             return;
         auto& ed = *safe;
         const auto& list = graphTemplates();
+        auto libraryGraph = [&ed] (const std::string& id) -> std::optional<std::pair<juce::String, NodeGraph>>
+        {
+            const auto* v = ed.engine.getLibrary().find (id);
+            if (v == nullptr)
+                return std::nullopt;
+            return std::make_pair (v->name, v->isGraphVoice() ? *v->graph : voice::buildGraph (v->effects));
+        };
         if (r == 1)
         {
             const auto& m = metrics();
@@ -2946,36 +2925,34 @@ void GraphEditor::showGraphMenu()
                             + juce::Point<float> (step - m.graphNodeWidth * 0.5f, step - m.graphNodeHeight * 0.5f) * ed.canvas->zoom;
             ed.canvas->showAddMenu (at, &ed.menuButton);
         }
-        else if (r == 10)
-            ed.createNamedGraph ("New graph", blankGraph());
-        else if (r == 11)
-        {
-            if (const auto* t = findGraphTemplate ("chain"))
-                ed.createNamedGraph ("New graph", t->graph);
-        }
         else if (r >= 100 && r - 100 < (int) list.size())
-            ed.createNamedGraph (juce::String (list[(size_t) r - 100].name), list[(size_t) r - 100].graph);
-        else if (r >= 1000 && r - 1000 < (int) savedIds.size())
-            ed.graphBox.onChange (juce::String (savedIds[(size_t) r - 1000]));
+            ed.insertAsSubgraph (juce::String (list[(size_t) r - 100].name), list[(size_t) r - 100].graph);
+        else if (r >= 1000 && r - 1000 < (int) libIds.size())
+        {
+            if (const auto g = libraryGraph (libIds[(size_t) r - 1000]))
+                ed.insertAsSubgraph (g->first, g->second);
+        }
+        else if (r >= 3000 && r - 3000 < (int) libIds.size())
+            ed.useAsVoice (libIds[(size_t) r - 3000]);
+        else if (r >= 5000 && r - 5000 < (int) libIds.size())
+        {
+            const auto id = libIds[(size_t) r - 5000];
+            if (const auto* v = ed.engine.getLibrary().find (id))
+                ed.dialogs.confirm ("Delete \"" + v->name + "\"?", "It's removed from My Library. Subgraphs made from it stay in the main graph.", "Delete",
+                                    [safe, id]
+                                    {
+                                        if (safe != nullptr)
+                                        {
+                                            safe->engine.getLibrary().remove (id);
+                                            safe->graphRowKey = ~std::uint64_t {};
+                                            safe->updateGraphRow();
+                                        }
+                                    }, true);
+        }
         else if (r == 20)
             ed.saveNow();
         else if (r == 21)
             ed.saveAs();
-        else if (r == 22)
-        {
-            const auto id = ed.engine.getEditGraph();
-            if (const auto* v = ed.engine.getLibrary().find (id))
-                ed.dialogs.prompt ("Rename graph", "NAME", v->name, "Rename",
-                                   [safe, id] (const juce::String& name)
-                                   {
-                                       if (safe != nullptr)
-                                       {
-                                           safe->engine.getLibrary().rename (id, name);
-                                           safe->updateGraphRow();
-                                       }
-                                   },
-                                   VoiceLibrary::kMaxNameLength);
-        }
         else if (r == 30)
             ed.importGraph();
         else if (r == 31)

@@ -26,10 +26,9 @@ struct GraphIssue
 
     Errors: structure (NodeGraph::validate: ids, types, ports, cycles), a node
     type that isn't available in this version (e.g. "Neural Voice (coming
-    soon)"), no Output or more than one, more than one Soundboard, more than
-    kMaxNodes nodes.
+    soon)"), more than kMaxNodes nodes.
 
-    Warnings: the microphone doesn't reach the Output; an input fed by more
+    Warnings: no Output; the microphone doesn't reach an Output; an input fed by more
     than one wire (the editor allows one per input; older or imported graphs
     are summed by the engine); a "dry" path carries the
     unprocessed voice to the Output alongside a voice-disguising effect (pitch,
@@ -43,6 +42,9 @@ struct GraphRules
     static std::vector<GraphIssue> check (const NodeGraph& graph, const NodeRegistry& registry = builtinNodeRegistry());
     static bool hasErrors (const std::vector<GraphIssue>& issues);
     static std::string firstError (const std::vector<GraphIssue>& issues);
+
+    /** A Channel node set to a microphone (an input channel), not to apps. */
+    static bool isMicrophone (const NodeSpec& n);
 
     /** Node types that disguise the voice (a path through one isn't "raw"). */
     static bool disguisesVoice (const std::string& type);

@@ -7,18 +7,66 @@
 namespace vc {
 
 //==============================================================================
-int InputNode::channelIndexOf (const std::string& id) noexcept
+namespace {
+int parseIndex (const std::string& id, size_t prefix, int lo, int hi) noexcept
 {
-    if (id.size() < 4 || id.compare (0, 3, "in_") != 0)
-        return 0;
+    if (id.size() <= prefix)
+        return -1;
     int k = 0;
-    for (size_t i = 3; i < id.size(); ++i)
+    for (size_t i = prefix; i < id.size(); ++i)
     {
         if (id[i] < '0' || id[i] > '9' || k > 100)
-            return 0;
+            return -1;
         k = k * 10 + (id[i] - '0');
     }
-    return k >= 1 && k <= InputChannelTable::kMaxChannels ? k - 1 : 0;
+    return k >= lo && k <= hi ? k : -1;
+}
+} // namespace
+
+int sourceSlotOf (const std::string& id) noexcept
+{
+    if (id.empty())
+        return 0;
+    if (id == "master")
+        return InputChannelTable::kMasterSlot;
+    if (id.compare (0, 3, "in_") == 0)
+        if (const int k = parseIndex (id, 3, 1, InputChannelTable::kMaxInputs); k > 0)
+            return k - 1;
+    if (id.compare (0, 4, "app_") == 0)
+        if (const int k = parseIndex (id, 4, 2, InputChannelTable::kMaxAppChannels); k > 0)
+            return InputChannelTable::kMasterSlot + k - 1;
+    return -1;
+}
+
+std::string sourceIdOf (int slot)
+{
+    if (slot < 0 || slot >= InputChannelTable::kMaxChannels)
+        return {};
+    if (slot < InputChannelTable::kMaxInputs)
+        return "in_" + std::to_string (slot + 1);
+    if (slot == InputChannelTable::kMasterSlot)
+        return "master";
+    return "app_" + std::to_string (slot - InputChannelTable::kMasterSlot + 1);
+}
+
+int outputSlotOf (const std::string& id) noexcept
+{
+    if (id.empty())
+        return 0;
+    if (id.compare (0, 4, "out_") == 0)
+        if (const int k = parseIndex (id, 4, 1, OutputTable::kMaxOutputs); k > 0)
+            return k - 1;
+    return -1;
+}
+
+std::string outputIdOf (int slot)
+{
+    return slot >= 0 && slot < OutputTable::kMaxOutputs ? "out_" + std::to_string (slot + 1) : std::string();
+}
+
+int InputNode::channelIndexOf (const std::string& id) noexcept
+{
+    return std::max (0, sourceSlotOf (id));   // unknown: the graph's own input (as before D38)
 }
 
 void InputNode::setTextProperty (const std::string& id, const std::string& value)
@@ -32,13 +80,13 @@ std::string InputNode::getTextProperty (const std::string& id) const
     if (id != "channel")
         return {};
     const int k = channel.load (std::memory_order_relaxed);
-    return k > 0 ? "in_" + std::to_string (k + 1) : std::string();
+    return k > 0 ? sourceIdOf (k) : std::string();
 }
 
 std::string InputNode::getReadout() const
 {
     const int k = channel.load (std::memory_order_relaxed);
-    return k > 0 ? "From input channel " + std::to_string (k + 1) : std::string();
+    return k > 0 ? "From " + sourceIdOf (k) : std::string();
 }
 
 void InputNode::process (const std::vector<AudioView>&, std::vector<AudioView>& outputs, int n) noexcept
@@ -76,12 +124,46 @@ void InputNode::process (const std::vector<AudioView>&, std::vector<AudioView>& 
 }
 
 //==============================================================================
+void OutputNode::setTextProperty (const std::string& id, const std::string& value)
+{
+    if (id == "output")
+        target.store (std::max (0, outputSlotOf (value)), std::memory_order_relaxed);
+}
+
+std::string OutputNode::getTextProperty (const std::string& id) const
+{
+    if (id != "output")
+        return {};
+    const int k = target.load (std::memory_order_relaxed);
+    return k > 0 ? outputIdOf (k) : std::string();
+}
+
 void OutputNode::process (const std::vector<AudioView>& inputs, std::vector<AudioView>&, int n) noexcept
 {
     // REAL-TIME CRITICAL
+    const auto& in = inputs[0];
+    if (outputs != nullptr)
+    {
+        // The engine's output table (D38): copy into the output's buffer, or
+        // add when another Output node already wrote it this block.
+        auto& slot = outputs->slots[(size_t) target.load (std::memory_order_relaxed)];
+        if (! slot.valid || slot.numSamples < n || slot.channels[0] == nullptr || slot.channels[1] == nullptr)
+            return;
+        for (int c = 0; c < 2; ++c)
+        {
+            const float* x = in.channels[std::min (c, in.numChannels - 1)];
+            float* d = slot.channels[c];
+            if (! slot.written)
+                std::memcpy (d, x, sizeof (float) * (size_t) n);
+            else
+                for (int i = 0; i < n; ++i)
+                    d[i] += x[i];
+        }
+        slot.written = true;
+        return;
+    }
     if (device == nullptr || numDevice <= 0)
         return;
-    const auto& in = inputs[0];
 
     if (numDevice == 1)
     {

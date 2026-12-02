@@ -21,6 +21,10 @@ To comment on one, open an issue or PR comment and mention its file name, e.g.
 
 ![dark_mixer_custom_graph.png](dark_mixer_custom_graph.png)
 
+### `dark_mixer_effects_route.png`
+
+![dark_mixer_effects_route.png](dark_mixer_effects_route.png)
+
 ### `dark_mixer_mic_blocked.png`
 
 ![dark_mixer_mic_blocked.png](dark_mixer_mic_blocked.png)
@@ -28,10 +32,6 @@ To comment on one, open an issue or PR comment and mention its file name, e.g.
 ### `dark_mixer_monitor.png`
 
 ![dark_mixer_monitor.png](dark_mixer_monitor.png)
-
-### `dark_mixer_take_over.png`
-
-![dark_mixer_take_over.png](dark_mixer_take_over.png)
 
 ## Soundboard
 
@@ -120,10 +120,6 @@ To comment on one, open an issue or PR comment and mention its file name, e.g.
 ### `dark_graph_node_off.png`
 
 ![dark_graph_node_off.png](dark_graph_node_off.png)
-
-### `dark_graph_offline.png`
-
-![dark_graph_offline.png](dark_graph_offline.png)
 
 ### `dark_graph_subgraph.png`
 

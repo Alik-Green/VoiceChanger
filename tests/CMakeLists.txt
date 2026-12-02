@@ -14,6 +14,7 @@ add_executable(vc_tests
   test_graph_engine.cpp
   test_hotkeys.cpp
   test_triggers.cpp
+  test_main_graph.cpp
 )
 target_link_libraries(vc_tests PRIVATE VoiceChanger::vc_core)
 target_include_directories(vc_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -174,6 +175,10 @@ set(VC_TEST_CASES
   graph_document_collapses_edits_and_expands_subgraphs
   graph_document_parameter_drags_are_single_undo_steps
   templates_use_real_parameters_and_copy_paste_works_between_graphs
+  main_graph_ids_map_to_slots
+  main_graph_default_wiring_and_routes
+  main_graph_library_voices_become_subgraph_definitions
+  main_graph_runs_several_sources_into_several_outputs
 )
 
 foreach(test_case IN LISTS VC_TEST_CASES)

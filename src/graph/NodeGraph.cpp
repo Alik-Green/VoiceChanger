@@ -251,11 +251,8 @@ std::string NodeGraph::validate (const NodeRegistry& registry, bool allowSlashId
                 return "subgraph '" + d.name + "' contains itself";
     }
 
-    int soundboards = 0;
-    for (const auto& node : nodes)
-        soundboards += node.type == "soundboard_source" ? 1 : 0;
-    if (soundboards > 1)
-        return "a graph can contain only one Soundboard node";
+    // Several Soundboard nodes are fine (D38): each reads the engine's
+    // once-per-block soundboard mix.
 
     if (hasCycle())
         return "graph contains a cycle";
