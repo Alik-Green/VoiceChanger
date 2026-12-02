@@ -546,7 +546,7 @@ the taps' phase relation drifts, so the sum swelled and cancelled at the grain r
 - **How, without a driver.** Sonar installs virtual sound cards per category and lets Windows
   route each app there (per-app default device). We can't create devices (see D33), so an app on
   a channel is **recorded** with WASAPI process loopback (D32's `ProcessCapture`, Windows 10
-  2004+) and **muted in Windows** (`ISimpleAudioVolume`; loopback still records a muted app), so
+  2004+) and **muted in Windows** (`ISimpleAudioVolume`; wrong: loopback records after the mute, see D39), so
   it is only heard through VoiceChanger. Each recorded app is a *tap* (max 16): a `ChannelInput`
   on `app:<exe>` feeding its own `MonitorBridge`, pulled once per device block.
 - **Through the channel's graph.** A tap is mixed into the graph *input* of its channel: for an
@@ -657,4 +657,38 @@ over all audio*, and every channel had its own graph picker. Now:
   8c (channels and routes), 8d (Voice subgraph, library, the v0.6 migration from a hand-written
   schema 1 file) and 8e (apps in Master / Media, not routed = not captured, run apps off, removing a
   channel).
+
+## D39. Apps are turned down, not muted; Send-to checkboxes; program names
+
+User report on v0.7.0 (SteelSeries Sonar, Helium browser): with Master sent to the headphones
+nothing was heard and Master's meter stayed flat; turning the route off brought the sound back
+(Windows playing the app normally, not VoiceChanger).
+
+- **Cause.** Windows' process loopback records an app *after* its volume in the Windows volume
+  mixer: a muted (or 0-volume) app records silence. Since D32 VoiceChanger muted every app it
+  recorded, so it recorded silence. Our Linux tests use the built-in test-tone app, which skips
+  Windows entirely, so they couldn't see it. (Confirmed independently by the peresmeshnik project,
+  which measured the same on a Windows CI runner and ducks instead.)
+- **Fix.** A recorded app is turned **down** to `AppBoost::kTurnDown` = 0.001 (-60 dB: inaudible on
+  its own device) and its recording boosted by 1000. Windows mixes in 32-bit float and we capture
+  float, so the boosted recording equals the original. Older versions' mutes are undone on the way
+  (`setAppTurnedDown` unmutes). The volume before is remembered and given back on release; a
+  leftover 0.001 (a crash) is given back as full volume.
+- **Safety.** A stream that isn't turned down yet (a new tab, the first moments) would come out
+  60 dB too loud. A turned-down app can't record louder than 0.0015, so any louder packet is passed
+  at unity gain for 0.3 s and the app is turned down again at once (`ProcessCapture::takeLoud`).
+  The worst case, a very quiet untouched stream, is bounded below +4 dBFS. Unit-tested
+  (`app_boost_*`).
+- **Which process.** Two programs can share a file name (Chrome and Helium are both chrome.exe), so
+  the captured process tree is now the one with an **active audio session**, walked up to its
+  root, instead of the first chrome.exe found.
+- **Names.** Apps show the program's own name from its version resource (FileDescription, else
+  ProductName): "Helium", not "chrome". Remembered in channels.json for apps that aren't running.
+- **Mixer.** The *Heard on* buttons were read as "red = muted". They are **Send to** checkboxes
+  now (ticked = plays there), and the line under them says what happens ("Not sent anywhere, so
+  VoiceChanger leaves its apps alone" / "Its apps play through VoiceChanger"). App lights: green =
+  sound arriving now (a per-app peak from the audio thread), green ring = recorded but silent, grey
+  = playing normally through Windows.
+- **Migration.** An old output without a device isn't migrated any more (it played nowhere and
+  became a confusing "Choose a device" row).
 

@@ -25,6 +25,7 @@
 #include <atomic>
 #include <functional>
 #include <future>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -281,6 +282,7 @@ public:
         std::string channel;      // "" = Master
         bool playing = false;     // has an audio session right now
         bool captured = false;    // recorded right now
+        bool sounding = false;    // its sound is reaching VoiceChanger right now (last ~1.5 s)
         juce::String status;      // capture state ("" = fine)
     };
     /** Apps playing now plus every app that is on an app channel. */
@@ -480,8 +482,11 @@ private:
     {
         juce::String exe;
         bool used = false;
-        bool muteInWindows = false;
+        bool muteInWindows = false;                   // turned down in Windows while recorded (D39)
         std::unique_ptr<MonitorBridge> bridge;
+        std::atomic<float> peak { 0.0f };             // audio thread: max since the message thread last read it
+        double lastSoundAt = -100.0;                  // message thread
+        bool sounding = false;
         std::unique_ptr<ChannelInput> input;          // "app:<exe>" (process loopback)
         std::atomic<int> source { -1 };               // the app channel's table slot
         std::vector<float> l, r;
@@ -497,6 +502,7 @@ private:
     };
     std::vector<AppRoute> appRoutes;
     std::vector<apps::AudioApp> playingApps;
+    std::map<juce::String, juce::String> appNames;   // exe (lower case) -> the program's own name, as last seen
     bool runApps = true;
     bool pendingAppsOutput = false;               // Master has no output yet: pick one when devices are known
     double lastAppScan = -100.0;

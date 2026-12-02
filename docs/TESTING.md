@@ -258,7 +258,7 @@ favorites / icons persistence and the automatic icon choice.
 | E10.2 | Update from v0.6 with channels and an output graph | Your voice still sounds the same; the old output graph is a subgraph before that output in the Graph view; `graph.v0.6.json` exists next to `graph.json` | Voice lost; error banner |
 | E10.3 | **Add channel > App channel**, name it Media, drag Chrome onto it, play YouTube | Chrome's level moves on Media's meter; Media's fader changes its volume; Master no longer lists it | Heard twice; silence |
 | E10.4 | On Media, click **Headphones** off | Chrome plays normally through Windows (not captured) | Stays muted; silence |
-| E10.5 | Graph view: wire *Media -> Reverb -> Headphones* | Reverb only on Chrome; Media's *Headphones* button says *(effects)* and opens the Graph view | Reverb on the voice |
+| E10.5 | Graph view: wire *Media -> Reverb -> Headphones* | Reverb only on Chrome; Media's *Headphones* checkbox says *(via effects)* and opens the Graph view | Reverb on the voice |
 | E10.6 | Pick *Deep Voice* in the voice picker, then use a next-voice hotkey | The Voice subgraph's contents change; the rest of the graph stays | Channels wiring lost |
 | E10.7 | Graph > Clear, then Graph > Templates > Harmony | The mic goes Microphone -> Harmony (Voice) -> Virtual mic again | Template floating unwired |
 | E10.8 | Remove the Media channel | Chrome goes back to Master | Chrome stays muted |
@@ -267,4 +267,14 @@ favorites / icons persistence and the automatic icon choice.
 
 Automated: vc_tests `main_graph_*`; engine self-test 8c / 8d / 8e (`--engine-selftest`); the
 screenshots `dark_mixer`, `dark_mixer_channels`, `dark_mixer_effects_route`, `dark_graph_channels`.
+
+## v0.7.1: app sound through VoiceChanger, Send-to checkboxes (D39)
+
+| # | Do | Expect | Bad |
+|---|---|---|---|
+| E11.1 | Play a YouTube video in your browser, Master ticked to *Headphones* | You hear it on the headphones; Master's meter moves; the browser's light in Master is green; in the Windows volume mixer the browser shows 0 | Silence; flat meter; heard twice |
+| E11.2 | Untick *Headphones* on Master | The line says VoiceChanger leaves its apps alone; the browser plays normally through Windows at its old volume | Stays at 0 |
+| E11.3 | Open a new tab with sound while captured | At most a short normal-level blip, never a loud burst | A loud burst |
+| E11.4 | Quit VoiceChanger | Every app's Windows volume is back to what it was | Stays at 0 |
+| E11.5 | Look at the app names | The program's own names (e.g. *Helium* for the Helium browser) | "chrome" |
 

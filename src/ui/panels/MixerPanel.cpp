@@ -42,9 +42,9 @@ public:
         else if (info.status.isNotEmpty())
             tip << ". " << info.status;
         else if (info.captured)
-            tip << ". Plays through " << channelName;
+            tip << (info.sounding ? ". Its sound is coming through " : ". Recorded, but silent right now, on ") << channelName;
         else
-            tip << ". Plays normally through Windows (" << channelName << " isn't connected to an output)";
+            tip << ". Plays normally through Windows (" << channelName << " isn't sent to any output)";
         tip << ". Drag it onto another channel; click for options.";
         setTooltip (tip);
     }
@@ -62,15 +62,24 @@ public:
         g.fillRoundedRectangle (r, 5.0f);
         g.setColour (col (Role::divider));
         g.drawRoundedRectangle (r, 5.0f, 1.0f);
-        // Status LED: green = playing through VoiceChanger, amber = a capture
-        // problem, grey = not playing or playing normally.
-        auto led = r.removeFromLeft (20.0f).withSizeKeepingCentre (7.0f, 7.0f);
-        const auto ledCol = ! info.playing ? col (Role::textDisabled)
-                          : info.status.isNotEmpty() ? col (Role::warning)
-                          : info.captured ? col (Role::success)
-                                          : col (Role::textSecondary);
-        g.setColour (ledCol);
-        g.fillEllipse (led);
+        // Status LED: green = its sound is coming through VoiceChanger, green
+        // ring = recorded but silent right now, amber = a capture problem,
+        // grey = not playing or playing normally through Windows.
+        auto led = r.removeFromLeft (20.0f).withSizeKeepingCentre (8.0f, 8.0f);
+        if (info.captured && info.status.isEmpty() && ! info.sounding)
+        {
+            g.setColour (col (Role::success));
+            g.drawEllipse (led.reduced (0.75f), 1.5f);
+        }
+        else
+        {
+            const auto ledCol = ! info.playing ? col (Role::textDisabled)
+                              : info.status.isNotEmpty() ? col (Role::warning)
+                              : info.sounding ? col (Role::success)
+                                              : col (Role::textSecondary);
+            g.setColour (ledCol);
+            g.fillEllipse (led);
+        }
         g.setColour (info.playing ? col (Role::text) : col (Role::textSecondary));
         g.setFont (Theme::get().small());
         g.drawText (info.name, r.withTrimmedRight (6.0f), juce::Justification::centredLeft, true);
@@ -113,7 +122,7 @@ public:
         }
         firstCaption.setText (c.kind == Kind::input ? "RECORDS FROM" : c.kind == Kind::output ? "PLAYS ON"
                               : c.master ? "APPS (EVERY APP NOT ON ANOTHER CHANNEL)" : "APPS");
-        secondCaption.setText (c.kind == Kind::output ? "FED BY" : "HEARD ON");
+        secondCaption.setText (c.kind == Kind::output ? "COMES FROM" : "SEND TO (TICK WHERE YOU WANT TO HEAR IT)");
         gainText.setJustification (juce::Justification::centred);
         gainText.setColourRole ((int) Role::textSecondary);
         fader.setTitle (c.name + " volume");
@@ -550,12 +559,13 @@ void MixerPanel::rebuild (const AudioEngine::Status& s)
                 const auto it = std::find_if (c.routes.begin(), c.routes.end(), [&o] (const maingraph::Route& r) { return r.output == o.id; });
                 const bool on = it != c.routes.end();
                 const bool throughEffects = on && ! it->direct;
-                auto* chip = row->routes.add (new ToggleChip (o.name + (throughEffects ? " (effects)" : ""), Icon::speaker));
+                auto* chip = row->routes.add (new ToggleChip (o.name + (throughEffects ? " (via effects)" : ""), Icon::speaker));
+                chip->setCheckStyle (true);
                 chip->setToggleState (on, juce::dontSendNotification);
-                chip->setTitle (c.name + " on " + o.name);
+                chip->setTitle ("Send " + c.name + " to " + o.name);
                 if (throughEffects)
                 {
-                    chip->setTooltip ("Heard on " + o.name + " through effects in the main graph. Change that in the Graph view.");
+                    chip->setTooltip (c.name + " reaches " + o.name + " through effects in the main graph. Change that in the Graph view.");
                     chip->setClickingTogglesState (false);
                     chip->onClick = [this]
                     {
@@ -565,8 +575,8 @@ void MixerPanel::rebuild (const AudioEngine::Status& s)
                 }
                 else
                 {
-                    chip->setTooltip (on ? "Heard on " + o.name + " (a direct wire in the main graph). Click to stop."
-                                         : "Click to hear " + c.name + " on " + o.name + ".");
+                    chip->setTooltip (on ? "Ticked: " + c.name + " plays on " + o.name + ". Click to stop sending it there."
+                                         : "Not ticked: " + c.name + " doesn't play on " + o.name + ". Click to send it there.");
                     const std::string out = o.id;
                     chip->onClick = [safe, id, out, chip]
                     {
@@ -587,8 +597,14 @@ void MixerPanel::rebuild (const AudioEngine::Status& s)
             juce::String note = c.kind == Kind::apps ? status : juce::String();
             if (c.id == "in_1" && engine.getVoiceName().isNotEmpty())
                 note << (note.isEmpty() ? "" : " ") << "Your voice runs through \"" << engine.getVoiceName() << "\" on its way to the virtual mic.";
-            if (c.kind == Kind::apps && note.isEmpty())
-                note = c.routes.empty() ? juce::String() : "Heard through the main graph's outputs, after this channel's volume.";
+            if (note.isEmpty())
+            {
+                if (c.routes.empty())
+                    note = c.kind == Kind::apps ? "Not sent anywhere, so VoiceChanger leaves its apps alone: they play normally through Windows."
+                                                : "Not sent anywhere: nobody hears this input.";
+                else if (c.kind == Kind::apps)
+                    note = "Its apps play through VoiceChanger (turned down in the Windows volume mixer so you don't hear them twice).";
+            }
             row->secondText.setText (note);
             row->secondText.setTip (note);
             row->secondText.setColourRole (c.kind == Kind::apps ? role : (int) Role::textSecondary);
@@ -600,7 +616,7 @@ void MixerPanel::rebuild (const AudioEngine::Status& s)
                 for (const auto& r : src.routes)
                     if (r.output == id)
                         feeds.add (src.name + (r.direct ? "" : " (through effects)"));
-            juce::String text = feeds.isEmpty() ? juce::String ("Nothing plays here yet: turn it on in a channel's HEARD ON, or wire it in the Graph view.")
+            juce::String text = feeds.isEmpty() ? juce::String ("Nothing plays here yet: tick it under a source's SEND TO, or wire it in the Graph view.")
                                                 : feeds.joinIntoString (", ") + ".";
             if (c.bridgeMs > 0.05)
                 text << " +" << juce::String (c.bridgeMs, 1) << " ms clock bridge.";

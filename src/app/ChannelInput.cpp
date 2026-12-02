@@ -13,18 +13,20 @@ ChannelInput::ChannelInput (MonitorBridge& b, DeviceTypeFactory types) : bridge 
 ChannelInput::~ChannelInput()
 {
     close();
-    if (mutedApp.isNotEmpty())
-        apps::setAppMuted (mutedApp, false);
+    if (turnedDownApp.isNotEmpty())
+        apps::setAppTurnedDown (turnedDownApp, false);
 }
 
-void ChannelInput::setMuteApp (bool mute)
+void ChannelInput::setTurnDownApp (bool down)
 {
-    muteApp = mute;
-    nextMuteCheck = 0.0;
-    if (! mute && mutedApp.isNotEmpty())
+    turnDownApp = down;
+    nextTurnDownCheck = 0.0;
+    if (! down)
     {
-        apps::setAppMuted (mutedApp, false);
-        mutedApp = {};
+        appCapture.setBoost (false);
+        if (turnedDownApp.isNotEmpty())
+            apps::setAppTurnedDown (turnedDownApp, false);
+        turnedDownApp = {};
     }
 }
 
@@ -32,13 +34,14 @@ void ChannelInput::setDevice (const juce::String& name)
 {
     if (name == device)
         return;
-    if (mutedApp.isNotEmpty() && name != device)
+    if (turnedDownApp.isNotEmpty() && name != device)
     {
-        apps::setAppMuted (mutedApp, false);   // the previous app plays normally again
-        mutedApp = {};
+        appCapture.setBoost (false);
+        apps::setAppTurnedDown (turnedDownApp, false);   // the previous app plays normally again
+        turnedDownApp = {};
     }
     device = name;
-    nextMuteCheck = 0.0;
+    nextTurnDownCheck = 0.0;
     failures = 0;
     nextAttemptAt = 0.0;   // try right away on the next tick
 }
@@ -143,12 +146,14 @@ juce::String ChannelInput::open (const juce::String& typeName, const juce::Strin
 void ChannelInput::tickApp (double now, double mainRate)
 {
     const auto exe = appExe();
-    if (muteApp && now >= nextMuteCheck)
+    // New sessions (the app restarted, a new stream) may start at full
+    // volume: re-checked every 2 s, and at once when the capture heard one.
+    if (turnDownApp && (now >= nextTurnDownCheck || appCapture.takeLoud()))
     {
-        // New sessions (the app restarted, a new stream) start unmuted.
-        nextMuteCheck = now + 2.0;
-        apps::setAppMuted (exe, true);
-        mutedApp = exe;
+        nextTurnDownCheck = now + 2.0;
+        apps::setAppTurnedDown (exe, true);
+        turnedDownApp = exe;
+        appCapture.setBoost (true);   // its recording is 60 dB down now: bring it back up (D39)
     }
     if (appOpen.isNotEmpty())
     {

@@ -70,7 +70,7 @@ private:
     AudioEngine& engine;
     DialogHost& dialogs;
     TextLabel title { "Channels", TextLabel::Style::caps };
-    TextLabel subtitle { "Every app starts in Master. Add an app channel and drag apps into it; effects live in the Graph view.", TextLabel::Style::small };
+    TextLabel subtitle { "Every app starts in Master. Tick an output under SEND TO to hear a channel there; drag apps between channels; effects live in the Graph view.", TextLabel::Style::small };
     TextLabel sourcesHeader { "SOURCES", TextLabel::Style::caps };
     TextLabel outputsHeader { "OUTPUTS", TextLabel::Style::caps };
     PushButton addButton { "Add channel", PushButton::Kind::neutral, Icon::plus };

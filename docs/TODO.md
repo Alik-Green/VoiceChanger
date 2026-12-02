@@ -49,7 +49,7 @@ subgraphs), the Mixer with Sources / Outputs and Heard-on buttons, every app in 
 first start, app channels that start empty.
 
 Still open:
-- [ ] Drag a Mixer source onto an output to route it (today: the Heard-on buttons).
+- [ ] Drag a Mixer source onto an output to route it (today: the Send-to checkboxes).
 - [ ] Per-route volume (a gain on a direct wire) without adding a Gain node.
 
 ### Apps as input channels — done (`v0.5.0`, D32)
