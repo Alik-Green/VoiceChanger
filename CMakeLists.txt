@@ -217,6 +217,11 @@ add_library(vc_core STATIC
   src/nodes/PitchShifters.cpp
   src/nodes/PitchShiftNode.cpp
   src/nodes/PitchBufferAdvice.cpp
+  src/nodes/ControlNodes.cpp
+  src/nodes/SpatialNodes.cpp
+  src/nodes/CreativeNodes.cpp
+  src/dsp/Hrtf.cpp
+  src/dsp/HrtfData.cpp
   src/sound/SoundboardEngine.cpp
   src/monitor/MonitorBridge.cpp
   src/ui/theme/ThemeTokens.cpp   # GUI-free design tokens (unit-tested)

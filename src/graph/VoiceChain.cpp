@@ -9,7 +9,6 @@ namespace vc::voice {
 NodeGraph buildGraph (const std::vector<NodeSpec>& fx, const NodeRegistry& registry)
 {
     NodeGraph g;
-    const bool hasSoundboard = registry.find ("soundboard_source") != nullptr;
 
     g.addNode (chain::mic, "input", 0, 0);
     std::string previous = chain::mic;
@@ -29,11 +28,7 @@ NodeGraph buildGraph (const std::vector<NodeSpec>& fx, const NodeRegistry& regis
 
     g.addNode (chain::mixer, "mixer", x, 0);
     g.connect (previous, 0, chain::mixer, 0);
-    if (hasSoundboard)
-    {
-        g.addNode (chain::soundboard, "soundboard_source", x - 160.0f, 140);
-        g.connect (chain::soundboard, 0, chain::mixer, 1);
-    }
+    // D41: no Soundboard node - the soundboard is the main graph's Soundboard input.
     g.addNode (chain::limiter, "limiter", x + 160.0f, 0);
     g.addNode (chain::out, "output", x + 320.0f, 0);
     g.connect (chain::mixer, 0, chain::limiter, 0);

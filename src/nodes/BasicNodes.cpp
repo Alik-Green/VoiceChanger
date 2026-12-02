@@ -1,4 +1,5 @@
 #include "BasicNodes.h"
+#include "sound/SoundboardEngine.h"
 
 #include <algorithm>
 #include <cmath>
@@ -66,6 +67,8 @@ std::string outputIdOf (int slot)
 
 int InputNode::channelIndexOf (const std::string& id) noexcept
 {
+    if (id == kSoundboardSourceId)
+        return kSoundboard;
     return std::max (0, sourceSlotOf (id));   // unknown: the graph's own input (as before D38)
 }
 
@@ -80,13 +83,13 @@ std::string InputNode::getTextProperty (const std::string& id) const
     if (id != "channel")
         return {};
     const int k = channel.load (std::memory_order_relaxed);
-    return k > 0 ? sourceIdOf (k) : std::string();
+    return k == kSoundboard ? std::string (kSoundboardSourceId) : k > 0 ? sourceIdOf (k) : std::string();
 }
 
 std::string InputNode::getReadout() const
 {
     const int k = channel.load (std::memory_order_relaxed);
-    return k > 0 ? "From " + sourceIdOf (k) : std::string();
+    return k == kSoundboard ? std::string ("Every soundboard sound") : k > 0 ? "From " + sourceIdOf (k) : std::string();
 }
 
 void InputNode::process (const std::vector<AudioView>&, std::vector<AudioView>& outputs, int n) noexcept
@@ -96,7 +99,31 @@ void InputNode::process (const std::vector<AudioView>&, std::vector<AudioView>& 
     bool any = false;
     const float* const* src0 = device;
     int numSrc = numDevice;
-    if (const int k = channel.load (std::memory_order_relaxed); k > 0 && inputs != nullptr)
+    const float* sb[2] = { nullptr, nullptr };
+    if (const int k = channel.load (std::memory_order_relaxed); k == kSoundboard)
+    {
+        // The soundboard mix: the engine's once-per-block render, or (no engine) render it here.
+        src0 = nullptr;
+        numSrc = 0;
+        if (sbMix != nullptr && sbMix->valid && sbMix->numSamples == n)
+        {
+            if (! sbMix->silent)
+            {
+                sb[0] = sbMix->left;
+                sb[1] = sbMix->right;
+                src0 = sb;
+                numSrc = 2;
+            }
+        }
+        else if (sbEngine != nullptr && out.numChannels >= 2)
+        {
+            out.silent = ! sbEngine->render (out.channels[0], out.channels[1], n);
+            for (int c = 2; c < out.numChannels; ++c)
+                std::memset (out.channels[c], 0, sizeof (float) * (size_t) n);
+            return;
+        }
+    }
+    else if (k > 0 && inputs != nullptr)
     {
         // Another input channel's processed audio; silence while it isn't running.
         const auto& slot = inputs->slots[(size_t) k];

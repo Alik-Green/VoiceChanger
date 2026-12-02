@@ -31,7 +31,7 @@ bool GraphRules::isMicrophone (const NodeSpec& n)
     if (n.type != "input")
         return false;
     const auto it = n.props.find ("channel");
-    return it == n.props.end() || it->second.empty() || it->second.rfind ("in_", 0) == 0;
+    return it == n.props.end() || it->second.empty() || it->second.rfind ("in_", 0) == 0;   // not "soundboard" / "master" / "app_k"
 }
 
 std::vector<GraphIssue> GraphRules::check (const NodeGraph& g, const NodeRegistry& registry)

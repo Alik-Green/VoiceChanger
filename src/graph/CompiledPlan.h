@@ -26,6 +26,9 @@ class IDeviceOutputNode;
       latency. (An in-place skipped node costs nothing at all.)
     - Several connections into one input port are summed into a scratch buffer.
     - Latency is the CRITICAL (longest) path from inputs to outputs, not a sum.
+    - Control wires (PortKind::control, D40) use audio buffers but, like
+      trigger wires, only order execution: no latency, no alignment. An
+      unwired input has AudioView::connected == false.
     - Trigger wires (PortKind::event) carry EventBuffers, not audio: they
       order execution (a detector runs before the action it drives, so an
       event acts in the same block) but never count for latency or alignment.

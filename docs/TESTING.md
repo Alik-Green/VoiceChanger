@@ -278,3 +278,27 @@ screenshots `dark_mixer`, `dark_mixer_channels`, `dark_mixer_effects_route`, `da
 | E11.4 | Quit VoiceChanger | Every app's Windows volume is back to what it was | Stays at 0 |
 | E11.5 | Look at the app names | The program's own names (e.g. *Helium* for the Helium browser) | "chrome" |
 
+
+## v0.8.0: the VoiceChanger switch, the Soundboard input, 3D and new nodes (D40, D41)
+
+| # | Do | Expect | Bad |
+|---|---|---|---|
+| E12.1 | Play YouTube; the top bar chip says *VoiceChanger ON* | You hear it on the headphones through VoiceChanger (Master's meter moves, the browser shows 0 in the Windows volume mixer) | Silence; heard twice |
+| E12.2 | Click the chip (or the Mixer's power button, or the tray item) to turn it **off** | The browser plays normally through Windows at its old volume; VoiceChanger adds nothing to the headphones; your voice still reaches Discord (virtual mic) | Browser stays at 0; voice gone |
+| E12.3 | On again; in the Graph view delete the *Master -> Headphones* wire | Every app goes silent (nothing is wired), the Master row's *Heard on* says nowhere | Apps play through Windows |
+| E12.4 | The Mixer has no Send-to buttons; click a row's *Heard on* line | The Graph view opens | |
+| E12.5 | Graph view: the **Soundboard** input is on the left, wired to the virtual mic. Play a pad | Discord hears it; select the Soundboard input and press Delete: it stays | Pad silent; input deleted |
+| E12.6 | Wire *Soundboard -> Reverb -> Headphones* as well | The pad has reverb on the headphones only | |
+| E12.7 | Update from v0.7.1 with a voice that had a Soundboard node | The soundboard still plays on the virtual mic; no Soundboard node is left inside the Voice subgraph | Silence; plays twice |
+| E12.8 | Templates > *Circling around your head*, headphones on | Your voice moves around your head every 5 s, also behind you, without clicks | Clicks; only left / right |
+| E12.9 | Templates > *Pitch picks the direction*; hum low, then high | Low notes on the left, high notes on the right | |
+| E12.10 | Add node > Subgraphs > *Where is it?* between Master and Headphones; play a binaural "virtual barber shop" video | The Direction Detector readout follows the sound (left / right) | Stuck at 0 |
+| E12.11 | *Game footsteps enhancer* on a game's channel | Steps easier to place left / right, nothing louder than before overall | Pumping; distorted |
+| E12.12 | Templates > *Loop yourself*: select *Button: Record*, press Fire, speak, press Fire again | The phrase repeats under your voice until you press Stop | |
+
+Automated: vc_tests in `test_spatial.cpp` (Map Range / Math / Pan law, left-ear-only, HRTF symmetry,
+3D panner left / right energy, detecting a direction panned with the HRTF (within 15 degrees),
+Direction Enhancer at 100 % = input, crossover bands add up to the input, looper, reverse, 35 new
+nodes fuzzed with NaN / inf / random parameters at 44.1 and 96 kHz, the Soundboard input's
+migration and its once-per-block mix); engine self-test 8d / 8e (no Soundboard node in the flat
+graph, the Soundboard input reaches an output, VoiceChanger off = apps not touched).

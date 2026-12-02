@@ -24,8 +24,9 @@ namespace vc::ui {
     output (the virtual mic) and others such as headphones. Each row: a strip
     (name, vertical fader, LED meter, mute) | its device, or its apps (dragged
     between app channels) | where it is heard (output toggles = direct wires
-    in the main graph; routes through effects are shown and edited in the
-    Graph view). Outputs list what feeds them. The top bar adds channels.
+    in the main graph; read-only since D41: wiring is done in the Graph
+    view). Outputs list what feeds them. The top bar holds THE VoiceChanger
+    switch (D41) and adds channels.
 
     Message thread only. tick() at 30 fps while the Mixer is shown.
 */
@@ -70,7 +71,9 @@ private:
     AudioEngine& engine;
     DialogHost& dialogs;
     TextLabel title { "Channels", TextLabel::Style::caps };
-    TextLabel subtitle { "Every app starts in Master. Tick an output under SEND TO to hear a channel there; drag apps between channels; effects live in the Graph view.", TextLabel::Style::small };
+    TextLabel subtitle { "Every app starts in Master; drag apps between channels. Where each channel is heard, and its effects, are set in the Graph view.", TextLabel::Style::small };
+    ToggleChip powerButton { "VoiceChanger", Icon::power };
+    void syncPower();
     TextLabel sourcesHeader { "SOURCES", TextLabel::Style::caps };
     TextLabel outputsHeader { "OUTPUTS", TextLabel::Style::caps };
     PushButton addButton { "Add channel", PushButton::Kind::neutral, Icon::plus };

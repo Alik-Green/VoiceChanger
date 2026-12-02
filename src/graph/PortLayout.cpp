@@ -26,7 +26,8 @@ std::vector<const NodeSpec*> subgraphPortNodes (const std::vector<NodeSpec>& nod
 PortKind subgraphPortKind (const NodeSpec& n)
 {
     const auto it = n.params.find ("signal");
-    return it != n.params.end() && it->second >= 0.5f ? PortKind::event : PortKind::audio;
+    const float v = it != n.params.end() ? it->second : 0.0f;
+    return v >= 1.5f ? PortKind::control : v >= 0.5f ? PortKind::event : PortKind::audio;
 }
 
 std::string subgraphPortName (const NodeSpec& n, int index, bool input)

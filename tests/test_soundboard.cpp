@@ -460,6 +460,18 @@ TEST (soundboard_json_round_trip_and_hostile_input)
     c.tick();
 }
 
+namespace {
+/** A voice graph with the Soundboard input (D41) wired into its mixer. */
+NodeGraph voiceWithSoundboardInput()
+{
+    auto g = voice::buildGraph ({});
+    auto& sbIn = g.addNode ("soundboard", "input", 0.0f, 140.0f);
+    sbIn.props["channel"] = kSoundboardSourceId;
+    g.connect ("soundboard", 0, chain::mixer, 1);
+    return g;
+}
+} // namespace
+
 TEST (soundboard_mixes_into_the_voice_graph_and_stays_bit_exact_when_silent)
 {
     TempDir tmp;
@@ -467,8 +479,8 @@ TEST (soundboard_mixes_into_the_voice_graph_and_stays_bit_exact_when_silent)
     GraphRuntime rt (builtinNodeRegistry(), NodeContext { &sb });
     sb.prepare (48000.0, 512);
     rt.prepare (48000.0, 512);
-    CHECK (rt.setGraph (voice::buildGraph ({})).empty());
-    CHECK (rt.getGraph().findNode (chain::soundboard) != nullptr);
+    CHECK (voice::buildGraph ({}).findNode (chain::soundboard) == nullptr);   // D41: no Soundboard node in voices
+    CHECK (rt.setGraph (voiceWithSoundboardInput()).empty());
     CHECK_EQ (rt.getLatencySamples(), 0);
 
     juce::WavAudioFormat wav;
@@ -593,7 +605,7 @@ TEST (unwired_play_sound_uses_the_soundboard_mix_and_orphaned_buses_are_freed)
     const auto id = writeDcPad (sb, tmp.dir);
 
     // Play Sound with its output unconnected: the sound goes to the soundboard mix (bus 0).
-    NodeGraph g = voice::buildGraph ({});
+    NodeGraph g = voiceWithSoundboardInput();
     g.addNode ("btn", "trig_button");
     g.addNode ("snd", "act_sound").props["pad"] = id;
     g.connect ("btn", 0, "snd", 0);
@@ -606,7 +618,7 @@ TEST (unwired_play_sound_uses_the_soundboard_mix_and_orphaned_buses_are_freed)
     CHECK (a.bus == 0u);
     sb.play (id, a.bus);
     runBlocks (rt, 2);
-    CHECK_NEAR (runBlocks (rt, 1)[32], 0.25f, 1e-3);   // through the Soundboard node
+    CHECK_NEAR (runBlocks (rt, 1)[32], 0.25f, 1e-3);   // through the Soundboard input
     sb.stopAll();
     runBlocks (rt, 20);
     CHECK (! padPlaying (sb, id));
@@ -632,8 +644,8 @@ TEST (soundboard_nodes_share_the_engines_once_per_block_mix)
     a.prepare (48000.0, 64);
     b.prepare (48000.0, 64);
     const auto id = writeDcPad (sb, tmp.dir);
-    CHECK (a.setGraph (voice::buildGraph ({})).empty());
-    CHECK (b.setGraph (voice::buildGraph ({})).empty());
+    CHECK (a.setGraph (voiceWithSoundboardInput()).empty());
+    CHECK (b.setGraph (voiceWithSoundboardInput()).empty());
 
     std::vector<float> l (64), r (64), inL (64, 0.0f), inR (64, 0.0f), oa (64), oa2 (64), ob (64), ob2 (64);
     const float* in[] = { inL.data(), inR.data() };

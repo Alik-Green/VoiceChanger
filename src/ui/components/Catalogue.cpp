@@ -26,7 +26,15 @@ Icon iconForNodeType (const std::string& type)
     if (type == "tremolo" || type == "vibrato" || type == "phaser" || type == "ring_mod" || type == "auto_wah"
         || type == "freq_shift") return Icon::sine;
     if (type == "filter") return Icon::eq;
-    if (type == "stereo") return Icon::headphones;
+    if (type == "stereo" || type == "pan" || type == "channels" || type == "stereo_split" || type == "stereo_join"
+        || type == "crossfeed" || type == "panner_3d" || type == "direction_detect" || type == "direction_enhance") return Icon::headphones;
+    if (type == "ducker" || type == "auto_level" || type == "transient" || type == "expander" || type == "multiband") return Icon::bolt;
+    if (type == "doppler") return Icon::headphones;
+    if (type == "looper") return Icon::loop;
+    if (type == "crossover") return Icon::layers;
+    if (type == "octaver") return Icon::wand;
+    if (type == "exciter" || type == "reverse" || type == "granular" || type == "freeze") return Icon::waveform;
+    if (type == "tone" || type.rfind ("ctl_", 0) == 0) return Icon::sine;
     if (type == "act_notify") return Icon::bell;
     if (type == "act_sound") return Icon::play;
     if (type == "act_app") return Icon::gear;

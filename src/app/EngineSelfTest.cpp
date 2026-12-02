@@ -618,7 +618,9 @@ EngineSelfTestResult runEngineSelfTest()
             const auto& flat = rig.engine->getGraph().getFlatGraph();
             return std::any_of (flat.nodes.begin(), flat.nodes.end(), [type] (const NodeSpec& n) { return n.type == type; });
         };
-        r.check (rig.engine->getVoiceName() == "Voice" && flatHas ("soundboard_source"), "the default Voice subgraph (with the soundboard) runs");
+        r.check (rig.engine->getVoiceName() == "Voice" && ! flatHas ("soundboard_source")
+                     && maingraph::reachesAnOutput (rig.engine->getGraphSnapshot(), kSoundboardSourceId),
+                 "the default Voice subgraph runs; the soundboard is the main graph's Soundboard input, wired to the virtual mic (D41)");
         const VoicePreset* starter = nullptr;
         for (const auto* v : lib.all())
             if (v->builtin && ! v->effects.empty() && starter == nullptr)
@@ -695,7 +697,7 @@ EngineSelfTestResult runEngineSelfTest()
     }
 
     {
-        r.section ("8e. Apps (D38): every app plays through its channel; moved between channels; not heard = not touched");
+        r.section ("8e. Apps (D38, D41): every app plays through its channel; moved between channels; VoiceChanger off = not touched");
         Rig rig (savedPreference (DeviceModePolicy::shared, sonarMic, sonarGaming));
         const auto stem = rig.graphFile.getFile().getFileNameWithoutExtension();
         const auto channelsFile = rig.graphFile.getFile().getSiblingFile (stem + ".channels.json");
@@ -739,20 +741,20 @@ EngineSelfTestResult runEngineSelfTest()
         r.check (mutedFile.existsAsFile() && mutedFile.loadFileAsString().contains (other),
                  "the apps turned down in Windows are remembered (given back after a crash)");
 
-        // Media not connected to any output: its apps are given back to Windows.
+        // D41: Media wired to no output: its apps stay recorded, so they are silent while VoiceChanger is on.
         rig.engine->setRoute (media, "out_1", false);
         rig.run (0.3);
-        r.check (! app (tone).captured && ! app (tone).sounding && app (other).captured, "a channel heard nowhere doesn't touch its apps (they play normally)");
+        r.check (app (tone).captured && app (other).captured, "VoiceChanger on: a channel wired nowhere still takes its apps (silent)");
         rig.engine->setRoute (media, "out_1", true);
         rig.run (0.3);
-        r.check (app (tone).captured, "connected again: recorded again");
+        r.check (app (tone).captured, "wired again: still recorded");
 
         rig.relaunch();
         rig.run (1.0);
         r.check (app (tone).channel == media && app (tone).captured, "the app's channel comes back after a relaunch", juce::String (app (tone).channel));
         rig.engine->setRunApps (false);
         rig.run (0.3);
-        r.check (! app (tone).captured && ! app (other).captured, "Run apps off: every app plays normally again");
+        r.check (! app (tone).captured && ! app (other).captured, "VoiceChanger off: every app plays normally again");
         rig.engine->setRunApps (true);
         r.check (rig.engine->assignApp (tone, AudioEngine::masterId) && app (tone).channel.empty(), "back to Master");
         rig.engine->assignApp (tone, media);
@@ -816,8 +818,10 @@ EngineSelfTestResult runEngineSelfTest()
         rig.run (1.2);   // saved within a second
         rig.relaunch();
         rig.run (0.5);
-        r.check (NodeGraph::sameStructure (rig.engine->getGraphSnapshot(), harmony->graph),
-                 "the main graph comes back after a relaunch");
+        auto expected = harmony->graph;
+        maingraph::ensureSoundboardInput (expected);   // D41: loading adds the fixed Soundboard input
+        r.check (NodeGraph::sameStructure (rig.engine->getGraphSnapshot(), expected),
+                 "the main graph comes back after a relaunch (with its Soundboard input)");
 
         // A saved voice this version can't run -> fail-safe: mic disconnected, soundboard alive.
         rig.engine = nullptr;
@@ -834,7 +838,8 @@ EngineSelfTestResult runEngineSelfTest()
         r.check (rig.engine->getGraphProblem().isNotEmpty() && ! micConnected,
                  "unusable saved voice -> fail-safe graph, the raw mic is NOT sent", rig.engine->getGraphProblem());
         const auto& flat = rig.engine->getGraph().getFlatGraph();
-        r.check (std::any_of (flat.nodes.begin(), flat.nodes.end(), [] (const NodeSpec& n) { return n.type == "soundboard_source"; })
+        r.check (std::any_of (flat.nodes.begin(), flat.nodes.end(), [] (const NodeSpec& n)
+                              { return n.type == "soundboard_source" || (n.type == "input" && maingraph::sourceOf (n) == kSoundboardSourceId); })
                      && rig.engine->getStatus().deviceOpen,
                  "soundboard path and device still work");
         r.check (rig.graphFile.getFile().getSiblingFile (rig.graphFile.getFile().getFileNameWithoutExtension() + ".unusable.json").existsAsFile(),

@@ -2,6 +2,9 @@
 
 #include "nodes/ActionNodes.h"
 #include "nodes/BasicNodes.h"
+#include "nodes/ControlNodes.h"
+#include "nodes/CreativeNodes.h"
+#include "nodes/SpatialNodes.h"
 #include "nodes/Effects.h"
 #include "nodes/KeywordTrigger.h"
 #include "nodes/MoreEffects.h"
@@ -21,7 +24,7 @@ void registerBuiltinNodes (NodeRegistry& r)
     auto simple = [] (auto factory) { return [factory] (const NodeContext&) -> std::unique_ptr<IAudioNode> { return factory(); }; };
 
     r.add ({ "input", "Microphone", "IO", "A channel from the Mixer: your microphone, Master (apps), an app channel or another input. Pick which in the inspector.", false, true,
-             [] (const NodeContext& ctx) -> std::unique_ptr<IAudioNode> { return std::make_unique<InputNode> (ctx.inputChannels); } });
+             [] (const NodeContext& ctx) -> std::unique_ptr<IAudioNode> { return std::make_unique<InputNode> (ctx.inputChannels, ctx.soundboardMix, ctx.soundboard); } });
     r.add ({ "output", "Output", "IO", "An output from the Mixer: the virtual mic, your headphones... Pick which in the inspector. Several wires into one Output are added together.", false, true,
              [] (const NodeContext& ctx) -> std::unique_ptr<IAudioNode> { return std::make_unique<OutputNode> (ctx.outputs); } });
     r.add ({ "eq", "Equalizer", "EQ", "High-pass, low shelf, 3 peaks, high shelf. Zero latency.", true, true,
@@ -34,7 +37,9 @@ void registerBuiltinNodes (NodeRegistry& r)
              simple ([] { return std::make_unique<SubtractNode>(); }) });
     r.add ({ "blend", "Blend", "Mix", "Crossfades input A into input B (wet/dry). Zero latency.", false, true,
              simple ([] { return std::make_unique<BlendNode>(); }) });
-    r.add ({ "soundboard_source", "Soundboard", "Source", "The soundboard's sounds. Zero latency.", false, true,
+    // D41: the soundboard is a fixed input of the main graph (a Channel node set to
+    // "soundboard"); this node type only keeps older graphs loading ("Internal": not in menus).
+    r.add ({ "soundboard_source", "Soundboard", "Internal", "The soundboard's sounds (older graphs; now the main graph's Soundboard input). Zero latency.", false, true,
              [] (const NodeContext& ctx) -> std::unique_ptr<IAudioNode> { return std::make_unique<SoundboardSourceNode> (ctx.soundboard, ctx.soundboardMix); } });
     r.add ({ "limiter", "Limiter", "Dynamics", "Peak limiter without lookahead. Zero latency.", false, true,
              simple ([] { return std::make_unique<LimiterNode>(); }) });
@@ -126,7 +131,7 @@ void registerBuiltinNodes (NodeRegistry& r)
 
     // Actions: what a trigger does.
     node ("act_sound", "Play Sound", "Action",
-          "Plays or stops a soundboard sound when triggered. Wire its Sound output anywhere; unwired, the sound goes straight to the output.",
+          "Plays or stops a soundboard sound when triggered. Wire its Sound output anywhere; unwired, the sound plays through the Soundboard input.",
           [] (const NodeContext& ctx) -> std::unique_ptr<IAudioNode> { return std::make_unique<PlaySoundActionNode> (ctx.actions, ctx.soundboard); });
     node ("act_app", "App Action", "Action", "Mutes the mic, bypasses effects or changes voice when triggered.",
           [] (const NodeContext& ctx) -> std::unique_ptr<IAudioNode> { return std::make_unique<AppActionNode> (ctx.actions); });
@@ -136,6 +141,81 @@ void registerBuiltinNodes (NodeRegistry& r)
            [] { return std::make_unique<TriggerGateNode>(); });
     plain ("act_switch", "Switch", "Action", "Plays input A, or B while triggered. Zero latency.",
            [] { return std::make_unique<TriggerSwitchNode>(); });
+
+    // Stereo and 3D sound (D40).
+    plain ("pan", "Pan", "Stereo", "Moves a sound left or right (or balances a stereo one). Full left = only the left ear. A control value (-100..100) can move it. Zero latency.",
+           [] { return std::make_unique<PanNode>(); });
+    fx ("channels", "Left / Right", "Stereo", "Only the left (or right) ear, swap sides, mono, flip phase. Zero latency.",
+        [] { return std::make_unique<ChannelRouterEffect>(); });
+    plain ("stereo_split", "Stereo Split", "Stereo", "Splits stereo into left and right (or mid and side) signals to process separately. Zero latency.",
+           [] { return std::make_unique<StereoSplitNode>(); });
+    plain ("stereo_join", "Stereo Join", "Stereo", "Joins two signals into left and right (or mid and side). Zero latency.",
+           [] { return std::make_unique<StereoJoinNode>(); });
+    fx ("crossfeed", "Headphone Crossfeed", "Stereo", "Blends a little of each side into the other ear, like speakers: hard-panned sound is less tiring. Zero latency.",
+        [] { return std::make_unique<CrossfeedEffect>(); });
+    plain ("panner_3d", "3D Panner", "Spatial",
+           "Puts a sound anywhere around your head on headphones (HRTF, MIT KEMAR): direction, height, distance. Control inputs can move it (LFO = circling, Pitch Follower = direction from pitch).",
+           [] { return std::make_unique<Panner3DNode>(); });
+    plain ("direction_detect", "Direction Detector", "Spatial",
+           "Works out which direction a stereo or binaural sound comes from; outputs the direction (degrees) and a confidence as control values.",
+           [] { return std::make_unique<DirectionDetectorNode>(); });
+    fx ("direction_enhance", "Direction Enhancer", "Spatial", "Exaggerates left/right differences so directions (footsteps...) are easier to hear. Zero latency.",
+        [] { return std::make_unique<DirectionEnhancerEffect>(); });
+    plain ("ducker", "Ducker", "Dynamics", "Turns the audio down while the sidechain (e.g. your voice) is active. Zero latency.",
+           [] { return std::make_unique<DuckerNode>(); });
+    fx ("auto_level", "Auto Level", "Dynamics", "Keeps a source at an even loudness: quiet videos up, loud ones down. Zero latency.",
+        [] { return std::make_unique<AutoLevelEffect>(); });
+
+    // More effects (D40).
+    plain ("crossover", "Crossover", "Mix", "Splits a signal into bass, mids and highs to treat each on its own (they add back up exactly). Zero latency.",
+           [] { return std::make_unique<CrossoverNode>(); });
+    fx ("transient", "Transient Shaper", "Dynamics", "Punchier or softer attacks, longer or shorter tails. Zero latency.",
+        [] { return std::make_unique<TransientShaperEffect>(); });
+    fx ("exciter", "Exciter", "Character", "Adds bright harmonics: presence and air. Zero latency.", [] { return std::make_unique<ExciterEffect>(); });
+    fx ("expander", "Expander", "Dynamics", "Makes quiet sound (room, breathing) quieter, gentler than a gate. Zero latency.",
+        [] { return std::make_unique<ExpanderEffect>(); });
+    fx ("multiband", "Multiband Compressor", "Dynamics", "Compresses bass, mids and highs separately: even and loud without pumping. Zero latency.",
+        [] { return std::make_unique<MultibandCompressorEffect>(); });
+    fx ("octaver", "Octaver", "Pitch", "Adds a voice one or two octaves below (or one above), like an octave pedal. Zero latency.",
+        [] { return std::make_unique<OctaverEffect>(); });
+    fx ("reverse", "Reverse", "Character", "Plays your voice backwards in short slices. The delay is the slice length.",
+        [] { return std::make_unique<ReverseEffect>(); });
+    fx ("granular", "Granular", "Character", "A cloud of tiny re-pitched pieces of the last second: shimmer, texture, chaos.",
+        [] { return std::make_unique<GranularEffect>(); });
+    plain ("looper", "Looper", "Action", "Records a loop while triggered and plays it back over and over (layering too).",
+           [] { return std::make_unique<LooperNode>(); });
+    plain ("doppler", "Doppler", "Spatial", "Pitch shifts as a sound moves towards or away from you (siren fly-by). Distance can come from a control value.",
+           [] { return std::make_unique<DopplerNode>(); });
+    plain ("freeze", "Spectral Freeze", "Character", "Holds one moment of the sound as an endless drone while triggered.",
+           [] { return std::make_unique<SpectralFreezeNode>(); });
+
+    // Control values (D40): numbers that change over time, on square ports.
+    plain ("ctl_value", "Value", "Control", "A fixed number (with glide) to drive control inputs.", [] { return std::make_unique<ValueNode>(); });
+    plain ("ctl_lfo", "LFO", "Control", "A value that swings between two numbers: sine, triangle, saw, square, random.",
+           [] { return std::make_unique<LfoNode>(); });
+    plain ("ctl_envelope", "Envelope Follower", "Control", "How loud the audio is, as a value (0..1 or dB).",
+           [] { return std::make_unique<EnvelopeFollowerNode>(); });
+    plain ("ctl_pitch", "Pitch Follower", "Control", "The pitch of a voice or instrument as a value (Hz or note), plus Voiced 0/1.",
+           [] { return std::make_unique<PitchFollowerNode>(); });
+    plain ("ctl_map", "Map Range", "Control", "Turns one range into another, e.g. pitch 80-400 Hz into a direction -90..90 degrees.",
+           [] { return std::make_unique<MapRangeNode>(); });
+    plain ("ctl_math", "Math", "Control", "Adds, subtracts, multiplies, min / max... two values.", [] { return std::make_unique<ControlMathNode>(); });
+    plain ("ctl_smooth", "Smooth", "Control", "Glides or speed-limits a value (angles take the short way round).",
+           [] { return std::make_unique<SmoothNode>(); });
+    plain ("ctl_from_trigger", "Trigger to Value", "Control", "One value while a trigger is on, another while it's off, with ramps.",
+           [] { return std::make_unique<TriggerToValueNode>(); });
+    plain ("ctl_hold", "Sample & Hold", "Control", "Holds its input's value each time a trigger arrives.",
+           [] { return std::make_unique<SampleHoldNode>(); });
+    plain ("ctl_random", "Random Value", "Control", "A new random value on each trigger or every few seconds.",
+           [] { return std::make_unique<RandomValueNode>(); });
+    plain ("trig_value", "Value Trigger", "Trigger", "On while a control value is above (or below) a threshold.",
+           [] { return std::make_unique<ValueTriggerNode>(); });
+    plain ("ctl_gain", "Controlled Volume", "Control", "Audio volume set by a control value (multiplier or dB). Zero latency.",
+           [] { return std::make_unique<ControlGainNode>(); });
+    plain ("ctl_filter", "Sweep Filter", "Control", "A resonant filter whose cutoff a control value can sweep. Zero latency.",
+           [] { return std::make_unique<SweepFilterNode>(); });
+    plain ("tone", "Tone Generator", "Source", "Test tones and noise; the pitch can come from a control value.",
+           [] { return std::make_unique<ToneGeneratorNode>(); });
 
     // Subgraphs (D24).
     plain ("subgraph", "Subgraph", "Subgraph", "A reusable group of nodes with its own inputs and outputs.",

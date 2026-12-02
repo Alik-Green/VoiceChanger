@@ -1400,6 +1400,21 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
+MIT KEMAR HRTF measurements (normal pinna; via libmysofa share/MIT_KEMAR_normal_pinna.sofa)
+------------------------------------------------------------------------------
+Used by the 3D Panner and Direction Detector nodes. src/dsp/HrtfData.cpp is
+derived from this data by scripts/make-hrtf-data.py (diffuse-field equalised,
+minimum phase, 128 taps). libmysofa itself (BSD-3-Clause) is not compiled in;
+only its copy of the data file is read when the table is regenerated.
+
+HRTF Measurements of a KEMAR Dummy-Head Microphone
+Bill Gardner and Keith Martin, MIT Media Lab Machine Listening Group.
+
+Copyright 1994 by the MIT Media Laboratory. Provided free with no
+restrictions on use, provided the authors are cited when the data is used
+in any research or commercial application.
+
+------------------------------------------------------------------------------
 GNU AFFERO GENERAL PUBLIC LICENSE, Version 3
 ------------------------------------------------------------------------------
 GNU AFFERO GENERAL PUBLIC LICENSE

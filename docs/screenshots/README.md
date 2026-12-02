@@ -89,6 +89,10 @@ To comment on one, open an issue or PR comment and mention its file name, e.g.
 
 ![dark_graph_error.png](dark_graph_error.png)
 
+### `dark_graph_fly_by.png`
+
+![dark_graph_fly_by.png](dark_graph_fly_by.png)
+
 ### `dark_graph_fx_compressor_1.png`
 
 ![dark_graph_fx_compressor_1.png](dark_graph_fx_compressor_1.png)
@@ -120,6 +124,10 @@ To comment on one, open an issue or PR comment and mention its file name, e.g.
 ### `dark_graph_node_off.png`
 
 ![dark_graph_node_off.png](dark_graph_node_off.png)
+
+### `dark_graph_pitch_direction.png`
+
+![dark_graph_pitch_direction.png](dark_graph_pitch_direction.png)
 
 ### `dark_graph_subgraph.png`
 

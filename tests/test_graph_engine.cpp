@@ -534,7 +534,7 @@ TEST (graph_templates_are_valid_and_run)
         CHECK (! t.name.empty() && ! t.description.empty());
         CHECK (! GraphRules::hasErrors (GraphRules::check (t.graph)));
         // A plain effect chain (also editable in the Voice view) or a real graph.
-        CHECK_EQ (voice::isChainGraph (t.graph), t.id == "chain" || t.id == "clean_voice");
+        CHECK_EQ (voice::isChainGraph (t.graph), t.id == "chain" || t.id == "clean_voice" || t.id == "left_ear");
         GraphRuntime rt;
         rt.prepare (48000.0, 256);
         CHECK (rt.setGraph (t.graph).empty());
@@ -590,7 +590,7 @@ TEST (graph_custom_topology_persists_and_bad_files_fail_safe)
         return false;
     };
     CHECK (! micReaches (live.graph));
-    CHECK (live.graph.findNode (chain::soundboard) != nullptr);   // soundboard still works
+    CHECK (live.graph.findNode (chain::mixer) != nullptr);   // the soundboard still plays: it's the main graph's input (D41)
 
     // Damaged JSON -> fail-safe too.
     CHECK (file.replaceWithText ("{ not json"));
@@ -778,9 +778,9 @@ TEST (graph_document_edits_undo_redo_and_gestures)
     doc.endGesture();
     CHECK (doc.undoName() == before);
 
-    // Duplicate copies values and internal wires; outputs and soundboards too (D38).
+    // Duplicate copies values and internal wires; outputs and limiters too (D38).
     CHECK (doc.syncValues ([&] { auto g = doc.graph(); g.findNode (id)->params["gain_db"] = -4.0f; return g; }()));
-    const auto copies = doc.duplicate ({ id, chain::out, chain::soundboard });
+    const auto copies = doc.duplicate ({ id, chain::out, chain::limiter });
     CHECK_EQ (copies.size(), (size_t) 3);
     CHECK (doc.removeNodes ({ copies[1], copies[2] }));
     CHECK_NEAR (doc.graph().findNode (copies[0])->params.at ("gain_db"), -4.0f, 1e-6);

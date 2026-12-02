@@ -170,6 +170,7 @@ public:
         juce::PopupMenu menu;
         menu.addItem (1, "Open VoiceChanger");
         menu.addSeparator();
+        menu.addItem (5, "VoiceChanger on (apps play through it)", true, engine.isRunApps());
         menu.addItem (2, "Mute mic", true, engine.isMuted());
         menu.addItem (3, "Bypass effects", true, engine.isBypassed());
         menu.addSeparator();
@@ -184,6 +185,8 @@ public:
                 engine.setMuted (! engine.isMuted());
             else if (r == 3)
                 engine.setBypassed (! engine.isBypassed());
+            else if (r == 5)
+                engine.setRunApps (! engine.isRunApps());
             else if (r == 4 && onQuit)
                 onQuit();
         });
@@ -741,6 +744,20 @@ private:
                 ge->zoomTo (1.25f, { 120.0f, -40.0f });
                 ge->selectNode ("pitch_shift_1");
                 save ("dark_graph_minimap");
+
+                // v0.8.0: control wires and the HRTF 3D panner (D40).
+                ge->loadTemplate ("pitch_direction");
+                ge->openVoice();
+                previewEngine.renderPreviewBlock();
+                ge->refresh();
+                ge->selectNode ("panner_3d_1");
+                save ("dark_graph_pitch_direction");
+                ge->loadTemplate ("fly_by");
+                ge->openVoice();
+                previewEngine.renderPreviewBlock();
+                ge->refresh();
+                ge->selectNode ("ctl_lfo_1");
+                save ("dark_graph_fly_by");
                 ge->clearGraph();
 
                 // v0.7.0: the main graph (D38) with a second input on the

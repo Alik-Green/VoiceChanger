@@ -64,24 +64,28 @@ administrator rights once; [D33](docs/DECISIONS.md) explains why this isn't a dr
 
 The **Mixer** has two lists ([D38](docs/DECISIONS.md)):
 
-- **Sources**: your *Microphone*, **Master** and any *app channels* you add. **Every app that
-  plays sound starts in Master**: VoiceChanger records it (Windows 10 version 2004 or later),
-  turns it down in the Windows volume mixer so you don't hear it twice (it shows at 0 there; see
-  [D39](docs/DECISIONS.md) for why it isn't muted), and plays it through the main graph. Add an app
-  channel (**Add channel > App channel**, e.g. "Media") and **drag Chrome onto it**: all of
-  Chrome's sound then goes through that channel, with its own volume and meter. Drag it back to
-  Master to undo.
+- **Sources**: your *Microphone*, **Master** and any *app channels* you add. Every app that
+  plays sound starts in Master. Add an app channel (**Add channel > App channel**, e.g. "Media")
+  and **drag Chrome onto it**: all of Chrome's sound then goes through that channel, with its own
+  volume and meter. Drag it back to Master to undo.
 - **Outputs**: *OUT 01* (usually the virtual mic, see above) and any you add, e.g. *Headphones*.
   Each has a device and a volume.
 
-Each source row has **Send to** checkboxes, one per output: **ticked = it plays there**. Tick
-*Headphones* on Master to hear your apps there. A tick is a plain wire in the main graph (wiring
-it in the Graph view ticks it too); *(via effects)* means the sound goes through effects on its
-way (click it to open the Graph view). The line under the checkboxes says what happens. A source
-sent nowhere isn't recorded at all, so its apps play normally through Windows. On an app, a green
-light means its sound is coming through VoiceChanger right now, a green ring that it is recorded
-but silent, grey that it plays normally. Quit, and every app gets its volume back (even after a
-crash, the next start gives it back). More microphones, line ins or cables are in
+**The VoiceChanger switch** (the power button in the Mixer bar, the *VoiceChanger* chip in the top
+bar and the tray menu) decides who plays your apps ([D41](docs/DECISIONS.md)):
+
+- **On**: VoiceChanger records every app that plays sound (Windows 10 version 2004 or later),
+  turns it down in the Windows volume mixer so you don't hear it twice (it shows at 0 there; see
+  [D39](docs/DECISIONS.md) for why it isn't muted) and plays it **only through the main graph**. A
+  channel that isn't wired to an output in the Graph view is silent.
+- **Off**: VoiceChanger leaves every app alone (Windows plays them as usual) and sends nothing to
+  your headphones or other outputs. Your voice still goes to the virtual mic.
+
+Where a channel plays is decided only by the wires in the **Graph** view (by default *Master ->
+Headphones*); each row's *Heard on* line says where it ends up and opens the Graph view. On an
+app, a green light means its sound is coming through VoiceChanger right now, a green ring that it
+is recorded but silent, grey that it plays normally. Quit, and every app gets its volume back
+(even after a crash, the next start gives it back). More microphones, line ins or cables are in
 **Add channel > More inputs**.
 
 ### System tray
@@ -420,8 +424,9 @@ The live path is a small node graph, compiled into a flat plan for the audio thr
   banner, never the raw mic. CPU overload is reported, effects are never dropped
   ([D14](docs/DECISIONS.md)).
 
-Built-in node types: `input`, `output`, `eq`, `mixer`, `add`, `blend` (A/B crossfade), `limiter`, the voice effects below,
-`soundboard_source` (at most one per graph), the trigger and action nodes, and subgraphs (below).
+Built-in node types: `input` (a channel: microphone, Master, an app channel, the **Soundboard**),
+`output`, `eq`, `mixer`, `add`, `blend` (A/B crossfade), `limiter`, the voice effects below, the
+stereo / 3D / control / creative nodes (below), the trigger and action nodes, and subgraphs.
 A disabled "Neural Voice (coming soon)" entry is in the add menu.
 
 ### Triggers and actions ("if this happens, then do that")
@@ -433,8 +438,8 @@ sit inline: audio passes through unchanged (zero latency) and a second output, *
 |---|---|---|
 | Level, Pitch (above / below / between), Voice Activity (neural), Clap / Hit, **Sound Match** (sounds like a recorded or chosen reference), **Keyword** (offline speech recognition, English) | Button, Timer, Trigger Delay, Hold, Toggle, Every Nth, Chance, Cooldown, Logic (and / or / xor / not) | **Play Sound** (a soundboard pad: play, stop, play while on, stop all), **App Action** (mute, bypass, next / previous voice), **Show Message**, **Trigger Gate** and **Switch** (act on the audio, sample-accurate) |
 
-**Play Sound** works on its own: its sound goes to the soundboard mix (heard on the main output
-even without a Soundboard node). Wire its **Sound** output somewhere and that pad plays only
+**Play Sound** works on its own: its sound goes through the main graph's **Soundboard** input
+([D41](docs/DECISIONS.md)). Wire its **Sound** output somewhere and that pad plays only
 through that wire instead (e.g. into one output channel). The **Keyword** trigger double-checks
 every detection (long enough, voiced, louder than the room), so noise, breathing and clicks don't
 fire it; its readout counts what it ignored ([D29](docs/DECISIONS.md)).
@@ -461,6 +466,30 @@ nodes live in the main graph only. Extra devices run on their own clock through 
 drift-compensating buffer, so they add a few ms; the main output adds nothing
 ([D30](docs/DECISIONS.md)). Graphs and channels from v0.6 are migrated: each old output graph becomes a
 subgraph in front of its output (a copy of the old file is kept as `graph.v0.6.json`).
+
+### Stereo, 3D sound and control values (v0.8.0)
+
+**Control wires** (square ports, pink) carry a *number that changes over time*: a direction in
+degrees, a pitch in Hz, a level ([D40](docs/DECISIONS.md)). Any control input that isn't wired
+uses the node's own knob instead.
+
+| Group | Nodes |
+|---|---|
+| **Stereo** | **Pan** (a position, or balance a stereo sound), **Left / Right** (only in the left ear, only right, swap, mono, invert one side...), **Stereo Split / Join** (left/right or mid/side as separate wires), **Headphone Crossfeed** (speakers-on-headphones) |
+| **3D / Spatial** | **3D Panner** (HRTF: puts a sound in any direction around and above you on headphones, with distance and glide; direction, height and distance can be control wires), **Direction Detector** (where is a sound coming from? binaural game audio via the ears' time and level differences, or a stereo mix by its balance; outputs the azimuth and a confidence), **Direction Enhancer** (exaggerates the level difference between the ears in four bands: footsteps easier to place; 100 % = untouched), **Doppler** (pitch bend as a sound moves towards / away from you) |
+| **Control** | Value, LFO, Envelope Follower (level), **Pitch Follower** (Hz or note), **Map Range** (e.g. 80-400 Hz -> -90..90 degrees, linear / S-curve / exponential / logarithmic), Math, Smooth (angle-aware), Trigger to Value, Sample & Hold, Random Value, Value Trigger, **Controlled Volume** and **Sweep Filter** (audio shaped by a value), Tone generator |
+| **Dynamics** | Ducker (music down while you talk), Auto Level, Transient Shaper, Expander, **Multiband Compressor** |
+| **Creative** | Crossover (bass / mids / highs as three wires that add back up exactly), Exciter, Octaver, Reverse, Granular cloud, **Looper** (record / overdub / play by trigger), **Spectral Freeze** (hold a moment as a drone) |
+
+The HRTF is the MIT KEMAR dummy-head set (Bill Gardner and Keith Martin, MIT Media Lab;
+diffuse-field equalised, minimum phase, 128 taps, 710 directions, embedded; regenerate with
+`scripts/make-hrtf-data.py`). Front and back sound alike to two ears, so the Direction Detector
+answers -90 (left) .. 90 (right) by default.
+
+Templates: *Only in the left ear*, *Pitch picks the direction* (low notes left, high notes right),
+*Circling around your head*, *Siren fly-by*, *Loop yourself*, *Freeze a note*; subgraphs (Add node >
+Subgraphs) for app channels: *Game footsteps enhancer*, *Left ear only*, *Speakers on headphones*,
+*Where is it? (direction)*.
 
 ### Subgraphs
 
@@ -587,8 +616,8 @@ radii and spacing come from design tokens (`src/ui/theme/ThemeTokens.*`); nothin
   (other accents in Settings > General).
 - **Workspaces** (top bar): **Mixer** (Sources and Outputs, one row each: strip with fader, LED
   meter and mute | device and its status (e.g. the virtual-mic routing) or the apps, dragged
-  between rows | **Send to** checkboxes (sources) or **Comes from** (outputs); **Add channel** in the top
-  bar),
+  between rows | **Heard on** (sources) or **Comes from** (outputs); the **VoiceChanger** power
+  switch and **Add channel** in the top bar),
   **Soundboard** (a **Favorites** row at the top (star a pad); pads with an icon and waveform; drop
   files or **Add sounds**; per pad: name, trim, fades, volume, restart / overlap / toggle, loop, 18
   colours and an icon (60 built-in Lucide icons, or picked automatically from the name: "Air horn"
@@ -637,6 +666,7 @@ files from older versions are migrated on load (a one-time `.v<N>.bak` copy is k
 | `v0.6.0` | Studio theme, apps on channels, take-over of all app audio, soundboard favorites and icons, Voice view removed |
 | `v0.7.0` | One main graph (channels left, outputs right, nestable subgraphs), Mixer with Sources / Outputs and Heard-on buttons, every app in Master from the first start, app channels |
 | `v0.7.1` | App sound actually reaches VoiceChanger (apps turned down, not muted), Send-to checkboxes, the programs' own names ("Helium", not "chrome"), sound lights on apps |
+| `v0.8.0` | One VoiceChanger on/off switch instead of Send-to buttons, the Soundboard as a main-graph input, control wires, HRTF 3D panner, direction detector / enhancer, stereo tools, looper, freeze, multiband and 25 more nodes |
 | Stage 2 (done, `v0.2.0`) | Effects (`v0.2.0-alpha.1`), devices (`alpha.2`), design system (`alpha.3`), pitch worst case (`alpha.4`), soundboard + My Library + catalogue (`alpha.5`), monitor output (`alpha.6`), graph engine + editor (`alpha.7`), global hotkeys (`alpha.8`), audit + Noise Reduction + graph editor polish (`v0.2.0`). Next ideas in [docs/TODO.md](docs/TODO.md) |
 
 Ideas for later, such as per-channel faders and a signed virtual audio driver, are in

@@ -122,7 +122,7 @@ public:
         }
         firstCaption.setText (c.kind == Kind::input ? "RECORDS FROM" : c.kind == Kind::output ? "PLAYS ON"
                               : c.master ? "APPS (EVERY APP NOT ON ANOTHER CHANNEL)" : "APPS");
-        secondCaption.setText (c.kind == Kind::output ? "COMES FROM" : "SEND TO (TICK WHERE YOU WANT TO HEAR IT)");
+        secondCaption.setText (c.kind == Kind::output ? "COMES FROM" : "HEARD ON");
         gainText.setJustification (juce::Justification::centred);
         gainText.setColourRole ((int) Role::textSecondary);
         fader.setTitle (c.name + " volume");
@@ -301,15 +301,35 @@ MixerPanel::MixerPanel (AudioEngine& e, DialogHost& d) : engine (e), dialogs (d)
         l->setColourRole ((int) Role::textSecondary);
     addButton.setTooltip ("Add an app channel (e.g. Media: drag Chrome into it), an output (headphones, speakers) or another input device");
     addButton.onClick = [this] { showAddMenu(); };
+    powerButton.setOnColourRole ((int) Role::success);
+    powerButton.setTitle ("VoiceChanger on / off");
+    powerButton.setClickingTogglesState (true);
+    powerButton.onClick = [this]
+    {
+        engine.setRunApps (powerButton.getToggleState());
+        builtKey = {};
+    };
+    syncPower();
     viewport.setViewedComponent (&list, false);
     viewport.setScrollBarsShown (true, false);
-    for (auto* c : std::initializer_list<juce::Component*> { &title, &subtitle, &addButton, &viewport })
+    for (auto* c : std::initializer_list<juce::Component*> { &title, &subtitle, &powerButton, &addButton, &viewport })
         addAndMakeVisible (c);
     list.addAndMakeVisible (sourcesHeader);
     list.addAndMakeVisible (outputsHeader);
 }
 
 MixerPanel::~MixerPanel() = default;
+
+void MixerPanel::syncPower()
+{
+    const bool on = engine.isRunApps();
+    powerButton.setToggleState (on, juce::dontSendNotification);
+    powerButton.setButtonText (on ? "VoiceChanger ON" : "VoiceChanger OFF");
+    powerButton.setTooltip (on ? "ON: every app plays only through VoiceChanger's main graph (a channel wired to nothing is silent). "
+                                 "Click to turn off: apps play normally through Windows again."
+                               : "OFF: apps play normally through Windows and VoiceChanger sends nothing to your headphones "
+                                 "(your virtual mic keeps working). Click to turn on.");
+}
 
 void MixerPanel::setPreview (std::optional<vmic::Cable> c)
 {
@@ -386,11 +406,11 @@ juce::String MixerPanel::deviceStatus (const AudioEngine::ChannelInfo& c, const 
         if (! engine.canRecordApps() && ! preview)
             return "Apps play normally: recording single apps needs Windows 10 version 2004 or later.";
         if (! engine.isRunApps())
-            return "Apps play normally: \"Run apps through VoiceChanger\" is off (channel menu).";
+            return "VoiceChanger is off: these apps play normally through Windows.";
         if (c.routes.empty())
         {
             role = (int) Role::warning;
-            return "Not heard anywhere: turn on an output below (its apps play normally until then).";
+            return "Not wired to an output in the Graph view: these apps are silent while VoiceChanger is on.";
         }
         return {};
     }
@@ -404,14 +424,11 @@ void MixerPanel::rebuild (const AudioEngine::Status& s)
     const auto scroll = viewport.getViewPositionY();
     const auto infos = ordered (engine.getChannels());
     auto appList = engine.getApps();
-    std::map<std::string, bool> heard;
-    for (const auto& c : infos)
-        heard[c.id] = ! c.routes.empty();
     if (preview)   // screenshots: nothing is really recorded, show it as it looks on Windows
         for (auto& a : appList)
         {
             a.status = {};
-            a.captured = a.playing && heard[a.channel.empty() ? std::string (AudioEngine::masterId) : a.channel];
+            a.captured = a.playing && engine.isRunApps();
         }
     std::vector<AudioEngine::ChannelInfo> outputsList;
     for (const auto& c : infos)
@@ -554,44 +571,26 @@ void MixerPanel::rebuild (const AudioEngine::Status& s)
         // Where it is heard (sources) / what feeds it (outputs)
         if (c.kind != Kind::output)
         {
+            // D41: read-only (no SEND TO ticks): wiring lives in the Graph view.
+            juce::StringArray heardOn;
             for (const auto& o : outputsList)
             {
                 const auto it = std::find_if (c.routes.begin(), c.routes.end(), [&o] (const maingraph::Route& r) { return r.output == o.id; });
-                const bool on = it != c.routes.end();
-                const bool throughEffects = on && ! it->direct;
-                auto* chip = row->routes.add (new ToggleChip (o.name + (throughEffects ? " (via effects)" : ""), Icon::speaker));
-                chip->setCheckStyle (true);
-                chip->setToggleState (on, juce::dontSendNotification);
-                chip->setTitle ("Send " + c.name + " to " + o.name);
-                if (throughEffects)
+                if (it != c.routes.end())
+                    heardOn.add (o.name + (it->direct ? "" : " (through effects)"));
+            }
+            if (! heardOn.isEmpty())
+            {
+                auto* chip = row->routes.add (new ToggleChip (heardOn.joinIntoString (", "), Icon::speaker));
+                chip->setToggleState (true, juce::dontSendNotification);
+                chip->setOnColourRole ((int) Role::success);
+                chip->setTooltip ("Where " + c.name + " is heard. Change it in the Graph view.");
+                chip->setClickingTogglesState (false);
+                chip->onClick = [this]
                 {
-                    chip->setTooltip (c.name + " reaches " + o.name + " through effects in the main graph. Change that in the Graph view.");
-                    chip->setClickingTogglesState (false);
-                    chip->onClick = [this]
-                    {
-                        if (onOpenGraph)
-                            onOpenGraph();
-                    };
-                }
-                else
-                {
-                    chip->setTooltip (on ? "Ticked: " + c.name + " plays on " + o.name + ". Click to stop sending it there."
-                                         : "Not ticked: " + c.name + " doesn't play on " + o.name + ". Click to send it there.");
-                    const std::string out = o.id;
-                    chip->onClick = [safe, id, out, chip]
-                    {
-                        const bool want = chip->getToggleState();
-                        juce::MessageManager::callAsync ([safe, id, out, want]
-                        {
-                            if (safe == nullptr)
-                                return;
-                            safe->engine.setRoute (id, out, want);
-                            if (safe->onGraphChanged)
-                                safe->onGraphChanged();
-                            safe->builtKey = {};
-                        });
-                    };
-                }
+                    if (onOpenGraph)
+                        onOpenGraph();
+                };
                 row->addAndMakeVisible (chip);
             }
             juce::String note = c.kind == Kind::apps ? status : juce::String();
@@ -600,8 +599,7 @@ void MixerPanel::rebuild (const AudioEngine::Status& s)
             if (note.isEmpty())
             {
                 if (c.routes.empty())
-                    note = c.kind == Kind::apps ? "Not sent anywhere, so VoiceChanger leaves its apps alone: they play normally through Windows."
-                                                : "Not sent anywhere: nobody hears this input.";
+                    note = "Not wired to an output: nobody hears it. Wire it in the Graph view.";
                 else if (c.kind == Kind::apps)
                     note = "Its apps play through VoiceChanger (turned down in the Windows volume mixer so you don't hear them twice).";
             }
@@ -616,10 +614,12 @@ void MixerPanel::rebuild (const AudioEngine::Status& s)
                 for (const auto& r : src.routes)
                     if (r.output == id)
                         feeds.add (src.name + (r.direct ? "" : " (through effects)"));
-            juce::String text = feeds.isEmpty() ? juce::String ("Nothing plays here yet: tick it under a source's SEND TO, or wire it in the Graph view.")
+            juce::String text = feeds.isEmpty() ? juce::String ("Nothing plays here yet: wire it in the Graph view.")
                                                 : feeds.joinIntoString (", ") + ".";
             if (c.bridgeMs > 0.05)
                 text << " +" << juce::String (c.bridgeMs, 1) << " ms clock bridge.";
+            if (! engine.isRunApps() && ! c.main)
+                text = "VoiceChanger is off: nothing plays here until you turn it on. Then: " + text;
             row->secondText.setText (text);
             row->secondText.setTip (text);
         }
@@ -647,6 +647,7 @@ void MixerPanel::tick (const AudioEngine::Status& s)
     if (! busy && key != builtKey)
     {
         builtKey = key;
+        syncPower();
         rebuild (s);
         return;
     }
@@ -773,8 +774,6 @@ void MixerPanel::showRowMenu (const std::string& id, juce::Component* anchor)
     menu.addSectionHeader (info->name);
     menu.addItem (3, "Show in the Graph view");
     menu.addItem (1, "Rename...");
-    if (info->kind == Kind::apps)
-        menu.addItem (4, "Run apps through VoiceChanger", engine.canRecordApps() || preview, engine.isRunApps());
     menu.addSeparator();
     menu.addItem (2, "Remove...", ! fixed);
     if (fixed)
@@ -795,8 +794,6 @@ void MixerPanel::showRowMenu (const std::string& id, juce::Component* anchor)
                                     if (safe != nullptr)
                                         safe->engine.renameChannel (id, n);
                                 });
-                            else if (r == 4)
-                                safe->engine.setRunApps (! safe->engine.isRunApps());
                             else if (r == 2)
                                 safe->dialogs.confirm ("Remove \"" + name + "\"?",
                                                        kind == Kind::apps ? juce::String ("Its apps go back to Master. Its nodes leave the main graph.")
@@ -849,6 +846,9 @@ void MixerPanel::resized()
     headArea = r.removeFromTop (m.rowHeight + m.space2);
     auto head = headArea.reduced (m.space3, m.space1);
     addButton.setBounds (head.removeFromRight (addButton.getIdealWidth()).withSizeKeepingCentre (addButton.getIdealWidth(), m.inputHeight));
+    head.removeFromRight (m.space2);
+    const int pw = powerButton.getIdealWidth() + m.space2;
+    powerButton.setBounds (head.removeFromRight (pw).withSizeKeepingCentre (pw, m.inputHeight));
     head.removeFromRight (m.space2);
     title.setBounds (head.removeFromLeft (juce::GlyphArrangement::getStringWidthInt (Theme::get().mono (m.fontSmall, true), title.getText()) + m.space6));
     subtitle.setBounds (head);

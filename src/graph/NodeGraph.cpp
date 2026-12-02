@@ -218,9 +218,9 @@ std::string NodeGraph::validate (const NodeRegistry& registry, bool allowSlashId
             return "bad output port " + formatPort (c.from, true);
         if (c.to.port < 0 || c.to.port >= (int) b->second.inputs.size())
             return "bad input port " + formatPort (c.to, false);
-        if (a->second.outputs[(size_t) c.from.port].kind != b->second.inputs[(size_t) c.to.port].kind)
-            return "a trigger wire can only join trigger ports (" + formatPort (c.from, true) + " -> "
-                   + formatPort (c.to, false) + ")";
+        if (const auto k = a->second.outputs[(size_t) c.from.port].kind; k != b->second.inputs[(size_t) c.to.port].kind)
+            return std::string ("a ") + portKindName (k) + " wire can only join " + portKindName (k) + " ports ("
+                   + formatPort (c.from, true) + " -> " + formatPort (c.to, false) + ")";
     }
 
     for (const auto& d : subgraphs)

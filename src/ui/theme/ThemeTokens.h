@@ -19,7 +19,7 @@ enum class Mode { dark, light, highContrast };
 /** Node category hues (Graph editor node outlines and icons, the add-node
     menu). One per registry category (NodeRegistry: "IO", "EQ", ...). */
 enum class NodeHue { io, eq, mix, source, dynamics, pitch, utility, space, modulation, character, cleanup, neural,
-                     trigger, action, subgraph, count };
+                     trigger, action, subgraph, control, spatial, count };
 
 /** Registry category name -> hue ("Internal" / unknown -> io). */
 NodeHue nodeHueFor (const std::string& category) noexcept;

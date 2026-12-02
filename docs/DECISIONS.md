@@ -692,3 +692,94 @@ nothing was heard and Master's meter stayed flat; turning the route off brought 
 - **Migration.** An old output without a device isn't migrated any more (it played nowhere and
   became a confusing "Choose a device" row).
 
+
+## D40. Control wires, stereo and 3D (HRTF) nodes, creative nodes
+
+User request after v0.7.1: "add lots more nodes": a sound only in the left ear, a sound from a
+chosen direction (HRTF), the direction picked by the pitch of the voice, detecting where a sound
+comes from, making directions clearer, "and loads of other graphs".
+
+- **Control wires.** A third port kind, `PortKind::control`, next to audio and trigger. A control
+  value is a number per sample (a direction in degrees, a pitch in Hz, a level), written into both
+  channels of an ordinary graph buffer, so the plan, latency alignment and subgraph ports needed
+  no new buffer type. Drawn as square pink ports and wires. An input port with no wire is marked
+  `AudioView::connected = false` by the plan, and the node falls back to its own knob ("Direction
+  (unwired)"). NaN / inf on a control input reads as "unwired"; nodes with feedback state reset
+  themselves when a NaN gets in (`control::guard`), so nothing ever sticks.
+- **Why not modulate parameters directly?** Parameters are atomics set from the message thread;
+  per-sample modulation from another node would need a second path into every effect. Explicit
+  control inputs on the nodes that need them (3D Panner, Doppler, Pan, Controlled Volume, Sweep
+  Filter, LFO rate) keep every node's behaviour visible in the graph and testable on its own.
+- **HRTF.** The MIT KEMAR dummy-head set (normal pinna, 710 directions, elevation -40..90), read
+  from libmysofa's copy of the SOFA file by `scripts/make-hrtf-data.py` (pinned commit and SHA
+  256), diffuse-field equalised (so the panner doesn't colour the sound), converted to minimum
+  phase plus a separate onset delay (interaural time difference) and stored as 128-tap int16
+  tables in `src/dsp/HrtfData.cpp` (~430 KB of source, ~180 KB in the exe). Only the left ear is
+  stored; the right ear at azimuth a is the left ear at -a. `HrtfSet::forRate` resamples once per
+  device rate (off the audio thread). The data is free to use with the authors cited: the credit
+  is in README and THIRD_PARTY_LICENSES.txt.
+- **3D Panner.** Blends the 2 x 2 nearest measured directions (aligned responses, so no comb
+  filtering), glides the direction
+  (angle-aware: 170 -> -170 goes the short way), crossfades between old and new responses every 32
+  samples and fractional-delays each ear, so moving sounds don't click. Distance: 1/r loudness and
+  a gentle air low-pass. Zero latency (minimum phase).
+- **Direction Detector.** For binaural sound (game audio on headphones, a dummy-head recording):
+  GCC-PHAT gives the time difference between the ears, per-band level differences are compared
+  with the same HRTF table's, and the best-matching direction wins, with a confidence. For a
+  plain stereo mix (pan pots, no time difference) the level balance is mapped through the pan law.
+  Two ears can't tell front from back reliably, so the default answer is -90..90; "Guess front /
+  back too" also lets the directions behind compete, told apart only by their band levels
+  (unreliable, labelled as a guess). Unit-tested by panning
+  noise through the HRTF and detecting it again (within 15 degrees).
+- **Direction Enhancer.** Four bands (complementary splits that add back up exactly); in each, the
+  level difference between the ears is multiplied (Amount 100-400 %, limited to Max boost) and the
+  side signal can be widened, with the bass optionally kept centred. 100 % is the input unchanged
+  (tested). It sharpens level cues only; it can't create directions that aren't in the mix.
+- **Other nodes.** Stereo: Pan, Left / Right (only left ear, swap, mono, ...), Stereo Split / Join
+  (L/R or M/S), Headphone Crossfeed. Control: Value, LFO, Envelope / Pitch Follower, Map Range,
+  Math, Smooth, Trigger to Value, Sample & Hold, Random, Value Trigger, Controlled Volume, Sweep
+  Filter, Tone Generator. Dynamics: Ducker (side-chain input), Auto Level, Transient Shaper,
+  Expander, Multiband Compressor. Creative: Crossover (3 outputs), Exciter, Octaver, Reverse
+  (latency = slice length, reported as a creative delay, never aligned), Granular, Looper (record
+  while on / toggle / overdub, 30 s), Doppler (delay = distance / speed of sound, so pitch follows
+  the distance's rate of change), Spectral Freeze. All allocate in prepare() only and are fuzzed
+  with NaN / inf / random parameters at 44.1 and 96 kHz.
+- **Not done (TODO).** Auto-tune (pitch correction to a scale), formant shifter, convolution
+  reverb with user impulse responses.
+
+## D41. One VoiceChanger switch; the Soundboard is a main-graph input
+
+User request: "remove the SEND TO buttons altogether and have one toggle for VoiceChanger in
+general: off, it sends no sound to your headphones and lets the apps do it; on, it stops all other
+sound and processes everything". And: "move Soundboard to be one of the inputs on the main graph
+instead of a node you can place anywhere; all soundboard sound should go through it".
+
+- **The switch** reuses the saved `runApps` flag (channels.json, so old files keep their choice).
+  **On**: every app that plays sound is recorded and turned down (D39), regardless of whether its
+  channel is wired anywhere: an unwired channel is therefore *silent*, which is what "it stops all
+  other sound" asks for. **Off**: no app is recorded (Windows plays them normally) and the engine
+  writes silence to every output except OUT 01 (`outputsLive`), so VoiceChanger adds nothing to
+  the headphones while the virtual mic keeps working. Before, a channel not sent anywhere was left
+  alone even with take-over on; with one global switch that per-channel rule would make "on" not
+  mean "everything goes through VoiceChanger", so it was dropped.
+- **Where.** A power button in the Mixer bar, a *VoiceChanger ON / OFF* chip at the right of the
+  top bar (always visible, in every workspace) and a tray menu item. The Send-to checkboxes are
+  gone: routing is the Graph view's wires only. Each Mixer row keeps a read-only *Heard on* line
+  (click: open the Graph view); with the switch off, output rows say that nothing plays there
+  until it's turned on.
+- **Soundboard input.** An `input` node with `channel = "soundboard"` (id `soundboard`) renders the
+  engine's once-per-block soundboard mix (bus 0: every pad played from the Soundboard page,
+  hotkeys and unwired Play Sound nodes). It is created by default (wired to OUT 01, so the virtual
+  mic hears the soundboard as before) and is **fixed**: it can't be deleted at the top level of the
+  main graph. Re-wire it to send the soundboard elsewhere or through effects; leave it unwired to
+  mute it.
+- **Migration** (`maingraph::ensureSoundboardInput`, on load). Old Soundboard nodes at the top
+  level are replaced by the input with their wires kept; Soundboard nodes inside subgraphs (every
+  older voice had one before its mixer) are removed and the input is wired to the outputs those
+  subgraphs reached, so nothing goes quiet. Duplicate inputs are merged. Voices and templates no
+  longer contain a Soundboard node. The `soundboard_source` type stays registered ("Internal",
+  hidden from the add menu) so old files still load, and the engine's fallback (mix the soundboard
+  into OUT 01 when no graph reads it) covers graphs set from code.
+- **Why not keep the node?** Two places that played the soundboard meant two copies (or none)
+  depending on where it was placed, and the Mixer couldn't say where the soundboard is heard. An
+  input is shown like every other channel.

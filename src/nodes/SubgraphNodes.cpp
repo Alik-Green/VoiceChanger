@@ -4,13 +4,13 @@ namespace vc {
 
 SubgraphPortNode::SubgraphPortNode (bool isInput) : input (isInput)
 {
-    addParameter (ParamDescriptor::choice ("signal", "Signal", { "Audio", "Trigger" }, 0));
+    addParameter (ParamDescriptor::choice ("signal", "Signal", { "Audio", "Trigger", "Control" }, 0));
 }
 
 void SubgraphPortNode::process (const std::vector<AudioView>& inputs, std::vector<AudioView>& outputs, int numSamples) noexcept
 {
     // REAL-TIME CRITICAL
-    if (kind() == PortKind::audio)
+    if (kind() != PortKind::event)
     {
         outputs[0].copyFrom (inputs[0], numSamples);   // no-op in place
         return;

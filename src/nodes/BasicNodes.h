@@ -16,18 +16,24 @@ namespace vc {
     device input (mono duplicated to stereo). Zero latency. Text property
     "channel": "" / "in_1" = the graph's own input (the main microphone);
     any other source id (sourceSlotOf: "in_2", "master", "app_3") = that
-    channel's audio this block (D38), silence while it isn't running. */
+    channel's audio this block (D38), silence while it isn't running;
+    "soundboard" = the soundboard mix (D41). */
+class SoundboardEngine;
+
 class InputNode final : public IAudioNode, public IDeviceInputNode
 {
 public:
-    explicit InputNode (const InputChannelTable* table = nullptr) : inputs (table) {}
+    explicit InputNode (const InputChannelTable* table = nullptr, const SoundboardMix* soundboardMix = nullptr,
+                        SoundboardEngine* soundboardEngine = nullptr)
+        : inputs (table), sbMix (soundboardMix), sbEngine (soundboardEngine) {}
     const char* getTypeId() const noexcept override { return "input"; }
     std::vector<std::string> getTextPropertyIds() const override { return { "channel" }; }
     void setTextProperty (const std::string& id, const std::string& value) override;
     std::string getTextProperty (const std::string& id) const override;
     std::string getReadout() const override;
-    /** "in_3" -> 2; "" / anything else -> 0 (the graph's own input). */
+    /** "in_3" -> 2; "soundboard" -> kSoundboard; "" / anything else -> 0 (the graph's own input). */
     static int channelIndexOf (const std::string& id) noexcept;
+    static constexpr int kSoundboard = -2;
     int getNumInputPorts() const noexcept override { return 0; }
     int getNumOutputPorts() const noexcept override { return 1; }
     void prepare (double, int) override {}
@@ -36,6 +42,8 @@ public:
 
 private:
     const InputChannelTable* inputs;
+    const SoundboardMix* sbMix;
+    SoundboardEngine* sbEngine;
     std::atomic<int> channel { 0 };
     const float* const* device = nullptr;
     int numDevice = 0;

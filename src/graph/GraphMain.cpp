@@ -2,6 +2,7 @@
 
 #include "GraphFlatten.h"
 #include "GraphRules.h"
+#include "SharedBlock.h"
 #include "VoiceChain.h"
 
 #include <algorithm>
@@ -84,6 +85,8 @@ NodeGraph buildDefault (const std::string& appsOutput)
     g.connect ("in_1", 0, voiceNodeId, 0);
     g.connect (voiceNodeId, 0, "out_1", 0);
     g.addNode ("master", "input", kSourceX, kRowY * 1.5f).props["channel"] = "master";
+    g.addNode (kSoundboardSourceId, "input", kSourceX, kRowY * 3.0f).props["channel"] = kSoundboardSourceId;
+    g.connect (kSoundboardSourceId, 0, "out_1", 0);   // into the virtual mic, as the voice's Soundboard node was
     if (! appsOutput.empty())
     {
         if (g.findNode (appsOutput) == nullptr)
@@ -167,6 +170,8 @@ std::string addAsDefinition (NodeGraph& main, const NodeGraph& standalone, const
             renamed[n.id] = outId;
             continue;
         }
+        if (n.type == "soundboard_source")
+            continue;   // D41: the soundboard is the main graph's Soundboard input, not part of a voice
         auto copy = n;   // incl. Channel nodes for other inputs ("in_2"): they keep reading that channel
         if (copy.type == "subgraph")
             if (auto it = copy.props.find ("def"); it != copy.props.end() && nested.count (it->second) != 0)
@@ -348,6 +353,119 @@ std::vector<Route> routesFrom (const NodeGraph& main, const std::string& sourceI
 bool reachesAnOutput (const NodeGraph& main, const std::string& sourceId)
 {
     return ! routesFrom (main, sourceId).empty();
+}
+
+bool ensureSoundboardInput (NodeGraph& main)
+{
+    bool changed = false;
+    auto ids = nodesOf (main, kSoundboardSourceId);
+    if (ids.size() > 1)
+    {
+        // One Soundboard input: the others' wires move to the first.
+        for (size_t i = 1; i < ids.size(); ++i)
+        {
+            for (auto& c : main.connections)
+                if (c.from.node == ids[i])
+                    c.from.node = ids.front();
+            main.removeNode (ids[i]);
+        }
+        ids.resize (1);
+        changed = true;
+    }
+    std::string sb;
+    if (ids.empty())
+    {
+        sb = addChannelNode (main, kSoundboardSourceId);
+        changed = true;
+    }
+    else
+    {
+        sb = ids.front();
+    }
+    auto wire = [&main, &sb, &changed] (const std::string& to, int port)
+    {
+        const Connection c { { sb, 0 }, { to, port } };
+        if (std::find (main.connections.begin(), main.connections.end(), c) == main.connections.end())
+        {
+            main.connections.push_back (c);
+            changed = true;
+        }
+    };
+
+    // Top-level Soundboard nodes (D30..D40) -> the input.
+    std::vector<std::string> old;
+    for (const auto& n : main.nodes)
+        if (n.type == "soundboard_source")
+            old.push_back (n.id);
+    for (const auto& id : old)
+    {
+        std::vector<Connection> outgoing;
+        for (const auto& c : main.connections)
+            if (c.from.node == id)
+                outgoing.push_back (c);
+        main.removeNode (id);
+        for (const auto& c : outgoing)
+            wire (c.to.node, c.to.port);
+        changed = true;
+    }
+
+    // Soundboard nodes inside definitions: removed; the input feeds the outputs
+    // reached by the subgraphs that used them (directly or nested).
+    std::set<std::string> affected;
+    for (auto& d : main.subgraphs)
+    {
+        std::vector<std::string> gone;
+        for (const auto& n : d.nodes)
+            if (n.type == "soundboard_source")
+                gone.push_back (n.id);
+        for (const auto& id : gone)
+        {
+            d.nodes.erase (std::remove_if (d.nodes.begin(), d.nodes.end(), [&id] (const NodeSpec& n) { return n.id == id; }), d.nodes.end());
+            d.connections.erase (std::remove_if (d.connections.begin(), d.connections.end(),
+                                                 [&id] (const Connection& c) { return c.from.node == id || c.to.node == id; }),
+                                 d.connections.end());
+        }
+        if (! gone.empty())
+        {
+            affected.insert (d.id);
+            changed = true;
+        }
+    }
+    for (bool grew = ! affected.empty(); grew;)
+    {
+        grew = false;
+        for (const auto& d : main.subgraphs)
+            if (affected.count (d.id) == 0)
+                for (const auto& n : d.nodes)
+                    if (n.type == "subgraph" && affected.count (prop (n, "def")) != 0 && affected.insert (d.id).second)
+                        grew = true;
+    }
+    if (! affected.empty())
+    {
+        std::set<std::string> reached;
+        std::set<std::string> seen;
+        std::function<void (const std::string&)> walk = [&] (const std::string& id)
+        {
+            for (const auto& c : main.connections)
+            {
+                if (c.from.node != id)
+                    continue;
+                const auto* to = main.findNode (c.to.node);
+                if (to == nullptr)
+                    continue;
+                if (to->type == "output")
+                    reached.insert (to->id);
+                else if (seen.insert (to->id).second)
+                    walk (to->id);
+            }
+        };
+        for (const auto& n : main.nodes)
+            if (n.type == "subgraph" && affected.count (prop (n, "def")) != 0)
+                walk (n.id);
+        for (const auto& out : reached)
+            wire (out, 0);
+    }
+    return changed;
 }
 
 std::vector<std::string> nodesOf (const NodeGraph& main, const std::string& channelId)
