@@ -11,11 +11,11 @@ namespace vc {
 /**
     Graph source node: the soundboard mix (no inputs, one stereo output).
     Zero latency. When nothing is playing the output is marked silent, so the
-    mixer skips it and the voice path stays bit-exact. A graph may contain at
-    most one of these (NodeGraph::validate), because each render() advances
-    the soundboard's voices. With the engine's shared block (D30) every
-    channel graph's Soundboard node reads the same once-per-block mix, so each
-    output channel can have its own (one per graph).
+    mixer skips it and the voice path stays bit-exact. In the engine every
+    Soundboard node reads the shared once-per-block mix (SoundboardMix), so the
+    main graph may have several (D38: e.g. one into the voice, one into the
+    headphones). Without the shared block each node renders the soundboard
+    itself, which advances its voices: use one per graph there.
 */
 class SoundboardSourceNode final : public IAudioNode
 {

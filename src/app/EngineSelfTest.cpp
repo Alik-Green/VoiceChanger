@@ -3,6 +3,8 @@
 #include "app/AppAudio.h"
 #include "app/AudioEngine.h"
 #include "graph/VoiceChain.h"
+#include "graph/GraphRules.h"
+#include "graph/GraphMain.h"
 #include "graph/GraphTemplates.h"
 #include "core/DeviceModePolicy.h"
 #include "core/HotkeyBackend.h"
@@ -541,7 +543,7 @@ EngineSelfTestResult runEngineSelfTest()
     }
 
     {
-        r.section ("8c. Channels: an output channel on the headset, an input channel from the headset mic (D30)");
+        r.section ("8c. Channels and outputs (D38): inputs, app channels and outputs around one main graph");
         Rig rig (savedPreference (DeviceModePolicy::shared, sonarMic, sonarGaming));
         const auto channelsFile = rig.graphFile.getFile().getSiblingFile (rig.graphFile.getFile().getFileNameWithoutExtension() + ".channels.json");
         rig.engine->start();
@@ -554,124 +556,142 @@ EngineSelfTestResult runEngineSelfTest()
                     info = c;
             return info;
         };
+        auto routes = [&find] (const std::string& from, const std::string& to)
+        {
+            const auto c = find (from);
+            return std::any_of (c.routes.begin(), c.routes.end(), [&to] (const maingraph::Route& x) { return x.output == to; });
+        };
         r.check (rig.engine->getChannels().size() == 3 && find ("in_1").main && find ("out_1").main && find (AudioEngine::masterId).master,
-                 "a fresh install has the main input and output channels and Master");
-        const auto out2 = rig.engine->addChannel (false, "Headphones");
-        const auto in2 = rig.engine->addChannel (true, "Headset mic");
-        r.check (out2 == "out_2" && in2 == "in_2", "channels added", juce::String (out2 + " " + in2));
+                 "a fresh install has the microphone, Master and the main output");
+        r.check (routes ("in_1", "out_1") && ! find ("in_1").routes.front().direct, "the mic goes through the Voice subgraph to the main output");
+        r.check (routes (AudioEngine::masterId, "out_1"), "Master plays on the main output (it isn't a virtual cable here)");
+        const auto out2 = rig.engine->addChannel (AudioEngine::ChannelKind::output, "Headphones");
+        const auto in2 = rig.engine->addChannel (AudioEngine::ChannelKind::input, "Headset mic");
+        const auto media = rig.engine->addChannel (AudioEngine::ChannelKind::apps, "Media");
+        r.check (out2 == "out_2" && in2 == "in_2" && media == "app_2", "channels added", juce::String (out2 + " " + in2 + " " + media));
+        r.check (routes (media, "out_1") && ! routes (media, out2), "a new app channel is heard where Master is");
         rig.engine->setChannelDevice (out2, headsetOut);
         rig.engine->setChannelDevice (in2, headsetMic);
         rig.run (1.2);
-        r.check (find (out2).running && find (out2).bridgeMs > 0.0, "output channel plays on the headset through its clock bridge", find (out2).status);
-        r.check (find (in2).running && find (in2).bridgeMs > 0.0, "input channel records the headset mic through its clock bridge", find (in2).status);
-
-        // Its own graph: the output channel hears the second input.
-        r.check (rig.engine->setEditChannel (out2), "editing the output channel's graph");
-        NodeGraph g;
-        g.addNode (chain::mic, "input").props["channel"] = in2;
-        g.addNode (chain::out, "output");
-        g.connect (chain::mic, 0, chain::out, 0);
-        r.check (rig.engine->setCustomGraph (g).isEmpty(), "output channel graph set (Microphone node on input channel 2)");
-        r.check (rig.engine->getMainGraph().getGraph().findNode (chain::soundboard) != nullptr, "the main output's graph is untouched");
+        r.check (find (out2).running && find (out2).bridgeMs > 0.0, "the headphones output plays on the headset through its clock bridge", find (out2).status);
+        r.check (find (in2).running && find (in2).bridgeMs > 0.0, "the second input records the headset mic through its clock bridge", find (in2).status);
+        r.check (rig.engine->setRoute (in2, out2, true) && routes (in2, out2) && find (in2).routes.front().direct,
+                 "an output toggle = a direct wire in the main graph");
+        r.check (! rig.engine->setRoute (out2, in2, true) && ! rig.engine->setRoute (in2, AudioEngine::masterId, true),
+                 "only sources can be routed, and only to outputs");
+        r.check (rig.engine->setRoute (media, out2, true) && rig.engine->setRoute (media, "out_1", false) && routes (media, out2) && ! routes (media, "out_1"),
+                 "Media moved from the main output to the headphones");
         rig.run (0.3);
         r.check (rig.engine->getStatus().mutedBlocks == 0, "no blocks muted");
 
         rig.relaunch();
         rig.run (1.2);
-        bool restored = rig.engine->getChannels().size() == 5 && find (out2).device == headsetOut && find (in2).device == headsetMic
-                        && find (out2).name == "Headphones";
-        rig.engine->setEditChannel (out2);
-        const auto restoredGraph = rig.engine->getGraphSnapshot();   // keep it: findNode points into it
-        const auto* mic = restoredGraph.findNode (chain::mic);
-        restored = restored && mic != nullptr && mic->props.count ("channel") != 0 && mic->props.at ("channel") == in2;
         juce::String why = "file " + juce::String (channelsFile.existsAsFile() ? "exists" : "MISSING") + ";";
         for (const auto& c : rig.engine->getChannels())
             why << " " << c.id << "=" << c.name << "/" << c.device;
-        why << "; mic channel=" << (mic != nullptr && mic->props.count ("channel") != 0 ? juce::String (mic->props.at ("channel")) : juce::String ("none"));
-        r.check (restored, "channels, devices and graphs come back after a relaunch", why);
-        r.check (find (out2).running && find (in2).running, "both channel devices reopened after the relaunch");
-        r.check (! rig.engine->removeChannel ("out_1") && ! rig.engine->removeChannel (AudioEngine::masterId) && rig.engine->removeChannel (in2)
-                     && rig.engine->getEditChannel() == out2,
-                 "main channels and Master can't be removed; an extra one can");
+        r.check (rig.engine->getChannels().size() == 6 && find (out2).device == headsetOut && find (in2).device == headsetMic
+                     && find (out2).name == "Headphones" && find (media).name == "Media",
+                 "channels and devices come back after a relaunch", why);
+        r.check (routes (in2, out2) && routes (media, out2) && ! routes (media, "out_1"), "routes come back (they are the main graph's wires)");
+        r.check (find (out2).running && find (in2).running, "both extra devices reopened after the relaunch");
+        r.check (! rig.engine->removeChannel ("out_1") && ! rig.engine->removeChannel ("in_1") && ! rig.engine->removeChannel (AudioEngine::masterId)
+                     && rig.engine->removeChannel (in2),
+                 "the microphone, the main output and Master can't be removed; an extra input can");
+        r.check (maingraph::nodesOf (rig.engine->getGraphSnapshot(), in2).empty(), "its nodes left the main graph");
         rig.engine->removeChannel (out2);
-        r.check (rig.engine->getEditChannel() == "out_1" && rig.engine->getChannels().size() == 3, "back to the main output after removing");
+        rig.engine->removeChannel (media);
+        r.check (rig.engine->getChannels().size() == 3 && rig.engine->getGraphProblem().isEmpty(), "back to three channels");
         rig.engine = nullptr;
         channelsFile.deleteFile();
     }
 
     {
-        r.section ("8d. Standalone graphs (D31): autosave, one graph on two channels, offline editing; input sends (D32)");
+        r.section ("8d. The main graph (D38): the Voice subgraph, My Library, migrating a v0.6 install");
         Rig rig (savedPreference (DeviceModePolicy::shared, sonarMic, sonarGaming));
-        const auto channelsFile = rig.graphFile.getFile().getSiblingFile (rig.graphFile.getFile().getFileNameWithoutExtension() + ".channels.json");
+        const auto stem = rig.graphFile.getFile().getFileNameWithoutExtension();
+        const auto channelsFile = rig.graphFile.getFile().getSiblingFile (stem + ".channels.json");
         rig.engine->start();
         rig.run (0.3);
         auto& lib = rig.engine->getLibrary();
-        auto hasNode = [] (const NodeGraph& g, const char* type)
+        auto flatHas = [&rig] (const char* type)
         {
-            return std::any_of (g.nodes.begin(), g.nodes.end(), [type] (const NodeSpec& n) { return n.type == type; });
+            const auto& flat = rig.engine->getGraph().getFlatGraph();
+            return std::any_of (flat.nodes.begin(), flat.nodes.end(), [type] (const NodeSpec& n) { return n.type == type; });
         };
-        const auto out2 = rig.engine->addChannel (false, "Headphones");
-        const auto in2 = rig.engine->addChannel (true, "Headset mic");
-        rig.engine->setChannelDevice (out2, headsetOut);
-        rig.engine->setChannelDevice (in2, headsetMic);
-        rig.engine->setEditChannel ("out_1");
-        rig.engine->setVoiceEffects ({ { "pitch_shift_1", "pitch_shift", {} } });
-        rig.run (1.3);
-        const auto mine = rig.engine->getEditGraph();
-        const auto* saved = lib.find (mine);
-        r.check (saved != nullptr && ! saved->builtin && ! rig.engine->isVoiceModified(),
-                 "an edit is saved into My Library within a second (a starter becomes a copy)",
-                 saved != nullptr ? saved->name : juce::String ("nothing saved"));
-        r.check (rig.engine->assignGraph (out2, mine).isEmpty() && rig.engine->getChannelsUsing (mine).size() == 2,
-                 "the same graph runs on the headphones channel too");
-        rig.engine->setVoiceEffects ({ { "pitch_shift_1", "pitch_shift", {} }, { "reverb_1", "reverb", {} } });
-        rig.run (1.3);
-        rig.engine->setEditChannel (out2);
-        r.check (hasNode (rig.engine->getGraphSnapshot(), "reverb"), "editing it on one channel changes it on the other");
-        NodeGraph offline;
-        offline.addNode (chain::mic, "input");
-        offline.addNode ("echo_1", "delay");
-        offline.addNode (chain::out, "output");
-        offline.connect (chain::mic, 0, "echo_1", 0);
-        offline.connect ("echo_1", 0, chain::out, 0);
-        const auto fresh = rig.engine->createGraph ("Offline test", offline);
-        r.check (! fresh.empty() && rig.engine->isEditingOffline() && rig.engine->getChannelsUsing (fresh).empty(),
-                 "a new graph is edited offline (no channel runs it)");
-        offline.addNode ("reverb_1", "reverb");
-        offline.connections.clear();
-        offline.connect (chain::mic, 0, "echo_1", 0);
-        offline.connect ("echo_1", 0, "reverb_1", 0);
-        offline.connect ("reverb_1", 0, chain::out, 0);
-        r.check (rig.engine->setCustomGraph (offline).isEmpty(), "an offline edit is accepted");
-        rig.run (1.3);
-        const auto* f = lib.find (fresh);
-        r.check (f != nullptr && f->graph && hasNode (*f->graph, "reverb"), "offline edits are autosaved too");
-        r.check (rig.engine->assignGraph (out2, fresh).isEmpty() && ! rig.engine->isEditingOffline() && rig.engine->getEditChannel() == out2,
-                 "Use on: the offline graph runs on a channel and is then edited live there");
-        r.check (rig.engine->setChannelSend (in2, "out_1", true) && ! rig.engine->setChannelSend ("out_1", in2, true),
-                 "an input channel can be sent to an output channel (not the other way round)");
-        rig.run (0.5);
-        r.check (rig.engine->getStatus().mutedBlocks == 0, "no blocks muted with a send");
-        rig.relaunch();
-        rig.run (1.2);
-        bool sent = false;
-        std::string runs;
-        for (const auto& c : rig.engine->getChannels())
+        r.check (rig.engine->getVoiceName() == "Voice" && flatHas ("soundboard_source"), "the default Voice subgraph (with the soundboard) runs");
+        const VoicePreset* starter = nullptr;
+        for (const auto* v : lib.all())
+            if (v->builtin && ! v->effects.empty() && starter == nullptr)
+                starter = v;
+        r.check (starter != nullptr && rig.engine->applyLibraryVoice (starter->id).isEmpty() && rig.engine->getVoiceName() == starter->name,
+                 "a library voice becomes the Voice subgraph", starter != nullptr ? starter->name : juce::String ("no starter"));
+        r.check (flatHas (starter != nullptr ? starter->effects.front().type.c_str() : "none"), "its effects run (inside the subgraph)");
+        const auto snap = rig.engine->getGraphSnapshot();
+        const auto* voiceNode = snap.findNode (maingraph::voiceNodeId);
+        const auto defId = voiceNode != nullptr ? voiceNode->props.at ("def") : std::string();
+        const auto savedId = rig.engine->saveSubgraphToLibrary (defId, "Saved from the main graph");
+        const auto* saved = lib.find (savedId);
+        r.check (saved != nullptr && saved->graph && ! GraphRules::hasErrors (GraphRules::check (*saved->graph)),
+                 "a subgraph is saved to My Library as a standalone graph");
+        rig.run (0.3);
+        r.check (rig.engine->getStatus().mutedBlocks == 0, "no blocks muted during the swaps");
+        lib.remove (savedId);
+        rig.engine = nullptr;
+
+        // A v0.6 install: graph.json = the main output's voice, channels.json
+        // v1 with a headphones channel running its own echo graph.
+        auto oldVoice = voice::buildGraph ({ { "pitch_shift_1", "pitch_shift", {} } });
+        NodeGraph echo;
+        echo.addNode (chain::mic, "input");
+        echo.addNode ("echo_1", "delay");
+        echo.addNode (chain::out, "output");
+        echo.connect (chain::mic, 0, "echo_1", 0);
+        echo.connect ("echo_1", 0, chain::out, 0);
+        rig.graphFile.getFile().replaceWithText (oldVoice.toJson());
+        auto* root = new juce::DynamicObject();
+        root->setProperty ("edit", "out_1");
+        juce::Array<juce::var> list;
+        auto channel = [&list] (const char* id, const char* name, const juce::String& device, juce::var graph)
         {
-            if (c.id == in2)
-                sent = std::find (c.sends.begin(), c.sends.end(), std::string ("out_1")) != c.sends.end();
-            if (c.id == out2)
-                runs = c.graphId;
-        }
-        r.check (sent && runs == fresh, "sends and each channel's graph come back after a relaunch", juce::String (runs));
-        rig.engine->removeChannel (in2);
-        rig.engine->removeChannel (out2);
+            auto* o = new juce::DynamicObject();
+            o->setProperty ("id", id);
+            o->setProperty ("name", name);
+            o->setProperty ("device", device);
+            if (graph.isObject())
+                o->setProperty ("graph", graph);
+            list.add (juce::var (o));
+        };
+        channel ("in_1", "Microphone", {}, {});
+        channel ("out_1", "Main output", {}, {});
+        channel ("out_2", "Headphones", headsetOut, echo.toVar());
+        channel ("master", "Master", {}, {});
+        root->setProperty ("channels", list);
+        root->setProperty ("apps", juce::Array<juce::var>());
+        root->setProperty ("takeOver", false);
+        channelsFile.replaceWithText (juce::JSON::toString (juce::var (root)));
+        rig.create();
+        rig.engine->start();
+        rig.run (1.2);
+        AudioEngine::ChannelInfo phones;
+        for (const auto& c : rig.engine->getChannels())
+            if (c.id == "out_2")
+                phones = c;
+        const auto main = rig.engine->getGraphSnapshot();
+        const auto micRoutes = maingraph::routesFrom (main, "in_1");
+        const bool micToPhones = std::any_of (micRoutes.begin(), micRoutes.end(), [] (const maingraph::Route& x) { return x.output == "out_2" && ! x.direct; });
+        r.check (rig.graphFile.getFile().getSiblingFile (stem + ".v0.6.json").existsAsFile(), "the old graph.json is kept as *.v0.6.json");
+        r.check (flatHas ("pitch_shift") && rig.engine->getVoiceName() == "Voice", "the old voice became the Voice subgraph");
+        r.check (phones.name == "Headphones" && phones.device == headsetOut && micToPhones && flatHas ("delay"),
+                 "the headphones channel became an output fed through its old graph (now a subgraph)", phones.status);
+        r.check (rig.engine->getGraphProblem().isEmpty() && juce::JSON::parse (channelsFile.loadFileAsString()).getProperty ("schemaVersion", 0).operator int() == 2,
+                 "migrated without problems; channels.json is schema 2", rig.engine->getGraphProblem());
         rig.engine = nullptr;
         channelsFile.deleteFile();
+        rig.graphFile.getFile().getSiblingFile (stem + ".v0.6.json").deleteFile();
     }
 
     {
-        r.section ("8e. Apps on channels (D35): the built-in test app recorded into a channel, moved, Master and take over");
+        r.section ("8e. Apps (D38): every app plays through its channel; moved between channels; not heard = not touched");
         Rig rig (savedPreference (DeviceModePolicy::shared, sonarMic, sonarGaming));
         const auto stem = rig.graphFile.getFile().getFileNameWithoutExtension();
         const auto channelsFile = rig.graphFile.getFile().getSiblingFile (stem + ".channels.json");
@@ -698,46 +718,40 @@ EngineSelfTestResult runEngineSelfTest()
             return m->left.readHealthAndReset();
         };
         rig.engine->rescanApps();
-        r.check (app (tone).playing && app (tone).channel.empty() && app (other).channel.empty(),
-                 "playing apps are listed and start on Master");
-        const auto in2 = rig.engine->addChannel (true, "Apps in");   // no device: only its apps
-        const auto out2 = rig.engine->addChannel (false, "Headphones");
-        rig.engine->setChannelDevice (out2, headsetOut);
-        r.check (rig.engine->assignApp (tone, in2), "the test app is put on an input channel");
         rig.run (1.0);
-        const auto onIn = level (in2);
-        r.check (app (tone).captured && app (tone).status.isEmpty() && app (tone).channel == in2,
-                 "it is recorded into that channel", app (tone).status);
-        r.check (onIn > 0.1f, "its sound arrives in the channel's graph (meter after the graph)", juce::String (onIn));
-        r.check (rig.engine->assignApp (tone, out2) && app (tone).channel == out2, "dragged onto the headphones channel");
+        r.check (app (tone).playing && app (tone).channel.empty() && app (other).channel.empty(), "playing apps are listed and start in Master");
+        r.check (rig.engine->isRunApps() && app (tone).captured && app (other).captured,
+                 "apps run through VoiceChanger from the first start (Master is heard)", app (tone).status);
+        const auto onMaster = level (AudioEngine::masterId);
+        r.check (onMaster > 0.1f, "their sound arrives in Master (meter after its volume)", juce::String (onMaster));
+        const auto media = rig.engine->addChannel (AudioEngine::ChannelKind::apps, "Media");
+        r.check (rig.engine->assignApp (tone, media) && app (tone).channel == media, "the test app is dragged into Media");
+        r.check (! rig.engine->assignApp (tone, "in_1") && ! rig.engine->assignApp (tone, "out_1"), "apps only go on app channels");
         rig.run (0.5);
-        const auto inAfter = level (in2);
-        r.check (inAfter < 0.01f && app (tone).captured, "moved: no longer on the input channel, still recorded", juce::String (inAfter));
-        r.check (rig.engine->getStatus().mutedBlocks == 0, "no blocks muted with an app on a channel");
-        r.check (! app (other).captured, "an app on Master plays normally (not recorded) while take over is off");
-
-        rig.engine->setTakeOver (true);
-        rig.run (0.8);
-        AudioEngine::ChannelInfo master;
-        for (const auto& c : rig.engine->getChannels())
-            if (c.master)
-                master = c;
-        r.check (app (other).captured && master.device.isNotEmpty(), "take over: the apps on Master are recorded and Master plays on a real device",
-                 master.device + " / " + app (other).status);
+        const auto onMedia = level (media);
+        r.check (onMedia > 0.1f && app (tone).captured, "its sound now arrives in Media", juce::String (onMedia));
+        r.check (rig.engine->getStatus().mutedBlocks == 0, "no blocks muted with apps on channels");
         r.check (mutedFile.existsAsFile() && mutedFile.loadFileAsString().contains (other),
                  "the apps muted in Windows are remembered (unmuted after a crash)");
 
+        // Media not connected to any output: its apps are given back to Windows.
+        rig.engine->setRoute (media, "out_1", false);
+        rig.run (0.3);
+        r.check (! app (tone).captured && app (other).captured, "a channel heard nowhere doesn't touch its apps (they play normally)");
+        rig.engine->setRoute (media, "out_1", true);
+        rig.run (0.3);
+        r.check (app (tone).captured, "connected again: recorded again");
+
         rig.relaunch();
         rig.run (1.0);
-        r.check (rig.engine->isTakeOver() && app (tone).channel == out2 && app (tone).captured,
-                 "take over and the app's channel come back after a relaunch", app (tone).channel);
-        rig.engine->setTakeOver (false);
+        r.check (app (tone).channel == media && app (tone).captured, "the app's channel comes back after a relaunch", juce::String (app (tone).channel));
+        rig.engine->setRunApps (false);
         rig.run (0.3);
-        r.check (! app (other).captured && ! rig.engine->isTakeOver(), "take over off: the other apps play normally again");
-        r.check (rig.engine->assignApp (tone, AudioEngine::masterId) && app (tone).channel.empty() && ! app (tone).captured,
-                 "back to Master: the app plays normally");
-        r.check (! rig.engine->removeChannel (AudioEngine::masterId), "Master can't be removed");
-        rig.engine->assignApp (tone, out2);
+        r.check (! app (tone).captured && ! app (other).captured, "Run apps off: every app plays normally again");
+        rig.engine->setRunApps (true);
+        r.check (rig.engine->assignApp (tone, AudioEngine::masterId) && app (tone).channel.empty(), "back to Master");
+        rig.engine->assignApp (tone, media);
+        r.check (rig.engine->removeChannel (media) && app (tone).channel.empty(), "removing a channel gives its apps back to Master");
         rig.run (0.3);
         rig.engine = nullptr;
         r.check (! mutedFile.existsAsFile(), "quitting unmutes every app (the list is cleared)");
@@ -755,7 +769,6 @@ EngineSelfTestResult runEngineSelfTest()
         rig.run (1.0);
         auto st = rig.engine->getStatus();
         const int xrunsBefore = st.xruns;
-        r.check (rig.engine->isCustomGraph(), "engine is in graph mode");
         int aligned = 0;
         if (const auto* plan = rig.engine->getGraph().getPlan())
             for (const auto& e : plan->getAppliedAlignment())
@@ -785,9 +798,9 @@ EngineSelfTestResult runEngineSelfTest()
         r.check (st.mutedBlocks == 0, "no blocks muted by the NaN fail-safe");
 
         auto bad = harmony->graph;
-        bad.removeNode (chain::out);
-        r.check (rig.engine->setCustomGraph (bad).isNotEmpty() && rig.engine->getGraphSnapshot().findNode (chain::out) != nullptr,
-                 "a graph without an Output is refused; the running voice is unchanged");
+        bad.connections.push_back ({ { chain::limiter, 0 }, { chain::mixer, 0 } });   // a feedback loop (connect() refuses it)
+        r.check (rig.engine->setCustomGraph (bad).isNotEmpty() && NodeGraph::sameStructure (rig.engine->getGraphSnapshot(), harmony->graph),
+                 "a graph with a feedback loop is refused; the running graph is unchanged");
 
         rig.engine->setBypassed (true);
         rig.run (0.2);
@@ -798,8 +811,8 @@ EngineSelfTestResult runEngineSelfTest()
         rig.run (1.2);   // saved within a second
         rig.relaunch();
         rig.run (0.5);
-        r.check (rig.engine->isCustomGraph() && NodeGraph::sameStructure (rig.engine->getGraphSnapshot(), harmony->graph),
-                 "the custom graph comes back after a relaunch (not flattened to a chain)");
+        r.check (NodeGraph::sameStructure (rig.engine->getGraphSnapshot(), harmony->graph),
+                 "the main graph comes back after a relaunch");
 
         // A saved voice this version can't run -> fail-safe: mic disconnected, soundboard alive.
         rig.engine = nullptr;
@@ -810,15 +823,22 @@ EngineSelfTestResult runEngineSelfTest()
         rig.engine->start();
         rig.run (0.5);
         const auto g = rig.engine->getGraphSnapshot();
-        const bool micConnected = std::any_of (g.connections.begin(), g.connections.end(),
-                                               [] (const Connection& c) { return c.from.node == chain::mic; });
+        const auto mics = maingraph::nodesOf (g, "in_1");
+        const bool micConnected = std::any_of (g.connections.begin(), g.connections.end(), [&mics] (const Connection& c)
+                                               { return std::find (mics.begin(), mics.end(), c.from.node) != mics.end(); });
         r.check (rig.engine->getGraphProblem().isNotEmpty() && ! micConnected,
                  "unusable saved voice -> fail-safe graph, the raw mic is NOT sent", rig.engine->getGraphProblem());
-        r.check (g.findNode (chain::soundboard) != nullptr && rig.engine->getStatus().deviceOpen, "soundboard path and device still work");
+        const auto& flat = rig.engine->getGraph().getFlatGraph();
+        r.check (std::any_of (flat.nodes.begin(), flat.nodes.end(), [] (const NodeSpec& n) { return n.type == "soundboard_source"; })
+                     && rig.engine->getStatus().deviceOpen,
+                 "soundboard path and device still work");
         r.check (rig.graphFile.getFile().getSiblingFile (rig.graphFile.getFile().getFileNameWithoutExtension() + ".unusable.json").existsAsFile(),
                  "the unusable file is kept as *.unusable.json");
-        rig.engine->setVoiceEffects ({});
-        r.check (rig.engine->getGraphProblem().isEmpty(), "choosing a voice clears the fail-safe");
+        const auto pick = rig.engine->getLibrary().all().front()->id;
+        const auto picked = rig.engine->applyLibraryVoice (pick);
+        const auto after = rig.engine->getGraphSnapshot();
+        r.check (picked.isEmpty() && rig.engine->getGraphProblem().isEmpty() && maingraph::reachesAnOutput (after, "in_1"),
+                 "choosing a voice clears the fail-safe and connects the mic again", picked);
         rig.graphFile.getFile().getSiblingFile (rig.graphFile.getFile().getFileNameWithoutExtension() + ".unusable.json").deleteFile();
     }
 
@@ -889,33 +909,17 @@ EngineSelfTestResult runEngineSelfTest()
         keys->pressRegistered ({ ctrl | shift, vk::f9 });
         r.check (mutedNow && ! rig.engine->isMuted(), "Ctrl+Shift+F9 toggles Mute mic");
 
-        // Next voice after an edit (D31): the edit was autosaved as a user
-        // graph ("My <starter>" / "My voice"), never lost, then out_1 runs the next one.
+        // Next voice (D38): the Voice subgraph switches to the next library graph.
         auto& lib = rig.engine->getLibrary();
-        rig.engine->setVoiceEffects ({ { "pitch_shift_1", "pitch_shift", {} } });
         const auto before = lib.all().size();
+        const auto firstName = rig.engine->getVoiceName();
         keys->pressRegistered ({ ctrl | shift, vk::f8 });
         const auto* active = lib.find (lib.getActiveId());
-        bool kept = false;
-        juce::String names;
-        for (const auto* v : lib.all())
-        {
-            names << v->name << (v->builtin ? "" : "*") << ", ";
-            const bool hasPitch = v->effects.size() == 1
-                                  || (v->graph && std::any_of (v->graph->nodes.begin(), v->graph->nodes.end(),
-                                                               [] (const NodeSpec& n) { return n.type == "pitch_shift"; }));
-            kept = kept || (! v->builtin && hasPitch);
-        }
-        // A user graph is updated in place; a starter's edit becomes one new entry.
-        const auto after = lib.all().size();
-        r.check (active != nullptr && (after == before || after == before + 1) && kept && ! rig.engine->isVoiceModified()
-                     && ! active->name.startsWith ("My "),
-                 "Ctrl+Shift+F8 loads the next voice; the edited one was autosaved to My Library",
-                 (active != nullptr ? active->name : juce::String ("no active voice")) + " | " + names
-                     + juce::String ((int) before) + " -> " + juce::String ((int) lib.all().size()));
+        r.check (active != nullptr && rig.engine->getVoiceName() == active->name && active->name != firstName && lib.all().size() == before,
+                 "Ctrl+Shift+F8 loads the next voice into the Voice subgraph", rig.engine->getVoiceName());
         const auto firstId = lib.getActiveId();
         keys->pressRegistered ({ ctrl | shift, vk::f8 });
-        r.check (lib.getActiveId() != firstId && lib.all().size() == after, "next again: no extra copy for an unchanged voice");
+        r.check (lib.getActiveId() != firstId && lib.all().size() == before, "next again: another voice, no library copies");
 
         // Paused while the Settings field captures keys: nothing fires, the mic stays closed.
         rig.engine->pauseHotkeys (true);

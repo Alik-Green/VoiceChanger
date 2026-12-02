@@ -8,13 +8,14 @@ namespace vc::ui {
 
 namespace {
 constexpr const char* dragPrefix = "vc-app:";
+using Kind = AudioEngine::ChannelKind;
 
 juce::String kindLabel (const AudioEngine::ChannelInfo& c)
 {
     if (c.master)
         return "MASTER";
     const auto n = juce::String (c.id).fromFirstOccurrenceOf ("_", false, false).getIntValue();
-    return (c.input ? "IN " : "OUT ") + juce::String (n).paddedLeft ('0', 2);
+    return (c.kind == Kind::input ? "IN " : c.kind == Kind::apps ? "APPS " : "OUT ") + juce::String (n).paddedLeft ('0', 2);
 }
 
 juce::String dbText (double db)
@@ -26,33 +27,31 @@ juce::String dbText (double db)
 } // namespace
 
 //==============================================================================
-/** An app on a channel: drag it to another row, click for its menu. */
+/** An app on an app channel: drag it to another row, click for its menu. */
 class MixerPanel::AppChip final : public juce::Component,
                                   public juce::SettableTooltipClient
 {
 public:
-    AppChip (MixerPanel& p, AudioEngine::AppInfo a, bool master) : panel (p), info (std::move (a)), onMaster (master)
+    AppChip (MixerPanel& p, AudioEngine::AppInfo a, const juce::String& channelName) : panel (p), info (std::move (a))
     {
         setMouseCursor (juce::MouseCursor::DraggingHandCursor);
         setTitle (info.name);
         juce::String tip = info.name + " (" + info.exe + ")";
         if (! info.playing)
-            tip << ". Not playing sound right now: it goes to this channel when it starts";
+            tip << ". Not playing sound right now: it goes to " << channelName << " when it starts";
         else if (info.status.isNotEmpty())
             tip << ". " << info.status;
-        else if (! onMaster)
-            tip << (info.alsoMaster ? ". Through this channel, and it also plays normally" : ". Heard through this channel only");
         else if (info.captured)
-            tip << ". Through Master";
+            tip << ". Plays through " << channelName;
         else
-            tip << ". Plays normally through Windows";
+            tip << ". Plays normally through Windows (" << channelName << " isn't connected to an output)";
         tip << ". Drag it onto another channel; click for options.";
         setTooltip (tip);
     }
 
     int getIdealWidth() const
     {
-        return juce::GlyphArrangement::getStringWidthInt (Theme::get().small(), info.name) + 34 + (info.alsoMaster && ! onMaster ? 14 : 0);
+        return juce::GlyphArrangement::getStringWidthInt (Theme::get().small(), info.name) + 34;
     }
 
     void paint (juce::Graphics& g) override
@@ -64,7 +63,7 @@ public:
         g.setColour (col (Role::divider));
         g.drawRoundedRectangle (r, 5.0f, 1.0f);
         // Status LED: green = playing through VoiceChanger, amber = a capture
-        // problem, grey = not playing (or plays normally on Master).
+        // problem, grey = not playing or playing normally.
         auto led = r.removeFromLeft (20.0f).withSizeKeepingCentre (7.0f, 7.0f);
         const auto ledCol = ! info.playing ? col (Role::textDisabled)
                           : info.status.isNotEmpty() ? col (Role::warning)
@@ -72,13 +71,6 @@ public:
                                           : col (Role::textSecondary);
         g.setColour (ledCol);
         g.fillEllipse (led);
-        if (info.alsoMaster && ! onMaster)
-        {
-            auto m = r.removeFromRight (16.0f);
-            g.setColour (col (Role::textSecondary));
-            g.setFont (Theme::get().mono (10.0f, true));
-            g.drawText ("+M", m, juce::Justification::centredLeft);
-        }
         g.setColour (info.playing ? col (Role::text) : col (Role::textSecondary));
         g.setFont (Theme::get().small());
         g.drawText (info.name, r.withTrimmedRight (6.0f), juce::Justification::centredLeft, true);
@@ -99,11 +91,10 @@ public:
 
     MixerPanel& panel;
     AudioEngine::AppInfo info;
-    bool onMaster;
 };
 
 //==============================================================================
-/** One channel: strip | device | graph | apps. */
+/** One channel: strip | device or apps | where it is heard (outputs: what feeds it). */
 class MixerPanel::Row final : public juce::Component,
                               public juce::DragAndDropTarget
 {
@@ -112,19 +103,22 @@ public:
     {
         kind.setText (kindLabel (c));
         name.setText (c.name);
-        name.setTip (c.master ? "Apps that aren't on a channel" : c.name);
-        for (auto* l : { &deviceCaption, &graphCaption, &appsCaption })
+        name.setTip (c.master ? "Every app that isn't on another app channel" : c.name);
+        for (auto* l : { &firstCaption, &secondCaption })
             l->setColourRole ((int) Role::textSecondary);
-        for (auto* l : { &deviceStatus, &graphInfo, &appsHint })
+        for (auto* l : { &firstText, &secondText })
         {
             l->setColourRole ((int) Role::textSecondary);
             l->setJustification (juce::Justification::topLeft);
         }
-        deviceCaption.setText (c.master ? "PLAYS ON" : c.input ? "RECORDS FROM" : "PLAYS ON");
+        firstCaption.setText (c.kind == Kind::input ? "RECORDS FROM" : c.kind == Kind::output ? "PLAYS ON"
+                              : c.master ? "APPS (EVERY APP NOT ON ANOTHER CHANNEL)" : "APPS");
+        secondCaption.setText (c.kind == Kind::output ? "FED BY" : "HEARD ON");
         gainText.setJustification (juce::Justification::centred);
         gainText.setColourRole ((int) Role::textSecondary);
         fader.setTitle (c.name + " volume");
-        fader.setTooltip ("Channel volume, after its graph. Double-click: 0 dB.");
+        fader.setTooltip (c.kind == Kind::output ? juce::String ("Output volume, after the main graph. Double-click: 0 dB.")
+                                                 : juce::String ("Channel volume, before the main graph. Double-click: 0 dB."));
         fader.setValue (c.gainDb, juce::dontSendNotification);
         meter.setShowScale (false);
         mute.setCompact (true);
@@ -132,26 +126,15 @@ public:
         mute.setTooltip (c.id == "in_1" ? "Mute the microphone (the soundboard still plays)" : "Mute this channel");
         mute.setToggleState (c.muted, juce::dontSendNotification);
         menu.setTitle ("Channel options");
-        menu.setTooltip ("Rename, remove, edit the graph");
+        menu.setTooltip ("Rename, remove, show in the Graph view");
         device.setTitle (c.name + " device");
-        graph.setTitle (c.name + " graph");
-        graph.setTooltip ("The My Library graph this channel runs: everything on the channel (" + juce::String (c.input ? "the device and its apps" : "the voice and its apps") + ") goes through it");
-        graph.setPlaceholder ("Unsaved graph");
-        edit.setTooltip ("Edit this graph in the Graph view");
+        openGraph.setTooltip ("Show the main graph: effects between channels and outputs are added there");
         for (auto* comp : std::initializer_list<juce::Component*> { &kind, &name, &gainText, &fader, &meter, &mute, &menu,
-                                                                   &deviceCaption, &device, &deviceStatus, &graphCaption,
-                                                                   &graph, &edit, &graphInfo, &appsCaption, &appsHint })
+                                                                   &firstCaption, &firstText, &secondCaption, &secondText, &openGraph })
             addAndMakeVisible (comp);
-        if (c.master)
-        {
-            takeOver.setTooltip ("Like SteelSeries Sonar: every app plays through VoiceChanger. Apps on Master are recorded, muted in Windows "
-                                 "and played on Master's device, through Master's graph and volume. Turn it off (or quit) and every app "
-                                 "plays normally again.");
-            addAndMakeVisible (takeOver);
-        }
+        if (c.kind != Kind::apps)
+            addAndMakeVisible (device);
     }
-
-    bool selected() const { return panel.engine.getEditChannel() == info.id; }
 
     void paint (juce::Graphics& g) override
     {
@@ -160,20 +143,10 @@ public:
         const float rad = (float) m.radiusCard;
         g.setColour (col (Role::panel));
         g.fillRoundedRectangle (r, rad);
-        if (selected())
-        {
-            g.setColour (col (Role::accent).withAlpha (0.07f));
-            g.fillRoundedRectangle (r, rad);
-            g.setColour (col (Role::accent));
-            g.drawRoundedRectangle (r.reduced (0.5f), rad, 1.5f);
-        }
-        else
-        {
-            g.setColour (col (Role::divider));
-            g.drawRoundedRectangle (r, rad, 1.0f);
-        }
+        g.setColour (col (Role::divider));
+        g.drawRoundedRectangle (r, rad, 1.0f);
         // Recessed boxes, like the panels of a desk.
-        for (auto box : { deviceBox, graphBox, appsBox })
+        for (auto box : { firstBox, secondBox })
         {
             g.setColour (col (Role::window));
             g.fillRoundedRectangle (box.toFloat(), (float) m.radiusControl);
@@ -183,12 +156,13 @@ public:
         if (dropHover)
         {
             g.setColour (col (Role::accent).withAlpha (0.15f));
-            g.fillRoundedRectangle (appsBox.toFloat(), (float) m.radiusControl);
+            g.fillRoundedRectangle (firstBox.toFloat(), (float) m.radiusControl);
             g.setColour (col (Role::accent));
-            g.drawRoundedRectangle (appsBox.toFloat().reduced (1.0f), (float) m.radiusControl, 2.0f);
+            g.drawRoundedRectangle (firstBox.toFloat().reduced (1.0f), (float) m.radiusControl, 2.0f);
         }
-        const auto hue = info.master ? col (Role::accent) : info.input ? col (Role::trackMic) : col (Role::trackOutput);
-        drawIcon (g, info.master ? Icon::layers : info.input ? Icon::mic : Icon::speaker, iconArea.toFloat(), hue);
+        const auto hue = info.master ? col (Role::accent) : info.kind == Kind::input ? col (Role::trackMic)
+                       : info.kind == Kind::apps ? col (Role::trackSoundboard) : col (Role::trackOutput);
+        drawIcon (g, info.kind == Kind::apps ? Icon::layers : info.kind == Kind::input ? Icon::mic : Icon::speaker, iconArea.toFloat(), hue);
     }
 
     void resized() override
@@ -215,66 +189,72 @@ public:
         mute.setBounds (col_.removeFromTop (28).withSizeKeepingCentre (juce::jmin (col_.getWidth(), 56), 28));
         r.removeFromLeft (m.space3);
 
-        // Boxes
+        // Boxes: app channels give the apps the room, devices take a third.
         const int rest = r.getWidth();
-        deviceBox = r.removeFromLeft (juce::jlimit (180, 320, rest * 30 / 100));
+        firstBox = r.removeFromLeft (info.kind == Kind::apps ? rest * 55 / 100 : juce::jlimit (200, 360, rest * 38 / 100));
         r.removeFromLeft (m.space2);
-        graphBox = r.removeFromLeft (juce::jlimit (170, 280, rest * 24 / 100));
-        r.removeFromLeft (m.space2);
-        appsBox = r;
+        secondBox = r;
 
-        auto d = deviceBox.reduced (m.space2);
-        deviceCaption.setBounds (d.removeFromTop (m.captionHeight));
-        device.setBounds (d.removeFromTop (m.inputHeight));
-        d.removeFromTop (m.space1);
-        if (renameMic.isVisible())
-            renameMic.setBounds (d.removeFromBottom (m.inputHeight - 4).withWidth (juce::jmin (d.getWidth(), renameMic.getIdealWidth())));
-        deviceStatus.setBounds (d);
-
-        auto gb = graphBox.reduced (m.space2);
-        graphCaption.setBounds (gb.removeFromTop (m.captionHeight));
-        graph.setBounds (gb.removeFromTop (m.inputHeight));
-        gb.removeFromTop (m.space1);
-        edit.setBounds (gb.removeFromTop (m.inputHeight - 4).withWidth (juce::jmin (gb.getWidth(), edit.getIdealWidth())));
-        gb.removeFromTop (m.space1);
-        graphInfo.setBounds (gb);
-
-        auto a = appsBox.reduced (m.space2);
-        auto head = a.removeFromTop (takeOver.isVisible() ? m.inputHeight - 4 : m.captionHeight);
-        if (takeOver.isVisible())
-            takeOver.setBounds (head.removeFromRight (juce::jmin (head.getWidth() * 2 / 3, takeOver.getIdealWidth())));
-        appsCaption.setBounds (head);
+        auto a = firstBox.reduced (m.space2);
+        firstCaption.setBounds (a.removeFromTop (m.captionHeight));
         a.removeFromTop (m.space1);
-        // Chips flow left to right, wrapping.
-        int x = a.getX(), y = a.getY();
-        const int h = 26;
-        for (auto* chip : chips)
+        if (info.kind == Kind::apps)
         {
-            const int w = juce::jmin (chip->getIdealWidth(), a.getWidth());
-            if (x + w > a.getRight() && x > a.getX())
+            // Chips flow left to right, wrapping.
+            int x = a.getX(), y = a.getY();
+            const int h = 26;
+            for (auto* chip : chips)
             {
-                x = a.getX();
+                const int w = juce::jmin (chip->getIdealWidth(), a.getWidth());
+                if (x + w > a.getRight() && x > a.getX())
+                {
+                    x = a.getX();
+                    y += h + m.space1;
+                }
+                chip->setBounds (x, y, w, h);
+                chip->setVisible (y + h <= a.getBottom() + 2);
+                x += w + m.space1;
+            }
+            firstText.setBounds (chips.isEmpty() ? a : juce::Rectangle<int>());
+        }
+        else
+        {
+            device.setBounds (a.removeFromTop (m.inputHeight));
+            a.removeFromTop (m.space1);
+            if (renameMic.isVisible())
+                renameMic.setBounds (a.removeFromBottom (m.inputHeight - 4).withWidth (juce::jmin (a.getWidth(), renameMic.getIdealWidth())));
+            firstText.setBounds (a);
+        }
+
+        auto b = secondBox.reduced (m.space2);
+        auto head = b.removeFromTop (m.captionHeight);
+        openGraph.setBounds (head.removeFromRight (juce::jmin (head.getWidth() / 2, openGraph.getIdealWidth())).withSizeKeepingCentre (juce::jmin (head.getWidth() / 2, openGraph.getIdealWidth()), m.captionHeight + 4));
+        secondCaption.setBounds (head);
+        b.removeFromTop (m.space1);
+        int x = b.getX(), y = b.getY();
+        const int h = 28;
+        for (auto* chip : routes)
+        {
+            const int w = juce::jmin (chip->getIdealWidth(), b.getWidth());
+            if (x + w > b.getRight() && x > b.getX())
+            {
+                x = b.getX();
                 y += h + m.space1;
             }
             chip->setBounds (x, y, w, h);
-            chip->setVisible (y + h <= a.getBottom() + 2);
             x += w + m.space1;
         }
-        appsHint.setBounds (chips.isEmpty() ? a : juce::Rectangle<int>());
+        if (! routes.isEmpty())
+            b.removeFromTop (y + h + m.space1 - b.getY());
+        secondText.setBounds (b);
     }
 
-    static int idealHeight() { return 148; }
+    static int idealHeight() { return 132; }
 
-    void mouseUp (const juce::MouseEvent& e) override
-    {
-        if (e.mouseWasClicked())
-            panel.selectChannel (info.id);
-    }
-
-    // Drag and drop of apps
+    // Drag and drop of apps (app channels only)
     bool isInterestedInDragSource (const SourceDetails& s) override
     {
-        return s.description.toString().startsWith (dragPrefix);
+        return info.kind == Kind::apps && s.description.toString().startsWith (dragPrefix);
     }
     void itemDragEnter (const SourceDetails&) override { dropHover = true; repaint(); }
     void itemDragExit (const SourceDetails&) override { dropHover = false; repaint(); }
@@ -288,19 +268,18 @@ public:
     MixerPanel& panel;
     AudioEngine::ChannelInfo info;
     TextLabel kind { {}, TextLabel::Style::caps }, name { {}, TextLabel::Style::body }, gainText { {}, TextLabel::Style::small },
-        deviceCaption { {}, TextLabel::Style::caps }, deviceStatus { {}, TextLabel::Style::small },
-        graphCaption { "GRAPH", TextLabel::Style::caps }, graphInfo { {}, TextLabel::Style::small },
-        appsCaption { "APPS", TextLabel::Style::caps }, appsHint { {}, TextLabel::Style::small };
+        firstCaption { {}, TextLabel::Style::caps }, firstText { {}, TextLabel::Style::small },
+        secondCaption { {}, TextLabel::Style::caps }, secondText { {}, TextLabel::Style::small };
     Fader fader { false, -60.0, 12.0, 0.0, 0.1 };
     Meter meter { Meter::Orientation::vertical, true };
     ToggleChip mute { "M" };
     PushButton menu { {}, PushButton::Kind::ghost, Icon::more };
-    Dropdown device, graph;
-    PushButton edit { "Edit graph", PushButton::Kind::ghost, Icon::graph };
+    Dropdown device;
+    PushButton openGraph { "Graph", PushButton::Kind::ghost, Icon::graph };
     PushButton renameMic { "Name the mic...", PushButton::Kind::ghost, Icon::edit };
-    ToggleChip takeOver { "Take over all audio", Icon::layers };
     juce::OwnedArray<AppChip> chips;
-    juce::Rectangle<int> iconArea, deviceBox, graphBox, appsBox;
+    juce::OwnedArray<ToggleChip> routes;
+    juce::Rectangle<int> iconArea, firstBox, secondBox;
     bool dropHover = false;
 };
 
@@ -309,12 +288,16 @@ MixerPanel::MixerPanel (AudioEngine& e, DialogHost& d) : engine (e), dialogs (d)
 {
     title.setColourRole ((int) Role::textSecondary);
     subtitle.setColourRole ((int) Role::textSecondary);
-    addButton.setTooltip ("Add an input channel (another mic, a line in, a virtual cable) or an output channel (headphones, a second cable)");
+    for (auto* l : { &sourcesHeader, &outputsHeader })
+        l->setColourRole ((int) Role::textSecondary);
+    addButton.setTooltip ("Add an app channel (e.g. Media: drag Chrome into it), an output (headphones, speakers) or another input device");
     addButton.onClick = [this] { showAddMenu(); };
     viewport.setViewedComponent (&list, false);
     viewport.setScrollBarsShown (true, false);
     for (auto* c : std::initializer_list<juce::Component*> { &title, &subtitle, &addButton, &viewport })
         addAndMakeVisible (c);
+    list.addAndMakeVisible (sourcesHeader);
+    list.addAndMakeVisible (outputsHeader);
 }
 
 MixerPanel::~MixerPanel() = default;
@@ -329,9 +312,13 @@ void MixerPanel::setPreview (std::optional<vmic::Cable> c)
 
 std::vector<AudioEngine::ChannelInfo> MixerPanel::ordered (std::vector<AudioEngine::ChannelInfo> l)
 {
+    // The microphone, other inputs, Master, app channels; then the outputs.
     std::stable_sort (l.begin(), l.end(), [] (const auto& a, const auto& b)
     {
-        const auto rank = [] (const AudioEngine::ChannelInfo& c) { return c.master ? 0 : c.input ? 1 : 2; };
+        const auto rank = [] (const AudioEngine::ChannelInfo& c)
+        {
+            return c.kind == Kind::input ? (c.main ? 0 : 1) : c.kind == Kind::apps ? (c.master ? 2 : 3) : 4;
+        };
         return rank (a) < rank (b);
     });
     return l;
@@ -385,23 +372,22 @@ juce::String MixerPanel::deviceStatus (const AudioEngine::ChannelInfo& c, const 
             role = (int) Role::success;
         return routingText (c, s);
     }
-    if (c.master)
+    if (c.kind == Kind::apps)
     {
-        if (! apps::isCaptureSupported() && ! preview)
-            return "Apps play normally. Putting apps on channels needs Windows 10 version 2004 or later.";
-        if (! engine.isTakeOver())
-            return "Apps here play normally through Windows. Turn on \"Take over all audio\" to run them through Master.";
-        if (c.device.isEmpty())
+        if (! engine.canRecordApps() && ! preview)
+            return "Apps play normally: recording single apps needs Windows 10 version 2004 or later.";
+        if (! engine.isRunApps())
+            return "Apps play normally: \"Run apps through VoiceChanger\" is off (channel menu).";
+        if (c.routes.empty())
         {
             role = (int) Role::warning;
-            return "Choose where Master plays.";
+            return "Not heard anywhere: turn on an output below (its apps play normally until then).";
         }
-        role = c.running ? (int) Role::success : (int) Role::warning;
-        return c.running ? "Every app plays through VoiceChanger." : c.status;
+        return {};
     }
-    if (! c.running && c.device.isNotEmpty())
+    if (! c.running && c.device.isNotEmpty() && ! preview)
         role = (int) Role::warning;
-    return c.status;
+    return preview && c.device.isNotEmpty() ? juce::String ("Running, +3.2 ms clock bridge") : c.status;
 }
 
 void MixerPanel::rebuild (const AudioEngine::Status& s)
@@ -409,17 +395,19 @@ void MixerPanel::rebuild (const AudioEngine::Status& s)
     const auto scroll = viewport.getViewPositionY();
     const auto infos = ordered (engine.getChannels());
     auto appList = engine.getApps();
+    std::map<std::string, bool> heard;
+    for (const auto& c : infos)
+        heard[c.id] = ! c.routes.empty();
     if (preview)   // screenshots: nothing is really recorded, show it as it looks on Windows
         for (auto& a : appList)
         {
             a.status = {};
-            a.captured = a.playing && (! a.channel.empty() || engine.isTakeOver());
+            a.captured = a.playing && heard[a.channel.empty() ? std::string (AudioEngine::masterId) : a.channel];
         }
-    auto& lib = engine.getLibrary();
-
-    std::vector<DropdownItem> graphItems;
-    for (const auto* v : lib.all())
-        graphItems.push_back ({ v->id, v->name, v->builtin ? "Starters" : "My graphs", true, {} });
+    std::vector<AudioEngine::ChannelInfo> outputsList;
+    for (const auto& c : infos)
+        if (c.kind == Kind::output)
+            outputsList.push_back (c);
 
     auto* type = engine.getDeviceManager().getCurrentDeviceTypeObject();
     const auto micNames = preview || type == nullptr ? juce::StringArray (s.inputDevice) : type->getDeviceNames (true);
@@ -452,137 +440,173 @@ void MixerPanel::rebuild (const AudioEngine::Status& s)
         };
         row->mute.onClick = [this, id, rowRaw] { engine.setChannelMute (id, rowRaw->mute.getToggleState()); };
         row->menu.onClick = [this, id, rowRaw] { showRowMenu (id, &rowRaw->menu); };
-
-        // Device
-        std::vector<DropdownItem> devs;
-        juce::String selectedDevice = c.device;
-        if (c.id == "in_1" || c.id == "out_1")
+        row->openGraph.onClick = [this]
         {
-            const bool in = c.input;
-            selectedDevice = in ? engine.getChosenDevices().inputDevice : engine.getChosenDevices().outputDevice;
-            if (selectedDevice.isEmpty())
-                selectedDevice = in ? s.inputDevice : s.outputDevice;
-            for (const auto& n : in ? micNames : outNames)
-                devs.push_back ({ n, n, {}, true,
-                                  in ? (DeviceModePolicy::looksLikeLoopbackInput (n.toStdString()) ? "not a microphone" : "")
-                                     : (DeviceModePolicy::looksLikeVirtualCable (n.toStdString()) ? "virtual mic" : "") });
-            row->device.setTooltip (in ? "Your microphone (also in Settings > Audio)"
-                                       : "Where your voice plays: choose a virtual cable (CABLE Input) to use it as a mic in Discord or games");
-            row->device.onChange = [safe, in] (const juce::String& dev)
-            {
-                juce::Timer::callAfterDelay (40, [safe, in, dev]   // after the popup has closed: opening a device blocks briefly
-                {
-                    if (safe == nullptr)
-                        return;
-                    if (in)
-                        safe->engine.setInputDevice (dev);
-                    else
-                        safe->engine.setOutputDevice (dev);
-                    safe->builtKey = {};
-                });
-            };
-        }
-        else
-        {
-            auto& names = c.input ? extraIn : extraOut;
-            auto& listed = c.input ? listedIn : listedOut;
-            if (! listed)
-            {
-                names = preview ? juce::StringArray { "Line In (USB Audio)", "Headphones (USB Audio)", "Speakers (Realtek(R) Audio)" }
-                                : engine.getChannelDevices (c.input);
-                listed = true;
-            }
-            for (const auto& n : names)
-                devs.push_back ({ n, n, {}, true, {} });
-            row->device.setTooltip (c.master ? "Where Master plays the apps while \"Take over all audio\" is on: your speakers or headphones"
-                                    : c.input ? "The device this channel records" : "The device this channel plays on");
-            row->device.onChange = [safe, id] (const juce::String& dev)
-            {
-                juce::Timer::callAfterDelay (40, [safe, id, dev]
-                {
-                    if (safe == nullptr)
-                        return;
-                    safe->engine.setChannelDevice (id, dev);
-                    safe->builtKey = {};
-                });
-            };
-        }
-        if (selectedDevice.isNotEmpty() && std::none_of (devs.begin(), devs.end(), [&] (const DropdownItem& i) { return i.id == selectedDevice; }))
-            devs.insert (devs.begin(), { selectedDevice, selectedDevice, {}, true, "not connected" });
-        row->device.setItems (devs);
-        row->device.setPlaceholder ("Choose a device...");
-        row->device.setSelectedId (selectedDevice);
-        int role = 0;
-        const auto status = deviceStatus (c, s, role);
-        row->deviceStatus.setText (status);
-        row->deviceStatus.setTip (status);
-        row->deviceStatus.setColourRole (role);
-        if (c.id == "out_1" && cable.found)
-        {
-            row->addAndMakeVisible (row->renameMic);
-            row->renameMic.setTooltip ("Give the virtual microphone your own name (\"VoiceChanger Mic\"), as Discord and games list it. "
-                                       "Windows asks for administrator rights once.");
-            row->renameMic.onClick = [this] { renameVirtualMic(); };
-        }
-
-        // Graph
-        auto items = graphItems;
-        if (c.graphId.empty())
-            items.insert (items.begin(), { "", "Unsaved graph", "This channel", false, {} });
-        row->graph.setItems (items);
-        row->graph.setSelectedId (juce::String (c.graphId));
-        row->graph.onChange = [safe, id] (const juce::String& g)
-        {
-            juce::MessageManager::callAsync ([safe, id, g]
-            {
-                if (safe == nullptr || g.isEmpty())
-                    return;
-                const auto error = safe->engine.assignGraph (id, g.toStdString());
-                if (error.isNotEmpty())
-                    safe->dialogs.message ("Couldn't use that graph", error);
-                if (safe->onGraphChanged)
-                    safe->onGraphChanged();
-                safe->builtKey = {};
-            });
-        };
-        row->edit.onClick = [this, id]
-        {
-            engine.setEditChannel (id);
             if (onOpenGraph)
                 onOpenGraph();
         };
-        juce::String gInfo;
-        if (s.sampleRate > 0.0)
-            gInfo << "Latency " << juce::String (c.latencySamples * 1000.0 / s.sampleRate, 1) << " ms";
-        if (c.bridgeMs > 0.05)
-            gInfo << (gInfo.isEmpty() ? "" : ", ") << "+" << juce::String (c.bridgeMs, 1) << " ms clock bridge";
-        if (c.master)
-            gInfo << (gInfo.isEmpty() ? "" : ". ") << "Runs the apps on Master while \"Take over all audio\" is on.";
-        row->graphInfo.setText (gInfo);
 
-        // Apps
-        int count = 0;
-        for (const auto& a : appList)
+        // Device (inputs and outputs)
+        if (c.kind != Kind::apps)
         {
-            const bool here = c.master ? a.channel.empty() : a.channel == id;
-            if (! here || (c.master && ! a.playing))
-                continue;
-            auto* chip = row->chips.add (new AppChip (*this, a, c.master));
-            row->addAndMakeVisible (chip);
-            ++count;
+            const bool in = c.kind == Kind::input;
+            std::vector<DropdownItem> devs;
+            juce::String selectedDevice = c.device;
+            if (c.main)
+            {
+                selectedDevice = in ? engine.getChosenDevices().inputDevice : engine.getChosenDevices().outputDevice;
+                if (selectedDevice.isEmpty())
+                    selectedDevice = in ? s.inputDevice : s.outputDevice;
+                for (const auto& n : in ? micNames : outNames)
+                    devs.push_back ({ n, n, {}, true,
+                                      in ? (DeviceModePolicy::looksLikeLoopbackInput (n.toStdString()) ? "not a microphone" : "")
+                                         : (DeviceModePolicy::looksLikeVirtualCable (n.toStdString()) ? "virtual mic" : "") });
+                row->device.setTooltip (in ? "Your microphone (also in Settings > Audio)"
+                                           : "The main output: choose a virtual cable (CABLE Input) to use your voice as a mic in Discord or games");
+                row->device.onChange = [safe, in] (const juce::String& dev)
+                {
+                    juce::Timer::callAfterDelay (40, [safe, in, dev]   // after the popup has closed: opening a device blocks briefly
+                    {
+                        if (safe == nullptr)
+                            return;
+                        if (in)
+                            safe->engine.setInputDevice (dev);
+                        else
+                            safe->engine.setOutputDevice (dev);
+                        safe->builtKey = {};
+                    });
+                };
+            }
+            else
+            {
+                auto& names = in ? extraIn : extraOut;
+                auto& listed = in ? listedIn : listedOut;
+                if (! listed)
+                {
+                    names = preview ? (in ? juce::StringArray { "Line In (USB Audio)", "Microphone (Webcam)" }
+                                          : juce::StringArray { "Headphones (USB Audio)", "Speakers (Realtek(R) Audio)" })
+                                    : engine.getChannelDevices (in);
+                    listed = true;
+                }
+                for (const auto& n : names)
+                    devs.push_back ({ n, n, {}, true, {} });
+                row->device.setTooltip (in ? "The device this channel records" : "The device this output plays on (headphones, speakers)");
+                row->device.onChange = [safe, id] (const juce::String& dev)
+                {
+                    juce::Timer::callAfterDelay (40, [safe, id, dev]
+                    {
+                        if (safe == nullptr)
+                            return;
+                        safe->engine.setChannelDevice (id, dev);
+                        safe->builtKey = {};
+                    });
+                };
+            }
+            if (selectedDevice.isNotEmpty() && std::none_of (devs.begin(), devs.end(), [&] (const DropdownItem& i) { return i.id == selectedDevice; }))
+                devs.insert (devs.begin(), { selectedDevice, selectedDevice, {}, true, "not connected" });
+            row->device.setItems (devs);
+            row->device.setPlaceholder ("Choose a device...");
+            row->device.setSelectedId (selectedDevice);
+            if (c.id == "out_1" && cable.found)
+            {
+                row->addAndMakeVisible (row->renameMic);
+                row->renameMic.setTooltip ("Give the virtual microphone your own name (\"VoiceChanger Mic\"), as Discord and games list it. "
+                                           "Windows asks for administrator rights once.");
+                row->renameMic.onClick = [this] { renameVirtualMic(); };
+            }
         }
-        if (c.master)
+        int role = 0;
+        const auto status = deviceStatus (c, s, role);
+
+        // Apps (app channels)
+        if (c.kind == Kind::apps)
         {
-            row->takeOver.setToggleState (engine.isTakeOver(), juce::dontSendNotification);
-            row->takeOver.setEnabled (apps::isCaptureSupported() || preview);
-            row->takeOver.onClick = [this, rowRaw] { engine.setTakeOver (rowRaw->takeOver.getToggleState()); builtKey = {}; };
-            row->appsCaption.setText ("APPS ON MASTER");
-            row->appsHint.setText (count == 0 ? "Apps playing sound appear here. Drag one onto a channel to run it through that channel's graph."
-                                              : juce::String());
+            int count = 0;
+            for (const auto& a : appList)
+            {
+                const bool here = c.master ? a.channel.empty() : a.channel == id;
+                if (! here || (c.master && ! a.playing))
+                    continue;
+                auto* chip = row->chips.add (new AppChip (*this, a, c.name));
+                row->addAndMakeVisible (chip);
+                ++count;
+            }
+            row->firstText.setText (count > 0 ? juce::String()
+                                    : c.master ? juce::String ("Apps playing sound appear here. Drag one onto another app channel to treat it separately.")
+                                               : juce::String ("Drag apps here (Chrome, Spotify, a game): all their sound then goes through this channel."));
         }
         else
-            row->appsHint.setText (c.input ? "Drag an app here to record it into this channel, like a second microphone."
-                                           : "Drag an app here (a game, Spotify, Discord) to play it through this channel and its graph.");
+        {
+            row->firstText.setText (status);
+            row->firstText.setTip (status);
+            row->firstText.setColourRole (role);
+        }
+
+        // Where it is heard (sources) / what feeds it (outputs)
+        if (c.kind != Kind::output)
+        {
+            for (const auto& o : outputsList)
+            {
+                const auto it = std::find_if (c.routes.begin(), c.routes.end(), [&o] (const maingraph::Route& r) { return r.output == o.id; });
+                const bool on = it != c.routes.end();
+                const bool throughEffects = on && ! it->direct;
+                auto* chip = row->routes.add (new ToggleChip (o.name + (throughEffects ? " (effects)" : ""), Icon::speaker));
+                chip->setToggleState (on, juce::dontSendNotification);
+                chip->setTitle (c.name + " on " + o.name);
+                if (throughEffects)
+                {
+                    chip->setTooltip ("Heard on " + o.name + " through effects in the main graph. Change that in the Graph view.");
+                    chip->setClickingTogglesState (false);
+                    chip->onClick = [this]
+                    {
+                        if (onOpenGraph)
+                            onOpenGraph();
+                    };
+                }
+                else
+                {
+                    chip->setTooltip (on ? "Heard on " + o.name + " (a direct wire in the main graph). Click to stop."
+                                         : "Click to hear " + c.name + " on " + o.name + ".");
+                    const std::string out = o.id;
+                    chip->onClick = [safe, id, out, chip]
+                    {
+                        const bool want = chip->getToggleState();
+                        juce::MessageManager::callAsync ([safe, id, out, want]
+                        {
+                            if (safe == nullptr)
+                                return;
+                            safe->engine.setRoute (id, out, want);
+                            if (safe->onGraphChanged)
+                                safe->onGraphChanged();
+                            safe->builtKey = {};
+                        });
+                    };
+                }
+                row->addAndMakeVisible (chip);
+            }
+            juce::String note = c.kind == Kind::apps ? status : juce::String();
+            if (c.id == "in_1" && engine.getVoiceName().isNotEmpty())
+                note << (note.isEmpty() ? "" : " ") << "Your voice runs through \"" << engine.getVoiceName() << "\" on its way to the virtual mic.";
+            if (c.kind == Kind::apps && note.isEmpty())
+                note = c.routes.empty() ? juce::String() : "Heard through the main graph's outputs, after this channel's volume.";
+            row->secondText.setText (note);
+            row->secondText.setTip (note);
+            row->secondText.setColourRole (c.kind == Kind::apps ? role : (int) Role::textSecondary);
+        }
+        else
+        {
+            juce::StringArray feeds;
+            for (const auto& src : infos)
+                for (const auto& r : src.routes)
+                    if (r.output == id)
+                        feeds.add (src.name + (r.direct ? "" : " (through effects)"));
+            juce::String text = feeds.isEmpty() ? juce::String ("Nothing plays here yet: turn it on in a channel's HEARD ON, or wire it in the Graph view.")
+                                                : feeds.joinIntoString (", ") + ".";
+            if (c.bridgeMs > 0.05)
+                text << " +" << juce::String (c.bridgeMs, 1) << " ms clock bridge.";
+            row->secondText.setText (text);
+            row->secondText.setTip (text);
+        }
         list.addAndMakeVisible (row);
         ++index;
     }
@@ -601,10 +625,9 @@ void MixerPanel::tick (const AudioEngine::Status& s)
     }
     bool busy = isDragAndDropActive();
     for (auto* r : rows)
-        busy = busy || r->device.isPopupOpen() || r->graph.isPopupOpen() || r->fader.isMouseButtonDown();
+        busy = busy || r->device.isPopupOpen() || r->fader.isMouseButtonDown();
     const auto key = juce::String ((juce::int64) engine.getChannelsChangeCounter()) + "|" + juce::String ((juce::int64) engine.getAppsChangeCounter())
-                     + "|" + juce::String ((juce::int64) engine.getLibrary().getChangeCounter()) + "|" + juce::String (engine.getEditChannel())
-                     + "|" + (engine.isTakeOver() ? "T" : "") + "|" + s.inputDevice + "|" + s.outputDevice;
+                     + "|" + engine.getVoiceName() + "|" + (engine.isRunApps() ? "R" : "") + "|" + s.inputDevice + "|" + s.outputDevice;
     if (! busy && key != builtKey)
     {
         builtKey = key;
@@ -625,44 +648,33 @@ void MixerPanel::tick (const AudioEngine::Status& s)
                     r->gainText.setText (dbText (c.gainDb));
                 }
                 r->mute.setToggleState (c.muted, juce::dontSendNotification);
-                if (ticks % 6 == 0)
+                if (ticks % 6 == 0 && c.kind != Kind::apps)
                 {
                     int role = 0;
                     const auto text = deviceStatus (c, s, role);
-                    if (text != r->deviceStatus.getText())
+                    if (text != r->firstText.getText())
                     {
-                        r->deviceStatus.setText (text);
-                        r->deviceStatus.setTip (text);
+                        r->firstText.setText (text);
+                        r->firstText.setTip (text);
                     }
-                    r->deviceStatus.setColourRole (role);
+                    r->firstText.setColourRole (role);
                 }
             }
     }
-}
-
-void MixerPanel::selectChannel (const std::string& id)
-{
-    if (engine.getEditChannel() == id)
-        return;
-    engine.setEditChannel (id);
-    if (onGraphChanged)
-        onGraphChanged();
-    for (auto* r : rows)
-        r->repaint();
 }
 
 void MixerPanel::dropApp (const juce::String& exe, const std::string& channelId)
 {
     if (exe.isEmpty())
         return;
-    if (channelId != AudioEngine::masterId && ! apps::isCaptureSupported() && ! preview)
+    if (! engine.canRecordApps() && ! preview)
     {
         dialogs.message ("Needs a newer Windows", "Playing an app through a channel records it with process loopback, which needs Windows 10 "
                                                   "version 2004 or later.");
         return;
     }
     if (! engine.assignApp (exe, channelId == AudioEngine::masterId ? std::string() : channelId))
-        dialogs.message ("Couldn't move " + apps::displayName (exe), "Up to 16 apps can be on channels at once.");
+        dialogs.message ("Couldn't move " + apps::displayName (exe), "Apps can only go on app channels (Master or one you added).");
     builtKey = {};
 }
 
@@ -672,75 +684,61 @@ void MixerPanel::showAppMenu (const AudioEngine::AppInfo& app, juce::Component* 
     juce::PopupMenu menu;
     menu.addSectionHeader (app.name);
     juce::PopupMenu move;
-    for (size_t i = 0; i < infos.size(); ++i)
-    {
-        const auto& c = infos[i];
-        const bool current = c.master ? app.channel.empty() : app.channel == c.id;
-        move.addItem (100 + (int) i, c.master ? juce::String ("Master (plays normally)") : c.name + (c.input ? " (input)" : ""), ! current, current);
-    }
+    std::vector<std::string> ids;
+    for (const auto& c : infos)
+        if (c.kind == Kind::apps)
+        {
+            ids.push_back (c.id);
+            const bool current = c.master ? app.channel.empty() : app.channel == c.id;
+            move.addItem (100 + (int) ids.size() - 1, c.name, ! current, current);
+        }
     menu.addSubMenu ("Move to", move);
-    if (! app.channel.empty())
-        menu.addItem (2, engine.isTakeOver() ? "Also send it to Master" : "Also keep playing it normally (don't mute it in Windows)",
-                      true, app.alsoMaster);
-    juce::PopupMenu dev;
-    dev.addItem (200, "Windows default");
-    const auto outs = engine.getChannelDevices (false);
-    for (int i = 0; i < outs.size(); ++i)
-        dev.addItem (300 + i, outs[i]);
-    menu.addSubMenu ("Play the app itself on", dev, app.playing);
+    menu.addSeparator();
+    menu.addItem (-1, "New app channels: Add channel > App channel", false, false);
     if (app.status.isNotEmpty())
     {
         menu.addSeparator();
         menu.addItem (-1, app.status, false, false);
     }
-    std::vector<std::string> ids;
-    for (const auto& c : infos)
-        ids.push_back (c.id);
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (anchor),
-                        [safe = juce::Component::SafePointer<MixerPanel> (this), app, ids, outs] (int r)
+                        [safe = juce::Component::SafePointer<MixerPanel> (this), app, ids] (int r)
                         {
                             if (safe == nullptr || r <= 0)
                                 return;
                             if (r >= 100 && r - 100 < (int) ids.size())
                                 safe->dropApp (app.exe, ids[(size_t) r - 100]);
-                            else if (r == 2)
-                                safe->engine.setAppAlsoMaster (app.exe, ! app.alsoMaster);
-                            else if (r == 200 || (r >= 300 && r - 300 < outs.size()))
-                            {
-                                const auto error = apps::setAppOutputDevice (app.exe, r == 200 ? juce::String() : outs[r - 300]);
-                                if (error.isNotEmpty())
-                                    safe->dialogs.message ("Couldn't move " + app.name, error);
-                            }
                             safe->builtKey = {};
                         });
 }
 
 void MixerPanel::showAddMenu()
 {
-    int ins = 0, outs = 0;
+    int ins = 0, appChannels = 0, outs = 0;
     for (const auto& c : engine.getChannels())
-        if (! c.master)
-            (c.input ? ins : outs) += 1;
+        (c.kind == Kind::input ? ins : c.kind == Kind::apps ? appChannels : outs) += 1;
     juce::PopupMenu menu;
-    menu.addSectionHeader ("Each channel runs its own graph");
-    menu.addItem (1, "Input channel: another microphone, line in or virtual cable", ins < AudioEngine::kMaxChannels);
-    menu.addItem (2, "Output channel: headphones, speakers, a second virtual cable", outs < AudioEngine::kMaxChannels - 1);
+    menu.addItem (1, "App channel: e.g. Media or Game (drag apps into it)", appChannels < AudioEngine::kMaxAppChannels);
+    menu.addItem (2, "Output: headphones, speakers, a second virtual cable", outs < AudioEngine::kMaxOutputs);
     menu.addSeparator();
-    menu.addItem (-1, "Apps: drag them from Master onto a channel", false, false);
+    juce::PopupMenu more;
+    more.addItem (3, "Input device: another microphone, line in, a virtual cable", ins < AudioEngine::kMaxInputs);
+    menu.addSubMenu ("More inputs", more);
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&addButton),
                         [safe = juce::Component::SafePointer<MixerPanel> (this)] (int r)
                         {
                             if (safe == nullptr || r <= 0)
                                 return;
-                            const bool input = r == 1;
-                            safe->dialogs.prompt (input ? "New input channel" : "New output channel", "Name",
-                                                  input ? "Second mic" : "Headphones", "Add",
-                                                  [safe, input] (const juce::String& name)
+                            const auto kind = r == 1 ? Kind::apps : r == 2 ? Kind::output : Kind::input;
+                            safe->dialogs.prompt (r == 1 ? "New app channel" : r == 2 ? "New output" : "New input", "Name",
+                                                  r == 1 ? "Media" : r == 2 ? "Headphones" : "Second mic", "Add",
+                                                  [safe, kind] (const juce::String& name)
                                                   {
                                                       if (safe == nullptr)
                                                           return;
-                                                      if (safe->engine.addChannel (input, name).empty())
-                                                          safe->dialogs.message ("Can't add a channel", "All channel slots are in use.");
+                                                      if (safe->engine.addChannel (kind, name).empty())
+                                                          safe->dialogs.message ("Can't add a channel", "All slots of that kind are in use.");
+                                                      if (safe->onGraphChanged)
+                                                          safe->onGraphChanged();
                                                       safe->builtKey = {};
                                                   });
                         });
@@ -757,37 +755,43 @@ void MixerPanel::showRowMenu (const std::string& id, juce::Component* anchor)
     const bool fixed = info->main || info->master;
     juce::PopupMenu menu;
     menu.addSectionHeader (info->name);
-    menu.addItem (3, "Edit its graph");
-    menu.addItem (1, "Rename...", ! fixed);
+    menu.addItem (3, "Show in the Graph view");
+    menu.addItem (1, "Rename...");
+    if (info->kind == Kind::apps)
+        menu.addItem (4, "Run apps through VoiceChanger", engine.canRecordApps() || preview, engine.isRunApps());
     menu.addSeparator();
-    menu.addItem (2, "Remove this channel...", ! fixed);
+    menu.addItem (2, "Remove...", ! fixed);
     if (fixed)
-        menu.addItem (-1, info->master ? "Master can't be removed" : "The main channels can't be removed", false, false);
+        menu.addItem (-1, info->master ? "Master can't be removed" : "The main input and output can't be removed", false, false);
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (anchor),
-                        [safe = juce::Component::SafePointer<MixerPanel> (this), id, name = info->name] (int r)
+                        [safe = juce::Component::SafePointer<MixerPanel> (this), id, name = info->name, kind = info->kind] (int r)
                         {
                             if (safe == nullptr || r <= 0)
                                 return;
                             if (r == 3)
                             {
-                                safe->engine.setEditChannel (id);
                                 if (safe->onOpenGraph)
                                     safe->onOpenGraph();
                             }
                             else if (r == 1)
-                                safe->dialogs.prompt ("Rename channel", "Name", name, "Rename", [safe, id] (const juce::String& n)
+                                safe->dialogs.prompt ("Rename", "Name", name, "Rename", [safe, id] (const juce::String& n)
                                 {
                                     if (safe != nullptr)
                                         safe->engine.renameChannel (id, n);
                                 });
+                            else if (r == 4)
+                                safe->engine.setRunApps (! safe->engine.isRunApps());
                             else if (r == 2)
                                 safe->dialogs.confirm ("Remove \"" + name + "\"?",
-                                                       "The channel and its device setting are removed; its apps go back to Master. "
-                                                       "Its graph stays in My Library.",
+                                                       kind == Kind::apps ? juce::String ("Its apps go back to Master. Its nodes leave the main graph.")
+                                                                          : juce::String ("Its device setting and its nodes in the main graph are removed."),
                                                        "Remove", [safe, id]
                                                        {
-                                                           if (safe != nullptr)
-                                                               safe->engine.removeChannel (id);
+                                                           if (safe == nullptr)
+                                                               return;
+                                                           safe->engine.removeChannel (id);
+                                                           if (safe->onGraphChanged)
+                                                               safe->onGraphChanged();
                                                        }, true);
                         });
 }
@@ -835,10 +839,23 @@ void MixerPanel::resized()
     r.removeFromTop (m.space2);
     viewport.setBounds (r);
     const int rowH = Row::idealHeight();
-    const int w = r.getWidth() - (rows.size() * (rowH + m.space2) > r.getHeight() ? viewport.getScrollBarThickness() + 2 : 0);
+    const int headerH = m.captionHeight + m.space2;
+    const int total = rows.size() * (rowH + m.space2) + headerH * 2;
+    const int w = r.getWidth() - (total > r.getHeight() ? viewport.getScrollBarThickness() + 2 : 0);
     int y = 0;
+    bool outputsStarted = false;
+    sourcesHeader.setBounds (m.space1, y, w, m.captionHeight);
+    y += headerH;
+    outputsHeader.setBounds ({});
     for (auto* row : rows)
     {
+        if (row->info.kind == AudioEngine::ChannelKind::output && ! outputsStarted)
+        {
+            outputsStarted = true;
+            y += m.space2;
+            outputsHeader.setBounds (m.space1, y, w, m.captionHeight);
+            y += headerH;
+        }
         row->setBounds (0, y, w, rowH);
         y += rowH + m.space2;
     }

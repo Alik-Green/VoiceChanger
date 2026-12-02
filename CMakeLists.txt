@@ -201,6 +201,7 @@ add_library(vc_core STATIC
   src/graph/GraphDocument.cpp
   src/graph/PortLayout.cpp
   src/graph/GraphFlatten.cpp
+  src/graph/GraphMain.cpp
   src/nodes/BasicNodes.cpp
   src/nodes/MoreEffects.cpp
   src/nodes/VoiceIsolation.cpp
@@ -281,7 +282,6 @@ if(VC_BUILD_APP)
     src/ui/panels/GraphEditor.cpp
     src/ui/panels/SettingsPanel.cpp
     src/ui/panels/SettingsDialog.cpp
-    src/ui/panels/LibraryStrip.cpp
     src/ui/panels/MixerPanel.cpp
     src/ui/panels/SoundboardPanel.cpp
     src/ui/panels/EffectInspector.cpp

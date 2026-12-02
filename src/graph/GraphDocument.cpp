@@ -1,5 +1,7 @@
 #include "GraphDocument.h"
 
+#include "GraphMain.h"
+
 #include "GraphFlatten.h"
 #include "PortLayout.h"
 #include "VoiceChain.h"
@@ -89,10 +91,9 @@ std::string GraphDocument::addNode (const std::string& type, float x, float y)
     const auto* info = registry.find (type);
     if (info == nullptr || ! info->available || ! info->create)
         return {};
-    const bool io = type == "input" || type == "output" || type == "soundboard_source";
     const bool port = type == "sub_in" || type == "sub_out";
-    if ((io && inSubgraph()) || (port && ! inSubgraph()) || type == "subgraph")
-        return {};   // device I/O lives at the top level; ports only inside a subgraph
+    if ((type == "output" && inSubgraph()) || (port && ! inSubgraph()) || type == "subgraph")
+        return {};   // outputs live in the main graph (D38); ports only inside a subgraph
     record ("Add " + info->displayName);
     const auto id = voice::newEffectId (doc.nodes, type);
     doc.addNode (id, type, x, y);
@@ -138,7 +139,10 @@ bool GraphDocument::connect (const PortRef& from, const PortRef& to, std::string
     // engine can still sum several wires (older or imported graphs), but the
     // editor never creates them.
     auto trial = doc;
-    const auto feedsInput = [&] (const Connection& e) { return e.to == to; };
+    // An Output adds up every wire into it (D38): several channels can play
+    // on one output without an Add node.
+    const bool sums = b->type == "output";
+    const auto feedsInput = [&] (const Connection& e) { return e.to == to && ! sums; };
     const bool replacing = std::any_of (trial.connections.begin(), trial.connections.end(), feedsInput);
     trial.connections.erase (std::remove_if (trial.connections.begin(), trial.connections.end(), feedsInput),
                              trial.connections.end());
@@ -194,8 +198,7 @@ std::vector<std::string> GraphDocument::duplicate (const std::vector<std::string
         if (const auto* n = doc.findNode (id))
         {
             const auto* info = registry.find (n->type);
-            // Unique by nature: duplicating would only produce a rule error.
-            if (info == nullptr || ! info->available || n->type == "output" || n->type == "soundboard_source")
+            if (info == nullptr || ! info->available || (n->type == "output" && inSubgraph()))
                 continue;
             sources.push_back (*n);
         }
@@ -372,11 +375,10 @@ std::string GraphDocument::collapseToSubgraph (const std::vector<std::string>& i
     std::set<std::string> sel;
     for (const auto& id : ids)
         if (const auto* n = doc.findNode (id))
-            if (n->type != "input" && n->type != "output" && n->type != "soundboard_source" && n->type != "sub_in"
-                && n->type != "sub_out")
-                sel.insert (id);
+            if (n->type != "input" && n->type != "output" && n->type != "sub_in" && n->type != "sub_out")
+                sel.insert (id);   // channels and outputs stay outside: their wires become the subgraph's ports
     if (sel.empty())
-        return fail ("Select the nodes to put in the subgraph (Microphone, Output and Soundboard stay outside).");
+        return fail ("Select the nodes to put in the subgraph (channel and output nodes stay outside).");
 
     SubgraphDef def;
     def.id = newSubgraphId (root);
@@ -751,13 +753,10 @@ std::vector<std::string> GraphDocument::paste (const std::string& json, float x,
     std::vector<std::string> fresh;
     for (auto n : clip->nodes)
     {
-        const bool unique = n.type == "input" || n.type == "output" || n.type == "soundboard_source";
-        if (unique)
-        {
-            const bool have = std::any_of (trial.nodes.begin(), trial.nodes.end(), [&] (const NodeSpec& m) { return m.type == n.type; });
-            if (have || inSubgraph())
-                continue;
-        }
+        // Channels, Outputs and Soundboards can be repeated (D38); Outputs
+        // only at the top level, where the Mixer's routing can see them.
+        if (n.type == "output" && inSubgraph())
+            continue;
         if ((n.type == "sub_in" || n.type == "sub_out") && ! inSubgraph())
             continue;
         const auto* info = registry.find (n.type);
@@ -857,11 +856,27 @@ std::string GraphDocument::displayName (const NodeGraph& g, const NodeSpec& n, c
     std::string name = info != nullptr ? info->displayName : n.type;
     if (n.type == "soundboard_source")
         name = "Soundboard";
-    else if (n.type == "input")
-        name = "Microphone";
+    // Channel / Output nodes (D38): the channel's name; numbered only when the
+    // same channel has several nodes.
+    std::string channel;
+    if (n.type == "input" || n.type == "output")
+    {
+        channel = n.type == "input" ? maingraph::sourceOf (n) : maingraph::outputOf (n);
+        const auto custom = channelNames ? channelNames (channel) : std::string();
+        if (! custom.empty())
+            name = custom;
+        else if (n.type == "input")
+            name = channel == "in_1" ? std::string ("Microphone")
+                 : channel == "master" ? std::string ("Master")
+                 : channel.rfind ("app_", 0) == 0 ? "Apps " + channel.substr (4)
+                                                  : "Input " + channel.substr (3);
+        else
+            name = channel == "out_1" ? std::string ("Output") : "Output " + channel.substr (4);
+    }
     int sameType = 0, index = 0;
     for (const auto& other : g.nodes)
-        if (other.type == n.type)
+        if (other.type == n.type
+            && (channel.empty() || (n.type == "input" ? maingraph::sourceOf (other) : maingraph::outputOf (other)) == channel))
         {
             ++sameType;
             if (other.id == n.id)

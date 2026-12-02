@@ -1467,8 +1467,11 @@ TEST (graph_document_collapses_edits_and_expands_subgraphs)
     CHECK (doc.enterSubgraph (inst));
     CHECK (doc.inSubgraph());
     CHECK_EQ ((int) doc.view().nodes.size(), 4);
-    CHECK (doc.addNode ("input", 0, 0).empty());   // no device I/O inside
-    CHECK (doc.addNode ("output", 0, 0).empty());
+    const auto channelInside = doc.addNode ("input", 0, 0);   // channel nodes may go anywhere (D38)...
+    CHECK (! channelInside.empty());
+    CHECK (doc.undo());
+    CHECK (doc.inSubgraph());
+    CHECK (doc.addNode ("output", 0, 0).empty());              // ...outputs only in the main graph
     const auto inner = doc.addNode ("reverb", 300, 200);
     CHECK (! inner.empty());
     CHECK (doc.graph().subgraphs[0].nodes.size() == 5);
@@ -1608,7 +1611,7 @@ TEST (templates_use_real_parameters_and_copy_paste_works_between_graphs)
     GraphDocument b;
     b.reset (blankGraph());
     const auto pasted = b.paste (clip, 500, 500, &why);
-    CHECK_EQ ((int) pasted.size(), 2);   // the Microphone already exists in b
+    CHECK_EQ ((int) pasted.size(), 3);   // a second Microphone node is fine (D38: channel nodes may repeat)
     CHECK_EQ ((int) b.graph().subgraphs.size(), 1);
     CHECK (b.graph().validate (reg).empty());
     int wires = 0;
@@ -1617,13 +1620,17 @@ TEST (templates_use_real_parameters_and_copy_paste_works_between_graphs)
                   && std::find (pasted.begin(), pasted.end(), c.to.node) != pasted.end()) ? 1 : 0;
     CHECK_EQ (wires, 1);
     // Pasting again reuses the identical definition.
-    CHECK_EQ ((int) b.paste (clip, 700, 700).size(), 2);
+    CHECK_EQ ((int) b.paste (clip, 700, 700).size(), 3);
     CHECK_EQ ((int) b.graph().subgraphs.size(), 1);
-    CHECK (b.undoName() == "Paste 2 nodes");
-    // Inside a subgraph only non-device nodes are pasted.
-    CHECK (b.enterSubgraph (pasted[0]));
-    const auto inner = b.paste (a.copyNodes ({ "mic", fx }), 0, 0, &why);
-    CHECK_EQ ((int) inner.size(), 1);
+    CHECK (b.undoName() == "Paste 3 nodes");
+    // Inside a subgraph everything but Output nodes is pasted.
+    std::string instId;
+    for (const auto& id : pasted)
+        if (b.graph().findNode (id)->type == "subgraph")
+            instId = id;
+    CHECK (b.enterSubgraph (instId));
+    const auto inner = b.paste (a.copyNodes ({ "mic", fx, "out" }), 0, 0, &why);
+    CHECK_EQ ((int) inner.size(), 2);
     CHECK (b.paste ("not json", 0, 0, &why).empty());
     CHECK (! why.empty());
 }

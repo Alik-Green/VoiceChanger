@@ -9,20 +9,23 @@
 #include "ui/components/Meter.h"
 #include "ui/components/Overlays.h"
 
+#include <map>
 #include <memory>
 #include <optional>
 
 namespace vc::ui {
 
 /**
-    The Mixer workspace (D35): one big row per channel, like a mixing desk.
+    The Mixer workspace (D35, D38): one big row per channel, like a mixing desk.
 
-    Each row: a channel strip (name, vertical fader, LED meter, mute) | the
-    device it records from / plays on | the My Library graph it runs | the
-    apps on it. Master is the first row: apps that aren't on a channel (they
-    play normally through Windows, or through Master when "Take over all audio"
-    is on). Apps are dragged between rows. The top bar
-    adds channels. Clicking a row selects it: the Graph view edits its graph.
+    SOURCES feed the main graph: the microphone (and other inputs, from the
+    Add channel menu), Master (every app not on another app channel) and app
+    channels such as "Media". OUTPUTS are where the main graph plays: the main
+    output (the virtual mic) and others such as headphones. Each row: a strip
+    (name, vertical fader, LED meter, mute) | its device, or its apps (dragged
+    between app channels) | where it is heard (output toggles = direct wires
+    in the main graph; routes through effects are shown and edited in the
+    Graph view). Outputs list what feeds them. The top bar adds channels.
 
     Message thread only. tick() at 30 fps while the Mixer is shown.
 */
@@ -35,9 +38,9 @@ public:
 
     /** `status`: the engine status (or the screenshot sample status). */
     void tick (const AudioEngine::Status& status);
-    /** "Edit" on a row (the engine already edits that channel). */
+    /** "Graph" on a row: show the main graph. */
     std::function<void()> onOpenGraph;
-    /** After a channel's graph changed (other views refresh). */
+    /** After the main graph changed (routes, channels added or removed). */
     std::function<void()> onGraphChanged;
 
     /** Screenshots: the virtual cable (no Windows calls) and fixed meter levels. */
@@ -46,7 +49,7 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
 
-    /** Rows in display order (Master, inputs, outputs). */
+    /** Rows in display order (mic, inputs, Master, app channels, outputs). */
     static std::vector<AudioEngine::ChannelInfo> ordered (std::vector<AudioEngine::ChannelInfo> list);
 
 private:
@@ -60,7 +63,6 @@ private:
     void showAppMenu (const AudioEngine::AppInfo& app, juce::Component* anchor);
     void dropApp (const juce::String& exe, const std::string& channelId);
     void renameVirtualMic();
-    void selectChannel (const std::string& id);
     juce::String routingText (const AudioEngine::ChannelInfo& c, const AudioEngine::Status& s) const;
     juce::String micHealthText (const AudioEngine::Status& s, int& role) const;
     juce::String deviceStatus (const AudioEngine::ChannelInfo& c, const AudioEngine::Status& s, int& role) const;
@@ -68,7 +70,9 @@ private:
     AudioEngine& engine;
     DialogHost& dialogs;
     TextLabel title { "Channels", TextLabel::Style::caps };
-    TextLabel subtitle { "Each channel runs a graph. Drag apps onto a channel to play them through it.", TextLabel::Style::small };
+    TextLabel subtitle { "Every app starts in Master. Add an app channel and drag apps into it; effects live in the Graph view.", TextLabel::Style::small };
+    TextLabel sourcesHeader { "SOURCES", TextLabel::Style::caps };
+    TextLabel outputsHeader { "OUTPUTS", TextLabel::Style::caps };
     PushButton addButton { "Add channel", PushButton::Kind::neutral, Icon::plus };
     juce::Rectangle<int> headArea;
     juce::Viewport viewport;

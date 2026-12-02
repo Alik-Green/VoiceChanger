@@ -46,6 +46,8 @@
 #include "ui/panels/EffectInspector.h"
 #include "ui/panels/GraphEditor.h"
 #include "ui/panels/MixerPanel.h"
+#include "graph/GraphMain.h"
+#include "graph/VoiceChain.h"
 #include "ui/theme/Theme.h"
 #include "ui/theme/VcLookAndFeel.h"
 #include "version.h"
@@ -401,7 +403,13 @@ private:
             // A voice with a typical Equalizer so the curve is visible in the review images.
             // A voice with a typical Equalizer (curve visible) plus some Part B
             // effects so their auto-generated inspectors are reviewed too.
-            previewEngine.setVoiceEffects ({ { "eq_1", "eq", { { "hpf_on", 1.0f }, { "hpf_freq", 90.0f }, { "p2_on", 1.0f },
+            auto setVoice = [&previewEngine] (const std::vector<NodeSpec>& effects)
+            {
+                auto g = previewEngine.getGraphSnapshot();
+                maingraph::replaceDefinition (g, maingraph::voiceNodeId, voice::buildGraph (effects), "Deep Voice");
+                previewEngine.setCustomGraph (g);
+            };
+            setVoice ({ { "eq_1", "eq", { { "hpf_on", 1.0f }, { "hpf_freq", 90.0f }, { "p2_on", 1.0f },
                                                                { "p2_gain", 4.5f }, { "p2_freq", 2500.0f }, { "p1_on", 1.0f },
                                                                { "p1_gain", -3.0f }, { "p1_freq", 350.0f }, { "hs_on", 1.0f },
                                                                { "hs_gain", -2.0f } } },
@@ -471,11 +479,19 @@ private:
                 cable.recordingDesc = "VoiceChanger Mic";
                 cable.interfaceName = "VB-Audio Virtual Cable";
                 vmic::setPreview (cable);
-                // Apps playing sound (no Windows calls): Spotify on the virtual mic, the rest on Master.
+                // Apps playing sound (no Windows calls): Chrome and Spotify in a
+                // Media channel on the headphones, the rest in Master (D38).
                 apps::setPreviewApps (std::vector<apps::AudioApp> { { "Spotify.exe", "Spotify", 1, true }, { "Discord.exe", "Discord", 2, true },
                                                                     { "chrome.exe", "Google Chrome", 3, true }, { "RocketLeague.exe", "Rocket League", 4, true } });
                 previewEngine.rescanApps();
-                previewEngine.assignApp ("Spotify.exe", "out_1");
+                const auto phones = previewEngine.addChannel (AudioEngine::ChannelKind::output, "Headphones");
+                previewEngine.setChannelDevice (phones, "Headphones (USB Audio)");
+                previewEngine.setRoute (AudioEngine::masterId, phones, true);
+                const auto media = previewEngine.addChannel (AudioEngine::ChannelKind::apps, "Media");
+                previewEngine.assignApp ("chrome.exe", media);
+                previewEngine.assignApp ("Spotify.exe", media);
+                previewEngine.setChannelGain (media, -8.0f);
+                previewEngine.renameChannel ("out_1", "Virtual mic");
             }
             ui::MainComponent mc (previewEngine);
             mc.setPreviewMode (true);
@@ -599,6 +615,7 @@ private:
             {
                 mc.setWorkspace (ui::MainComponent::Workspace::graph, false);
                 ge->loadTemplate ("harmony");
+                ge->openVoice();
                 previewEngine.renderPreviewBlock();   // alignment published
                 ge->refresh();
                 ge->selectNode ("pitch_shift_1");
@@ -615,19 +632,22 @@ private:
                 ge->previewConnection (id, 0, { 520.0f, 440.0f });
                 save ("dark_graph_connecting");
                 ge->previewConnection ({}, 0, {});
-                d.removeNodes ({ "out" });
+                ge->leaveSubgraphTo (0);
+                d.removeNodes ({ "out_1" });
                 ge->commit();
                 ge->selectNode ({});
                 save ("dark_graph_error");
                 d.undo();
                 d.undo();
                 ge->commit();
+                ge->openVoice();
                 UiSettings light;
                 light.themeMode = "light";
                 light.accent = "violet";
                 mc.applyUiSettings (light, false);
                 mc.setPreviewMode (true);
                 ge->loadTemplate ("monster");
+                ge->openVoice();
                 previewEngine.renderPreviewBlock();
                 ge->refresh();
                 ge->selectNode ("pitch_shift_2");
@@ -640,9 +660,10 @@ private:
                 mc.applyUiSettings (dark, false);
                 mc.setPreviewMode (true);
                 ge->loadTemplate ("chain");
+                ge->openVoice();
                 for (const auto* type : { "noise_reduction", "compressor", "distortion", "delay" })
                     d.addNode (type, 0.0f, 0.0f);
-                d.connect ({ "mic", 0 }, { "noise_reduction_1", 0 });
+                d.connect ({ "sub_in_1", 0 }, { "noise_reduction_1", 0 });
                 d.connect ({ "noise_reduction_1", 0 }, { "compressor_1", 0 });
                 d.connect ({ "compressor_1", 0 }, { "distortion_1", 0 });
                 d.connect ({ "distortion_1", 0 }, { "delay_1", 0 });
@@ -671,11 +692,13 @@ private:
                 // add menu's Triggers / Subgraphs, the minimap and a marquee-ish
                 // multi-selection, copy / paste.
                 ge->loadTemplate ("clap_sound");
+                ge->openVoice();
                 previewEngine.renderPreviewBlock();
                 ge->refresh();
                 ge->selectNode ("act_sound_1");
                 save ("dark_graph_triggers");
                 ge->loadTemplate ("keyword_sound");
+                ge->openVoice();
                 for (int i = 0; i < 60; ++i)   // the recogniser loads on its own thread (~1 s)
                 {
                     previewEngine.renderPreviewBlock();
@@ -685,6 +708,7 @@ private:
                 ge->selectNode ("trig_keyword_1");
                 save ("dark_graph_keyword");
                 ge->loadTemplate ("clean_voice");
+                ge->openVoice();
                 {
                     // What Ctrl+G does: three nodes become one reusable subgraph.
                     std::string why;
@@ -711,6 +735,7 @@ private:
                     mc.removeChildComponent (m2.get());
                 }
                 ge->loadTemplate ("monster");
+                ge->openVoice();
                 previewEngine.renderPreviewBlock();
                 ge->refresh();
                 ge->zoomTo (1.25f, { 120.0f, -40.0f });
@@ -718,42 +743,63 @@ private:
                 save ("dark_graph_minimap");
                 ge->clearGraph();
 
-                // v0.4.0: a graph per input / output channel (D30); a second
-                // mic heard by a headphones output.
+                // v0.7.0: the main graph (D38) with a second input on the
+                // headphones and the Media channel through a reverb.
                 {
-                    const auto in2 = previewEngine.addChannel (true, "Second mic");
-                    const auto out2 = previewEngine.addChannel (false, "Headphones");
-                    previewEngine.setEditChannel (out2);
-                    NodeGraph cg;
-                    cg.addNode (chain::mic, "input", 0.0f, 0.0f).props["channel"] = in2;
-                    cg.addNode ("reverb_1", "reverb", 220.0f, 0.0f);
-                    cg.addNode (chain::out, "output", 440.0f, 0.0f);
-                    cg.connect (chain::mic, 0, "reverb_1", 0);
-                    cg.connect ("reverb_1", 0, chain::out, 0);
-                    previewEngine.setCustomGraph (cg);
+                    ge->leaveSubgraphTo (0);
+                    if (const auto voices = previewEngine.getLibrary().all(); voices.size() > 1)
+                        previewEngine.applyLibraryVoice (voices[1]->id);   // the Clear above removed the Voice subgraph
+                    const auto in2 = previewEngine.addChannel (AudioEngine::ChannelKind::input, "Second mic");
+                    previewEngine.setRoute (in2, "out_2", true);
+                    auto g = previewEngine.getGraphSnapshot();
+                    const auto mediaNode = maingraph::nodesOf (g, "app_2");
+                    const auto phonesNode = maingraph::nodesOf (g, "out_2");
+                    {
+                        // The second mic in the gap under the first one (its wire stays clear of the reverb).
+                        const auto mics = maingraph::nodesOf (g, "in_1");
+                        const auto in2Nodes = maingraph::nodesOf (g, in2);
+                        const auto masters = maingraph::nodesOf (g, AudioEngine::masterId);
+                        if (! mics.empty() && ! in2Nodes.empty() && ! masters.empty())
+                            g.findNode (in2Nodes.front())->y = (g.findNode (mics.front())->y + g.findNode (masters.front())->y) * 0.5f;
+                    }
+                    if (! mediaNode.empty() && ! phonesNode.empty())
+                    {
+                        maingraph::setDirectRoute (g, "app_2", "out_2", false);
+                        auto& rv = g.addNode ("reverb_1", "reverb", 0.0f, 0.0f);
+                        rv.x = (g.findNode (mediaNode.front())->x + g.findNode (phonesNode.front())->x) * 0.5f;
+                        rv.y = g.findNode (mediaNode.front())->y;
+                        g.connect (mediaNode.front(), 0, "reverb_1", 0);
+                        g.connect ("reverb_1", 0, phonesNode.front(), 0);
+                    }
+                    previewEngine.setCustomGraph (g);
                     previewEngine.renderPreviewBlock();
                     ge->refresh();
                     ge->fitToView();
-                    ge->selectNode (chain::mic);
+                    ge->selectNode ("reverb_1");
                     save ("dark_graph_channels");
-                    previewEngine.removeChannel (out2);
+                    mc.setWorkspace (ui::MainComponent::Workspace::mixer, false);
+                    mc.setPreviewMode (true);
+                    save ("dark_mixer_effects_route");
+                    mc.setWorkspace (ui::MainComponent::Workspace::graph, false);
                     previewEngine.removeChannel (in2);
+                    auto g2 = previewEngine.getGraphSnapshot();
+                    g2.removeNode ("reverb_1");
+                    maingraph::setDirectRoute (g2, "app_2", "out_2", true);
+                    previewEngine.setCustomGraph (g2);
                     ge->refresh();
                 }
 
-                // v0.5.0: standalone graphs (D31) with the graph row and the
-                // Graph menu, a switched-off node, Subtract, keyword
-                // diagnostics, an offline graph; the Mixer's channel list
-                // with an app input, sends and the virtual-mic routing (D32).
+                // v0.5.0: a switched-off node, Subtract, keyword diagnostics;
+                // the Mixer with an extra app channel.
                 {
-                    previewEngine.setEditChannel ("out_1");
                     ge->loadTemplate ("chain");
+                    ge->openVoice();
                     auto& doc2 = ge->getDocument();
                     const auto sub = doc2.addNode ("subtract", 0.0f, 0.0f);
                     const auto fx = doc2.addNode ("pitch_shift", 0.0f, 0.0f);
-                    doc2.connect ({ "mic", 0 }, { fx, 0 });
+                    doc2.connect ({ "sub_in_1", 0 }, { fx, 0 });
                     doc2.connect ({ fx, 0 }, { sub, 0 });
-                    doc2.connect ({ "mic", 0 }, { sub, 1 });
+                    doc2.connect ({ "sub_in_1", 0 }, { sub, 1 });
                     doc2.connect ({ sub, 0 }, { "mixer", 0 });
                     doc2.autoArrange (ui::metrics().graphNodeWidth + ui::metrics().graphGrid * 2.0f, ui::metrics().graphNodeHeight + ui::metrics().graphGrid * 2.0f);
                     doc2.setBypassed (fx, true);
@@ -766,6 +812,7 @@ private:
                     ge->selectNode (sub);
                     save ("dark_graph_subtract");
                     ge->loadTemplate ("keyword_sound");
+                    ge->openVoice();
                     for (int i = 0; i < 40; ++i)
                     {
                         previewEngine.renderPreviewBlock();
@@ -774,36 +821,18 @@ private:
                     ge->refresh();
                     ge->selectNode ("trig_keyword_1");
                     save ("dark_graph_keyword_log");
-                    NodeGraph offline;
-                    offline.addNode (chain::mic, "input", 0.0f, 0.0f);
-                    offline.addNode ("reverb_1", "reverb", 220.0f, 0.0f);
-                    offline.addNode (chain::out, "output", 440.0f, 0.0f);
-                    offline.connect (chain::mic, 0, "reverb_1", 0);
-                    offline.connect ("reverb_1", 0, chain::out, 0);
-                    const auto offlineId = previewEngine.createGraph ("Cave echo", offline);
-                    ge->refresh();
-                    ge->fitToView();
-                    ge->selectNode ({});
-                    save ("dark_graph_offline");
-                    previewEngine.getLibrary().remove (offlineId);
-                    previewEngine.setEditChannel ("out_1");
-                    ge->refresh();
+                    ge->leaveSubgraphTo (0);
 
-                    // Mixer with an extra output: Discord on the headphones, Master taking over the rest.
-                    const auto phones = previewEngine.addChannel (false, "Headphones");
-                    previewEngine.setChannelDevice (phones, "Headphones (USB Audio)");
-                    previewEngine.assignApp ("Discord.exe", phones);
-                    previewEngine.setChannelGain (phones, -6.0f);
+                    // Mixer: a Game channel with Discord, heard on the headphones only.
+                    const auto game = previewEngine.addChannel (AudioEngine::ChannelKind::apps, "Game");
+                    previewEngine.assignApp ("RocketLeague.exe", game);
+                    previewEngine.setRoute (game, "out_1", false);
+                    previewEngine.setChannelGain ("out_2", -6.0f);
                     mc.setWorkspace (ui::MainComponent::Workspace::mixer, false);
                     mc.setPreviewMode (true);
                     save ("dark_mixer_channels");
-                    previewEngine.setChannelDevice (AudioEngine::masterId, "Speakers (Realtek(R) Audio)");
-                    previewEngine.setTakeOver (true);
-                    mc.setPreviewMode (true);
-                    save ("dark_mixer_take_over");
-                    previewEngine.setTakeOver (false);
-                    previewEngine.assignApp ("Discord.exe", {});
-                    previewEngine.removeChannel (phones);
+                    previewEngine.assignApp ("RocketLeague.exe", {});
+                    previewEngine.removeChannel (game);
                     mc.setWorkspace (ui::MainComponent::Workspace::graph, false);
                 }
 

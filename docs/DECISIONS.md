@@ -438,7 +438,7 @@ the taps' phase relation drifts, so the sum swelled and cancelled at the grain r
 - Tested on recorded speech (the word fires, other words don't) and on six synthetic noises
   (white, brown rumble, breathing, clicks, 50 Hz hum, hiss): 0 false triggers.
 
-## D30. Channels: a graph per input / output channel; soundboard buses
+## D30. Channels: a graph per input / output channel; soundboard buses (graphs per channel superseded by D38)
 
 - **Channels.** `in_1` / `out_1` are the main devices (Settings > Audio); up to 8 of each. Each
   has its own `GraphRuntime`. Extra channels own a shared-mode device (`ChannelInput` /
@@ -464,7 +464,7 @@ the taps' phase relation drifts, so the sum swelled and cancelled at the grain r
   keep working).
 - Assigning running apps to channels was first declined, then wanted after all: see D32.
 
-## D31. Standalone graphs, saved automatically
+## D31. Standalone graphs, saved automatically (superseded by D38: one main graph)
 
 - **Graphs are My Library entries** (`library.json`, unchanged schema 2). Every channel *runs*
   one (`Channel::libraryVoice`), and several channels can run the same graph. The graph editor
@@ -537,7 +537,7 @@ the taps' phase relation drifts, so the sum swelled and cancelled at the grain r
   mic, Bypass effects, Quit. A notice explains it the first time. Settings > General >
   "Keep running in the system tray" turns it off (then closing quits).
 
-## D35. Apps are assigned to channels; Master; take over (replaces D32's app channels)
+## D35. Apps are assigned to channels; Master; take over (replaces D32's app channels; take over always on since D38)
 
 - **Model (like SteelSeries Sonar).** Every app belongs to one channel. Apps that aren't on a
   channel belong to **Master**, a real channel row: volume, meter, graph, playback device. The
@@ -602,3 +602,59 @@ the taps' phase relation drifts, so the sum swelled and cancelled at the grain r
   megaphone, "Applause" -> hand; whole words, word starts from 4 letters), else a sound icon.
 - **18 colours**: the six v0.5 hues (existing pads keep their look) plus twelve stronger studio
   colours.
+
+## D38. One main graph; Sources and Outputs in the Mixer
+
+The user found the v0.6 channels confusing ("what is the difference between main output and
+master?"): an output channel ran a graph, Master was another output that did nothing until *Take
+over all audio*, and every channel had its own graph picker. Now:
+
+- **One main graph runs everything.** Channel nodes (type `input`, text property `channel`) on the
+  left: `in_1` the microphone .. `in_8`, `master`, app channels `app_2` .. `app_8`. Output nodes
+  (`output`, property `output` = `out_1` .. `out_8`) on the right. Everything in between is effects
+  and subgraphs, which nest. There are no standalone graphs any more: My Library graphs, templates
+  and imported files become **subgraph definitions** in the main graph.
+- **The voice is a subgraph** with the fixed id `voice` (Microphone -> Voice -> out_1 by default).
+  Picking a library voice, a voice hotkey or a voice trigger replaces its definition
+  (`maingraph::setVoice`); if the user deleted it, a new one is put between the mic and `out_1`.
+  "Save to My Library" turns a subgraph definition back into a standalone library graph.
+- **Rules.** Output nodes only at the top level (a subgraph is reusable, so where it is heard is
+  decided outside it). Channel and Soundboard nodes may appear several times and inside subgraphs.
+  Wires into one output are **summed** (`OutputTable`: the first Output node copies, later ones
+  add). No Output, or an unwired source, is a warning, not an error.
+- **Audio path per block.** Taps (apps, extra inputs; each after its channel volume) -> the
+  `InputChannelTable` (16 source slots) -> the soundboard mix rendered once -> the graph -> the
+  `OutputTable` (8 output buffers) -> each output's volume and device. Without a Soundboard node in
+  the graph the soundboard is added to `out_1`, so pads are always heard. Nothing new allocates or
+  locks on the audio thread.
+- **Mixer = Sources and Outputs.** Sources: Microphone, Master and the app channels. One
+  Microphone by default; more inputs are in *Add channel > More inputs*. Outputs: `out_1` (named
+  "Virtual mic" when it is a cable) and those the user adds. Each source row has **Heard on**
+  buttons, one per output: a button is a direct wire in the main graph (`maingraph::setDirectRoute`).
+  A route through other nodes is shown as *(effects)* and opens the Graph view. There is **no
+  effects picker on rows**: effects live in the main graph only. A new app channel starts empty
+  and copies Master's routes.
+- **Apps always run through VoiceChanger** (Sonar-style; the D35 *Take over* switch is gone):
+  every app that plays sound is in Master from the first start unless assigned to an app channel.
+  An app is captured (and muted in Windows) only while its channel **reaches an output**, so a
+  source heard nowhere leaves its apps alone. Quitting or removing a channel gives the apps back
+  (removed channel: back to Master); `muted-apps.json` still restores them after a crash.
+  `setRunApps(false)` turns capturing off entirely.
+- **Fresh install.** Master plays on the main output when that is a real device. When it is the
+  virtual cable, a second output "Headphones" on the default playback device is added for Master
+  (apps must not go into the virtual mic unasked).
+- **Persistence.** `graph.json` holds the main graph. `channels.json` schema 2:
+  `{schemaVersion, runApps, channels[{id, name, device?, gainDb?, muted?}], apps[{exe, channel}]}`.
+  A schema 1 file (v0.4 - v0.6) is migrated once (`migrateLegacy`): the old `graph.json` is kept as
+  `graph.v0.6.json`, the main output's graph becomes the Voice subgraph, each extra output's graph
+  a subgraph between the mic and that output, the mic's own graph a subgraph after the mic.
+  Apps go back to Master, and Master's old device becomes a "Headphones" output.
+- **Fail-safe** is unchanged in spirit: a saved graph that can't run is copied to
+  `graph.unusable.json` and the microphone's wires are removed (the raw voice is never sent).
+  Picking a voice connects the mic again.
+- **Tests.** vc_tests `main_graph_*` (ids and slots, default wiring and routes, library voices as
+  definitions and `setVoice`, several sources into several outputs with summing). Engine self-test
+  8c (channels and routes), 8d (Voice subgraph, library, the v0.6 migration from a hand-written
+  schema 1 file) and 8e (apps in Master / Media, not routed = not captured, run apps off, removing a
+  channel).
+

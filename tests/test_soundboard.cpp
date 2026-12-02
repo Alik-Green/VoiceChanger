@@ -498,10 +498,11 @@ TEST (soundboard_mixes_into_the_voice_graph_and_stays_bit_exact_when_silent)
     CHECK_NEAR (outL[100], inL[100] + 0.25f, 1e-5);
     CHECK_NEAR (outR[200], inR[200] + 0.25f, 1e-5);
 
-    // A second soundboard node is rejected (each render advances the voices).
+    // A second soundboard node is allowed (D38): the engine renders the mix
+    // once per block (SoundboardMix) and every Soundboard node reads it.
     auto g = rt.getGraph();
     g.addNode ("sb2", "soundboard_source");
-    CHECK (! g.validate (builtinNodeRegistry()).empty());
+    CHECK (g.validate (builtinNodeRegistry()).empty());
 }
 
 namespace {

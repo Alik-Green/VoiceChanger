@@ -23,6 +23,8 @@ struct NodeContext
     /** Engine-owned per-block shared audio (D30); null without an engine. */
     const SoundboardMix* soundboardMix = nullptr;
     const InputChannelTable* inputChannels = nullptr;
+    /** Engine-owned output buffers (D38); null: Output nodes write the device. */
+    OutputTable* outputs = nullptr;
 };
 
 /** Registration record for a node type. */

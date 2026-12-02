@@ -139,7 +139,6 @@ MainComponent::MainComponent (AudioEngine& e)
         graphView->refresh();
         updateTrackContent();
     };
-    seenAutosaveNotes = engine.getAutosaveNoteCount();
     graphPage.addAndMakeVisible (*graphView);
 
     for (auto* page : { &mixerPage, &soundboardPage, &graphPage })
@@ -403,9 +402,12 @@ void MainComponent::setGlobalBypass (bool b)
 
 void MainComponent::selectVoiceEffect (const juce::String& effectId)
 {
-    // The Voice view is gone (v0.6): effects are nodes of the channel's graph.
+    // The Voice view is gone (v0.6): effects are nodes of the main graph's
+    // Voice subgraph (D38).
     setWorkspace (Workspace::graph, false);
     graphView->refresh();
+    if (graphView->getDocument().view().findNode (effectId.toStdString()) == nullptr)
+        graphView->openVoice();
     graphView->selectNode (effectId.toStdString());
 }
 
@@ -493,13 +495,6 @@ void MainComponent::timerCallback()
         stopAllButton.setEnabled (engine.getSoundboard().isAnyPlaying());
         if (workspace == Workspace::soundboard)
             soundboardPanel->tick();
-    }
-    if (engine.getAutosaveNoteCount() != seenAutosaveNotes)
-    {
-        // Autosave (D31) did something worth knowing: a starter's edit became "My <name>".
-        seenAutosaveNotes = engine.getAutosaveNoteCount();
-        const auto note = engine.getAutosaveNote();
-        toasts.show (note, note.startsWith ("My Library is full") ? ToastHost::Kind::warning : ToastHost::Kind::info);
     }
 
     if (++tickCount % 6 == 0)
@@ -688,8 +683,7 @@ juce::String MainComponent::buildFeedbackReport() const
       << (d.isAutoRate() ? "Auto (max " + juce::String ((int) d.maxAutoRate) + " Hz)" : juce::String ((int) d.sampleRate) + " Hz")
       << ", buffer " << (d.autoBufferSize ? juce::String ("auto") : juce::String (d.bufferSize)) << "\n"
       << "Bypass " << (engine.isBypassed() ? "on" : "off") << ", mic mute " << (engine.isMuted() ? "on" : "off") << "\n"
-      << (engine.isCustomGraph() ? "Voice (custom graph, " + juce::String ((int) engine.getGraphSnapshot().nodes.size()) + " nodes): "
-                                 : juce::String ("Voice effects: "));
+      << "Main graph: " << (int) engine.getGraphSnapshot().nodes.size() << " nodes, voice \"" << engine.getVoiceName() << "\", effects: ";
     const auto fx = engine.getAdjustableNodes();
     if (fx.empty())
         r << "none";
@@ -934,11 +928,9 @@ bool MainComponent::keyPressed (const juce::KeyPress& k)
         }
         if (code == 'S' || code == 's')
         {
-            // Edits are saved automatically (D31); Ctrl+S saves at once and says so.
+            // The main graph is saved automatically (D38); Ctrl+S saves at once and says so.
             graphView->saveNow();
-            const auto* v = engine.getLibrary().find (engine.getEditGraph());
-            toasts.show (v != nullptr ? "Saved "" + v->name + "" (changes are saved automatically)" : juce::String ("Saved"),
-                         ToastHost::Kind::info);
+            toasts.show ("Saved (changes are saved automatically)", ToastHost::Kind::info);
             return true;
         }
         if (code == ',')

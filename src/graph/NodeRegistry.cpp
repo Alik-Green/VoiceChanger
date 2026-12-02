@@ -20,10 +20,10 @@ void registerBuiltinNodes (NodeRegistry& r)
 {
     auto simple = [] (auto factory) { return [factory] (const NodeContext&) -> std::unique_ptr<IAudioNode> { return factory(); }; };
 
-    r.add ({ "input", "Microphone", "IO", "Audio from the selected input device, or from another input channel (inspector).", false, true,
+    r.add ({ "input", "Microphone", "IO", "A channel from the Mixer: your microphone, Master (apps), an app channel or another input. Pick which in the inspector.", false, true,
              [] (const NodeContext& ctx) -> std::unique_ptr<IAudioNode> { return std::make_unique<InputNode> (ctx.inputChannels); } });
-    r.add ({ "output", "Output", "IO", "Audio to the selected output device.", false, true,
-             simple ([] { return std::make_unique<OutputNode>(); }) });
+    r.add ({ "output", "Output", "IO", "An output from the Mixer: the virtual mic, your headphones... Pick which in the inspector. Several wires into one Output are added together.", false, true,
+             [] (const NodeContext& ctx) -> std::unique_ptr<IAudioNode> { return std::make_unique<OutputNode> (ctx.outputs); } });
     r.add ({ "eq", "Equalizer", "EQ", "High-pass, low shelf, 3 peaks, high shelf. Zero latency.", true, true,
              simple ([] { return std::make_unique<ParametricEqNode>(); }) });
     r.add ({ "mixer", "Mixer", "Mix", "Mic + soundboard with level faders. Zero latency.", false, true,
@@ -34,7 +34,7 @@ void registerBuiltinNodes (NodeRegistry& r)
              simple ([] { return std::make_unique<SubtractNode>(); }) });
     r.add ({ "blend", "Blend", "Mix", "Crossfades input A into input B (wet/dry). Zero latency.", false, true,
              simple ([] { return std::make_unique<BlendNode>(); }) });
-    r.add ({ "soundboard_source", "Soundboard", "Source", "The soundboard's sounds (one per graph). Zero latency.", false, true,
+    r.add ({ "soundboard_source", "Soundboard", "Source", "The soundboard's sounds. Zero latency.", false, true,
              [] (const NodeContext& ctx) -> std::unique_ptr<IAudioNode> { return std::make_unique<SoundboardSourceNode> (ctx.soundboard, ctx.soundboardMix); } });
     r.add ({ "limiter", "Limiter", "Dynamics", "Peak limiter without lookahead. Zero latency.", false, true,
              simple ([] { return std::make_unique<LimiterNode>(); }) });

@@ -230,7 +230,7 @@ sounds, and how the UI looks on your monitor. All of these are checked only by t
 | E8.9 | Main output = CABLE Input: Mixer > Main output > **Name the mic...** "VoiceChanger Mic", accept the UAC prompt | Discord's input list shows "VoiceChanger Mic (VB-Audio Virtual Cable)"; the Mixer row says so | |
 | E8.10 | Close the window | The app stays in the tray (notice the first time), the voice keeps working; tray > Quit exits; Settings > General can turn it off | App quits |
 
-## v0.6.0: Mixer rows, apps on channels, take over, studio look, soundboard favorites
+## v0.6.0: Mixer rows, apps on channels, take over, studio look, soundboard favorites (channels and take over replaced in v0.7.0, see E10)
 
 | # | Do | Expect | Bad |
 |---|---|---|---|
@@ -249,3 +249,22 @@ Automated: engine self-test **8e** (`--engine-selftest`) runs the app routing wi
 test app `vc-test-tone.exe` (signal through a channel's graph, moving it, take over, relaunch, the
 muted list cleared on quit); vc_tests cover the studio palette, the accent migration, pad
 favorites / icons persistence and the automatic icon choice.
+
+## v0.7.0: one main graph, Sources and Outputs (D38)
+
+| # | Do | Expect | Bad |
+|---|---|---|---|
+| E10.1 | Fresh install (no settings folder), VB-Cable present | Mixer: Sources *Microphone* and *Master*; Outputs *Virtual mic* (CABLE Input) and *Headphones* (your default speakers); every app that plays sound shows in Master and is still heard normally (through VoiceChanger, on Headphones) | Apps silent; apps in the virtual mic |
+| E10.2 | Update from v0.6 with channels and an output graph | Your voice still sounds the same; the old output graph is a subgraph before that output in the Graph view; `graph.v0.6.json` exists next to `graph.json` | Voice lost; error banner |
+| E10.3 | **Add channel > App channel**, name it Media, drag Chrome onto it, play YouTube | Chrome's level moves on Media's meter; Media's fader changes its volume; Master no longer lists it | Heard twice; silence |
+| E10.4 | On Media, click **Headphones** off | Chrome plays normally through Windows (not captured) | Stays muted; silence |
+| E10.5 | Graph view: wire *Media -> Reverb -> Headphones* | Reverb only on Chrome; Media's *Headphones* button says *(effects)* and opens the Graph view | Reverb on the voice |
+| E10.6 | Pick *Deep Voice* in the voice picker, then use a next-voice hotkey | The Voice subgraph's contents change; the rest of the graph stays | Channels wiring lost |
+| E10.7 | Graph > Clear, then Graph > Templates > Harmony | The mic goes Microphone -> Harmony (Voice) -> Virtual mic again | Template floating unwired |
+| E10.8 | Remove the Media channel | Chrome goes back to Master | Chrome stays muted |
+| E10.9 | **Add channel > More inputs**, pick a second mic, click *Headphones* on it | You hear the second mic on the headphones | |
+| E10.10 | Kill VoiceChanger in Task Manager while apps play, start it again | The apps it muted play normally until it takes them again | Stay muted |
+
+Automated: vc_tests `main_graph_*`; engine self-test 8c / 8d / 8e (`--engine-selftest`); the
+screenshots `dark_mixer`, `dark_mixer_channels`, `dark_mixer_effects_route`, `dark_graph_channels`.
+
