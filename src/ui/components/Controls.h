@@ -52,6 +52,9 @@ public:
     void setIcon (Icon i) { icon = i; repaint(); }
     /** Compact square variant (e.g. "M" mute buttons in row headers). */
     void setCompact (bool c) { compact = c; repaint(); }
+    /** Checkbox look: a ticked or empty box before the label, no coloured
+        fill, so on / off reads at a glance (red fills read as "muted"). */
+    void setCheckStyle (bool c) { checkStyle = c; repaint(); }
     int getIdealWidth() const;
 
     void paintButton (juce::Graphics&, bool highlighted, bool down) override;
@@ -60,6 +63,7 @@ private:
     Icon icon;
     int onRole = -1;        // Role as int; -1 = accent
     bool compact = false;
+    bool checkStyle = false;
 };
 
 /** Icon-only button with hover background. Optional toggle colouring. */

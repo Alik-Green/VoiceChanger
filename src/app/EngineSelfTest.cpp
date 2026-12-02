@@ -664,6 +664,7 @@ EngineSelfTestResult runEngineSelfTest()
         channel ("in_1", "Microphone", {}, {});
         channel ("out_1", "Main output", {}, {});
         channel ("out_2", "Headphones", headsetOut, echo.toVar());
+        channel ("out_3", "Spare", {}, {});   // no device: played nowhere in v0.6
         channel ("master", "Master", {}, {});
         root->setProperty ("channels", list);
         root->setProperty ("apps", juce::Array<juce::var>());
@@ -683,6 +684,9 @@ EngineSelfTestResult runEngineSelfTest()
         r.check (flatHas ("pitch_shift") && rig.engine->getVoiceName() == "Voice", "the old voice became the Voice subgraph");
         r.check (phones.name == "Headphones" && phones.device == headsetOut && micToPhones && flatHas ("delay"),
                  "the headphones channel became an output fed through its old graph (now a subgraph)", phones.status);
+        const auto chans = rig.engine->getChannels();
+        r.check (std::none_of (chans.begin(), chans.end(), [] (const AudioEngine::ChannelInfo& c) { return c.id == "out_3" || c.name == "Spare"; }),
+                 "an old output without a device isn't migrated (no empty \"Choose a device\" row)");
         r.check (rig.engine->getGraphProblem().isEmpty() && juce::JSON::parse (channelsFile.loadFileAsString()).getProperty ("schemaVersion", 0).operator int() == 2,
                  "migrated without problems; channels.json is schema 2", rig.engine->getGraphProblem());
         rig.engine = nullptr;
@@ -724,6 +728,7 @@ EngineSelfTestResult runEngineSelfTest()
                  "apps run through VoiceChanger from the first start (Master is heard)", app (tone).status);
         const auto onMaster = level (AudioEngine::masterId);
         r.check (onMaster > 0.1f, "their sound arrives in Master (meter after its volume)", juce::String (onMaster));
+        r.check (app (tone).sounding, "the app reports that its sound reaches VoiceChanger (the green light on its chip)");
         const auto media = rig.engine->addChannel (AudioEngine::ChannelKind::apps, "Media");
         r.check (rig.engine->assignApp (tone, media) && app (tone).channel == media, "the test app is dragged into Media");
         r.check (! rig.engine->assignApp (tone, "in_1") && ! rig.engine->assignApp (tone, "out_1"), "apps only go on app channels");
@@ -732,12 +737,12 @@ EngineSelfTestResult runEngineSelfTest()
         r.check (onMedia > 0.1f && app (tone).captured, "its sound now arrives in Media", juce::String (onMedia));
         r.check (rig.engine->getStatus().mutedBlocks == 0, "no blocks muted with apps on channels");
         r.check (mutedFile.existsAsFile() && mutedFile.loadFileAsString().contains (other),
-                 "the apps muted in Windows are remembered (unmuted after a crash)");
+                 "the apps turned down in Windows are remembered (given back after a crash)");
 
         // Media not connected to any output: its apps are given back to Windows.
         rig.engine->setRoute (media, "out_1", false);
         rig.run (0.3);
-        r.check (! app (tone).captured && app (other).captured, "a channel heard nowhere doesn't touch its apps (they play normally)");
+        r.check (! app (tone).captured && ! app (tone).sounding && app (other).captured, "a channel heard nowhere doesn't touch its apps (they play normally)");
         rig.engine->setRoute (media, "out_1", true);
         rig.run (0.3);
         r.check (app (tone).captured, "connected again: recorded again");
@@ -754,7 +759,7 @@ EngineSelfTestResult runEngineSelfTest()
         r.check (rig.engine->removeChannel (media) && app (tone).channel.empty(), "removing a channel gives its apps back to Master");
         rig.run (0.3);
         rig.engine = nullptr;
-        r.check (! mutedFile.existsAsFile(), "quitting unmutes every app (the list is cleared)");
+        r.check (! mutedFile.existsAsFile(), "quitting gives every app its volume back (the list is cleared)");
         apps::setPreviewApps (std::nullopt);
         channelsFile.deleteFile();
     }

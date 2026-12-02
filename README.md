@@ -9,7 +9,7 @@ A low-latency desktop voice changer and soundboard for Windows, written in C++20
 
 **Screenshots of every view, theme and dialog:** [docs/screenshots](docs/screenshots/README.md).
 
-> **Status: `v0.7.0`.** The microphone runs through a node graph inside the audio
+> **Status: `v0.7.1`.** The microphone runs through a node graph inside the audio
 > callback with **zero added latency** when no latency-adding effect is on. There are 27 voice effects
 > (including a 4-mode pitch shifter, noise reduction and neural **voice isolation**), **triggers**
 > ("say a word / clap / go above a pitch → play a sound, mute, switch voice"), reusable
@@ -66,18 +66,22 @@ The **Mixer** has two lists ([D38](docs/DECISIONS.md)):
 
 - **Sources**: your *Microphone*, **Master** and any *app channels* you add. **Every app that
   plays sound starts in Master**: VoiceChanger records it (Windows 10 version 2004 or later),
-  mutes it in Windows so you don't hear it twice, and plays it through the main graph. Add an app
+  turns it down in the Windows volume mixer so you don't hear it twice (it shows at 0 there; see
+  [D39](docs/DECISIONS.md) for why it isn't muted), and plays it through the main graph. Add an app
   channel (**Add channel > App channel**, e.g. "Media") and **drag Chrome onto it**: all of
   Chrome's sound then goes through that channel, with its own volume and meter. Drag it back to
   Master to undo.
 - **Outputs**: *OUT 01* (usually the virtual mic, see above) and any you add, e.g. *Headphones*.
   Each has a device and a volume.
 
-Each source row has **Heard on** buttons, one per output: click *Headphones* on Master to hear
-your apps there. These are plain wires in the main graph; a button marked *(effects)* means the
-sound goes through effects on its way (click it to open the Graph view). A source that is heard
-nowhere isn't recorded at all, so its apps play normally. Quit, and every app plays normally again
-(even after a crash, the next start unmutes them). More microphones, line ins or cables are in
+Each source row has **Send to** checkboxes, one per output: **ticked = it plays there**. Tick
+*Headphones* on Master to hear your apps there. A tick is a plain wire in the main graph (wiring
+it in the Graph view ticks it too); *(via effects)* means the sound goes through effects on its
+way (click it to open the Graph view). The line under the checkboxes says what happens. A source
+sent nowhere isn't recorded at all, so its apps play normally through Windows. On an app, a green
+light means its sound is coming through VoiceChanger right now, a green ring that it is recorded
+but silent, grey that it plays normally. Quit, and every app gets its volume back (even after a
+crash, the next start gives it back). More microphones, line ins or cables are in
 **Add channel > More inputs**.
 
 ### System tray
@@ -583,7 +587,7 @@ radii and spacing come from design tokens (`src/ui/theme/ThemeTokens.*`); nothin
   (other accents in Settings > General).
 - **Workspaces** (top bar): **Mixer** (Sources and Outputs, one row each: strip with fader, LED
   meter and mute | device and its status (e.g. the virtual-mic routing) or the apps, dragged
-  between rows | **Heard on** buttons (sources) or **Fed by** (outputs); **Add channel** in the top
+  between rows | **Send to** checkboxes (sources) or **Comes from** (outputs); **Add channel** in the top
   bar),
   **Soundboard** (a **Favorites** row at the top (star a pad); pads with an icon and waveform; drop
   files or **Add sounds**; per pad: name, trim, fades, volume, restart / overlap / toggle, loop, 18
@@ -632,6 +636,7 @@ files from older versions are migrated on load (a one-time `.v<N>.bak` copy is k
 | `v0.5.0` | Standalone autosaved graphs, apps as input channels with sends (Sonar-style), virtual-mic name and routing, system tray, Subtract node, Graph menu, OFF state for nodes, keyword diagnostics |
 | `v0.6.0` | Studio theme, apps on channels, take-over of all app audio, soundboard favorites and icons, Voice view removed |
 | `v0.7.0` | One main graph (channels left, outputs right, nestable subgraphs), Mixer with Sources / Outputs and Heard-on buttons, every app in Master from the first start, app channels |
+| `v0.7.1` | App sound actually reaches VoiceChanger (apps turned down, not muted), Send-to checkboxes, the programs' own names ("Helium", not "chrome"), sound lights on apps |
 | Stage 2 (done, `v0.2.0`) | Effects (`v0.2.0-alpha.1`), devices (`alpha.2`), design system (`alpha.3`), pitch worst case (`alpha.4`), soundboard + My Library + catalogue (`alpha.5`), monitor output (`alpha.6`), graph engine + editor (`alpha.7`), global hotkeys (`alpha.8`), audit + Noise Reduction + graph editor polish (`v0.2.0`). Next ideas in [docs/TODO.md](docs/TODO.md) |
 
 Ideas for later, such as per-channel faders and a signed virtual audio driver, are in

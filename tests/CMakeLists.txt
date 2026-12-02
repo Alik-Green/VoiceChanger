@@ -15,6 +15,7 @@ add_executable(vc_tests
   test_hotkeys.cpp
   test_triggers.cpp
   test_main_graph.cpp
+  test_app_boost.cpp
 )
 target_link_libraries(vc_tests PRIVATE VoiceChanger::vc_core)
 target_include_directories(vc_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -179,6 +180,7 @@ set(VC_TEST_CASES
   main_graph_default_wiring_and_routes
   main_graph_library_voices_become_subgraph_definitions
   main_graph_runs_several_sources_into_several_outputs
+  app_boost_restores_a_turned_down_app_and_guards_against_full_volume_streams
 )
 
 foreach(test_case IN LISTS VC_TEST_CASES)

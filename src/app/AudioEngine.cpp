@@ -257,7 +257,15 @@ void AudioEngine::processAll (const float* const* in, int numIn, float* const* o
             auto& t = *tp;
             t.live = t.active.load (std::memory_order_acquire);
             if (t.live)
+            {
                 t.bridge->pull (t.buf, 2, n);
+                float pk = 0.0f;
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < n; ++i)
+                        pk = std::max (pk, std::abs (t.buf[c][i]));
+                if (pk > t.peak.load (std::memory_order_relaxed))
+                    t.peak.store (pk, std::memory_order_relaxed);
+            }
         }
 
         // 1. Sources: the mic (the device input), other inputs (their bridge),
@@ -2062,9 +2070,19 @@ void AudioEngine::tickChannels (double now)
     for (auto& c : outputs)
         if (c->used && c->output != nullptr)
             c->output->tick (now, device != nullptr ? activeOutput : juce::String(), rate, inMs, appMs);
+    bool soundChanged = false;
     for (auto& t : taps)
         if (t->used && t->input != nullptr)
+        {
             t->input->tick (now, device != nullptr ? activeInput : juce::String(), rate);
+            if (t->peak.exchange (0.0f, std::memory_order_relaxed) > 1.0e-5f)
+                t->lastSoundAt = now;
+            const bool sounding = now - t->lastSoundAt < 1.5;
+            soundChanged = soundChanged || sounding != t->sounding;
+            t->sounding = sounding;
+        }
+    if (soundChanged)
+        ++appsChange;
     if (now - lastAppScan >= 2.0)
         rescanApps();
 }
@@ -2100,6 +2118,8 @@ juce::var AudioEngine::channelsToVar() const
         auto* o = new juce::DynamicObject();
         o->setProperty ("exe", r.exe);
         o->setProperty ("channel", juce::String (r.channel));
+        if (const auto known = appNames.find (r.exe.toLowerCase()); known != appNames.end())
+            o->setProperty ("name", known->second);   // shown while the app isn't running
         appList.add (juce::var (o));
     }
     root->setProperty ("apps", appList);
@@ -2150,6 +2170,8 @@ void AudioEngine::loadChannels (bool& legacy)
             AppRoute r;
             r.exe = item.getProperty ("exe", "").toString().substring (0, 260);
             r.channel = item.getProperty ("channel", "").toString().toStdString();
+            if (const auto name = item.getProperty ("name", "").toString().substring (0, 40); name.isNotEmpty() && r.exe.isNotEmpty())
+                appNames[r.exe.toLowerCase()] = name;
             const auto* c = findChannel (r.channel);
             if (r.exe.isNotEmpty() && c != nullptr && c->kind == ChannelKind::apps && r.channel != masterId && findRoute (r.exe) == nullptr)
                 appRoutes.push_back (r);
@@ -2225,8 +2247,8 @@ void AudioEngine::migrateLegacy (const juce::var& v1, const NodeGraph& voice)
             else if (id.rfind ("out_", 0) == 0 && id != "out_1")
             {
                 const int k = outputSlotOf (id);
-                if (k <= 0)
-                    continue;
+                if (k <= 0 || device.isEmpty())
+                    continue;   // an output without a device played nowhere: not worth a confusing empty row
                 auto& c = openOutput (k, name);
                 setChannelDevice (c.id, device);
                 applyLevels (c, item);
@@ -2306,6 +2328,9 @@ void AudioEngine::rescanApps()
         return k;
     };
     const bool changed = key (now) != key (playingApps);
+    for (const auto& a : now)
+        if (a.name.isNotEmpty())
+            appNames[a.exe.toLowerCase()] = a.name;
     playingApps = std::move (now);
     if (changed)
         ++appsChange;
@@ -2325,6 +2350,7 @@ std::vector<AudioEngine::AppInfo> AudioEngine::getApps() const
             {
                 const auto st = t->input->getStatus();
                 i.captured = st.state == ChannelInput::State::running;
+                i.sounding = i.captured && t->sounding;
                 i.status = st.message;
             }
     };
@@ -2343,7 +2369,8 @@ std::vector<AudioEngine::AppInfo> AudioEngine::getApps() const
             continue;
         AppInfo i;
         i.exe = r.exe;
-        i.name = apps::displayName (r.exe);
+        const auto known = appNames.find (r.exe.toLowerCase());
+        i.name = known != appNames.end() ? known->second : apps::displayName (r.exe);
         fill (r.exe, i);
         out.push_back (std::move (i));
     }
@@ -2407,7 +2434,10 @@ void AudioEngine::releaseTap (AppTap& t)
     waitForAudioBlock();
     if (t.input != nullptr)
         t.input->close();
-    t.input.reset();   // unmutes the app in Windows
+    t.input.reset();   // gives the app its Windows volume back
+    t.peak.store (0.0f);
+    t.lastSoundAt = -100.0;
+    t.sounding = false;
     if (t.bridge != nullptr)
         t.bridge->stopConsumer();
     t.source.store (-1);
@@ -2477,7 +2507,7 @@ void AudioEngine::updateTaps()
                 tap->bridge->prepareConsumer (device->getCurrentSampleRate(), device->getCurrentBufferSizeSamples());
             tap->input = std::make_unique<ChannelInput> (*tap->bridge, channelDeviceTypes);
             tap->input->setDevice ("app:" + w.exe);
-            tap->input->setMuteApp (true);   // heard only through VoiceChanger
+            tap->input->setTurnDownApp (true);   // heard only through VoiceChanger (D39)
             tap->muteInWindows = true;
             prepareTap (*tap);
         }
@@ -2502,14 +2532,15 @@ void AudioEngine::updateTaps()
 
 void AudioEngine::restoreMutedApps()
 {
-    // Apps we had muted when the app last quit (or crashed) play normally again.
+    // Apps we had turned down (or, before 0.7.1, muted) when the app last quit
+    // or crashed play normally again.
     if (mutedAppsFile == juce::File() || ! mutedAppsFile.existsAsFile())
         return;
     juce::StringArray list;
     list.addLines (mutedAppsFile.loadFileAsString());
     for (const auto& exe : list)
         if (exe.trim().isNotEmpty())
-            apps::setAppMuted (exe.trim(), false);
+            apps::setAppTurnedDown (exe.trim(), false);
     mutedAppsFile.deleteFile();
 }
 

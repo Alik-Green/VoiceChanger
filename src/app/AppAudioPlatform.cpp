@@ -3,6 +3,8 @@
 
 #include "AppAudio.h"
 
+#include "core/AppBoost.h"
+
 #include <algorithm>
 #include <cmath>
 #include <optional>
@@ -18,7 +20,7 @@ juce::String displayName (const juce::String& exe)
 }
 
 std::vector<AudioApp> listPlatform();
-juce::String setAppMutedPlatform (const juce::String& exe, bool mute);
+juce::String setAppTurnedDownPlatform (const juce::String& exe, bool down);
 
 namespace {
 std::mutex previewLock;
@@ -41,14 +43,14 @@ std::vector<AudioApp> list()
     return listPlatform();
 }
 
-juce::String setAppMuted (const juce::String& exe, bool mute)
+juce::String setAppTurnedDown (const juce::String& exe, bool down)
 {
     {
         const std::lock_guard<std::mutex> l (previewLock);
         if (previewApps || isTestApp (exe))
-            return {};   // previews / the test app: nothing to mute in Windows
+            return {};   // previews / the test app: nothing to turn down in Windows
     }
-    return setAppMutedPlatform (exe, mute);
+    return setAppTurnedDownPlatform (exe, down);
 }
 
 /** The built-in test app: a 440 Hz tone at -12 dBFS in 10 ms packets. */
@@ -115,12 +117,14 @@ std::uint32_t ProcessCapture::tonePackets() const noexcept { return tone != null
 #include <tlhelp32.h>
 #include <roapi.h>
 #include <winstring.h>
+#include <winver.h>
 
 #include <map>
 
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "mmdevapi.lib")
 #pragma comment(lib, "runtimeobject.lib")
+#pragma comment(lib, "version.lib")
 
 namespace vc::apps {
 
@@ -158,18 +162,79 @@ juce::String hrText (const char* what, HRESULT h)
     return juce::String (what) + " failed (0x" + juce::String::toHexString ((juce::uint32) h).paddedLeft ('0', 8) + ")";
 }
 
-juce::String exeOfProcess (DWORD pid)
+juce::String pathOfProcess (DWORD pid)
 {
-    juce::String exe;
+    juce::String path;
     if (HANDLE h = OpenProcess (PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid))
     {
-        wchar_t path[MAX_PATH * 2] {};
-        DWORD size = (DWORD) (sizeof (path) / sizeof (path[0]));
-        if (QueryFullProcessImageNameW (h, 0, path, &size))
-            exe = juce::File (juce::String (path)).getFileName();
+        wchar_t buffer[MAX_PATH * 2] {};
+        DWORD size = (DWORD) (sizeof (buffer) / sizeof (buffer[0]));
+        if (QueryFullProcessImageNameW (h, 0, buffer, &size))
+            path = juce::String (buffer);
         CloseHandle (h);
     }
-    return exe;
+    return path;
+}
+
+juce::String exeOfProcess (DWORD pid)
+{
+    const auto path = pathOfProcess (pid);
+    return path.isEmpty() ? juce::String() : juce::File (path).getFileName();
+}
+
+/** The program's own name from its version resource (FileDescription, else
+    ProductName): "Helium" for a browser whose file is chrome.exe. "" if it has
+    none. Cached per path. */
+juce::String programName (const juce::String& path)
+{
+    static std::mutex lock;
+    static std::map<juce::String, juce::String> cache;
+    {
+        const std::lock_guard<std::mutex> l (lock);
+        if (auto it = cache.find (path); it != cache.end())
+            return it->second;
+    }
+    juce::String name;
+    DWORD ignored = 0;
+    const DWORD size = GetFileVersionInfoSizeW (path.toWideCharPointer(), &ignored);
+    if (size > 0)
+    {
+        std::vector<BYTE> data (size);
+        if (GetFileVersionInfoW (path.toWideCharPointer(), 0, size, data.data()))
+        {
+            struct Translation { WORD language, codePage; };
+            Translation* tr = nullptr;
+            UINT trBytes = 0;
+            std::vector<juce::String> prefixes;
+            if (VerQueryValueW (data.data(), L"\\VarFileInfo\\Translation", (void**) &tr, &trBytes) && tr != nullptr)
+                for (UINT i = 0; i < trBytes / sizeof (Translation); ++i)
+                    prefixes.push_back ("\\StringFileInfo\\" + juce::String::toHexString ((int) tr[i].language).paddedLeft ('0', 4)
+                                        + juce::String::toHexString ((int) tr[i].codePage).paddedLeft ('0', 4) + "\\");
+            prefixes.push_back ("\\StringFileInfo\\040904b0\\");
+            prefixes.push_back ("\\StringFileInfo\\040904e4\\");
+            for (const auto* key : { "FileDescription", "ProductName" })
+            {
+                for (const auto& prefix : prefixes)
+                {
+                    wchar_t* value = nullptr;
+                    UINT chars = 0;
+                    const auto query = prefix + key;
+                    if (VerQueryValueW (data.data(), query.toWideCharPointer(), (void**) &value, &chars) && value != nullptr && chars > 1)
+                    {
+                        name = juce::String (value).trim();
+                        break;
+                    }
+                }
+                if (name.isNotEmpty())
+                    break;
+            }
+        }
+    }
+    if (name.length() > 40)
+        name = {};   // a sentence, not a name
+    const std::lock_guard<std::mutex> l (lock);
+    cache[path] = name;
+    return name;
 }
 
 struct ProcessEntry { DWORD pid, parent; juce::String exe; };
@@ -188,15 +253,56 @@ std::vector<ProcessEntry> processes()
     return out;
 }
 
+template <typename Fn> HRESULT forEachSession (Fn&& fn);
+
 /** The root process of `exe` (its parent is another program), so capturing
     "the process tree" includes the helper processes browsers and chat apps
-    play audio from. 0 if it isn't running. */
+    play audio from. The tree of a process that is PLAYING sound right now is
+    preferred: two programs can share a file name (chrome.exe is Chrome and
+    other Chromium browsers), and a browser can have background instances.
+    0 if it isn't running. */
 DWORD rootProcessOf (const juce::String& exe)
 {
+    ComScope com;   // the session list below is COM
     const auto list = processes();
     std::map<DWORD, const ProcessEntry*> byPid;
     for (const auto& p : list)
         byPid[p.pid] = &p;
+    auto rootOf = [&] (DWORD pid)
+    {
+        for (int guard = 0; guard < 64; ++guard)
+        {
+            const auto self = byPid.find (pid);
+            if (self == byPid.end())
+                break;
+            const auto parent = byPid.find (self->second->parent);
+            if (parent == byPid.end() || parent->first == pid || ! parent->second->exe.equalsIgnoreCase (exe))
+                break;
+            pid = parent->first;
+        }
+        return pid;
+    };
+
+    // 1. Processes of `exe` with an audio session, active ones first.
+    DWORD active = 0, inactive = 0;
+    forEachSession ([&] (IAudioSessionControl2& session, DWORD pid)
+    {
+        const auto it = byPid.find (pid);
+        if (it == byPid.end() || ! it->second->exe.equalsIgnoreCase (exe))
+            return;
+        AudioSessionState state = AudioSessionStateInactive;
+        session.GetState (&state);
+        if (state == AudioSessionStateActive && active == 0)
+            active = pid;
+        else if (inactive == 0)
+            inactive = pid;
+    });
+    if (active != 0)
+        return rootOf (active);
+    if (inactive != 0)
+        return rootOf (inactive);
+
+    // 2. Any process of `exe` whose parent is another program.
     DWORD any = 0;
     for (const auto& p : list)
     {
@@ -345,15 +451,16 @@ std::vector<AudioApp> listPlatform()
     ComScope com;
     std::vector<AudioApp> out;
     const auto self = GetCurrentProcessId();
-    std::map<DWORD, juce::String> exeCache;
+    std::map<DWORD, juce::String> pathCache;
     forEachSession ([&] (IAudioSessionControl2& session, DWORD pid)
     {
         if (pid == self)
             return;
-        auto it = exeCache.find (pid);
-        if (it == exeCache.end())
-            it = exeCache.emplace (pid, exeOfProcess (pid)).first;
-        const auto exe = it->second;
+        auto it = pathCache.find (pid);
+        if (it == pathCache.end())
+            it = pathCache.emplace (pid, pathOfProcess (pid)).first;
+        const auto& path = it->second;
+        const auto exe = path.isEmpty() ? juce::String() : juce::File (path).getFileName();
         if (exe.isEmpty())
             return;
         AudioSessionState state = AudioSessionStateInactive;
@@ -364,18 +471,24 @@ std::vector<AudioApp> listPlatform()
                 a.playing = a.playing || state == AudioSessionStateActive;
                 return;
             }
-        out.push_back ({ exe, displayName (exe), (std::uint32_t) pid, state == AudioSessionStateActive });
+        const auto own = programName (path);
+        out.push_back ({ exe, own.isNotEmpty() ? own : displayName (exe), (std::uint32_t) pid, state == AudioSessionStateActive });
     });
     std::sort (out.begin(), out.end(), [] (const AudioApp& a, const AudioApp& b)
                { return a.playing != b.playing ? a.playing : a.name.compareIgnoreCase (b.name) < 0; });
     return out;
 }
 
-juce::String setAppMutedPlatform (const juce::String& exe, bool mute)
+juce::String setAppTurnedDownPlatform (const juce::String& exe, bool down)
 {
+    // Process loopback records after the app's Windows volume, so the app is
+    // turned down (not muted) and its recording boosted back (D39).
+    static std::mutex lock;
+    static std::map<juce::String, float> before;   // exe (lower case) -> its volume before we turned it down
+    const auto key = exe.toLowerCase();
     ComScope com;
     std::map<DWORD, juce::String> exeCache;
-    int changed = 0;
+    const std::lock_guard<std::mutex> l (lock);
     const HRESULT h = forEachSession ([&] (IAudioSessionControl2& session, DWORD pid)
     {
         auto it = exeCache.find (pid);
@@ -384,15 +497,32 @@ juce::String setAppMutedPlatform (const juce::String& exe, bool mute)
         if (! it->second.equalsIgnoreCase (exe))
             return;
         Com<ISimpleAudioVolume> volume;
-        if (SUCCEEDED (session.QueryInterface (__uuidof (ISimpleAudioVolume), (void**) volume.put())))
+        if (FAILED (session.QueryInterface (__uuidof (ISimpleAudioVolume), (void**) volume.put())))
+            return;
+        BOOL muted = FALSE;
+        volume->GetMute (&muted);
+        if (muted != FALSE)
+            volume->SetMute (FALSE, nullptr);   // 0.6 - 0.7.0 muted apps: a muted app records silence
+        float now = 1.0f;
+        volume->GetMasterVolume (&now);
+        if (down)
         {
-            BOOL now = FALSE;
-            volume->GetMute (&now);
-            if ((now != FALSE) != mute)
-                volume->SetMute (mute ? TRUE : FALSE, nullptr);
-            ++changed;
+            if (now > AppBoost::kTurnDown * 1.01f || now < AppBoost::kTurnDown * 0.99f)
+            {
+                if (before.count (key) == 0)
+                    before[key] = AppBoost::volumeToRestore (now);
+                volume->SetMasterVolume (AppBoost::kTurnDown, nullptr);
+            }
+        }
+        else if (now <= AppBoost::kTurnDown * 2.0f)
+        {
+            // Still turned down by us (or left so by a crash): give the volume back.
+            const auto it2 = before.find (key);
+            volume->SetMasterVolume (it2 != before.end() ? it2->second : 1.0f, nullptr);
         }
     });
+    if (! down)
+        before.erase (key);
     if (FAILED (h))
         return hrText ("Listing the audio sessions", h);
     return {};
@@ -494,6 +624,7 @@ struct ProcessCapture::Impl
 {
     std::thread thread;
     std::atomic<bool> quit { false }, running { false };
+    std::atomic<bool> boost { false }, loud { false };
     std::atomic<std::uint32_t> packets { 0 };
     mutable std::mutex errorLock;
     juce::String error;
@@ -571,6 +702,7 @@ struct ProcessCapture::Impl
 
         std::vector<float> l (96000), r (96000);
         float* ch[2] { l.data(), r.data() };
+        AppBoost booster;
         while (! quit.load (std::memory_order_acquire))
         {
             WaitForSingleObject (ready, 100);
@@ -590,6 +722,10 @@ struct ProcessCapture::Impl
                     r[(size_t) i] = silent ? 0.0f : x[2 * i + 1];
                 }
                 capture->ReleaseBuffer (frames);
+                booster.setEnabled (boost.load (std::memory_order_relaxed));
+                booster.process (l.data(), r.data(), n, rate);
+                if (booster.sawLoud())
+                    loud.store (true, std::memory_order_relaxed);
                 packets.fetch_add (1, std::memory_order_relaxed);
                 if (sink)
                     sink (ch, 2, n);
@@ -645,6 +781,8 @@ void ProcessCapture::stop()
 }
 
 bool ProcessCapture::isRunning() const noexcept { return toneRunning() || impl->running.load(); }
+void ProcessCapture::setBoost (bool on) noexcept { impl->boost.store (on, std::memory_order_relaxed); }
+bool ProcessCapture::takeLoud() noexcept { return impl->loud.exchange (false, std::memory_order_relaxed); }
 std::uint32_t ProcessCapture::getPackets() const noexcept { return tonePackets() + impl->packets.load (std::memory_order_relaxed); }
 juce::String ProcessCapture::getError() const
 {
@@ -660,7 +798,7 @@ namespace vc::apps {
 
 bool isCaptureSupported() { return false; }
 std::vector<AudioApp> listPlatform() { return {}; }
-juce::String setAppMutedPlatform (const juce::String&, bool) { return "Only available on Windows."; }
+juce::String setAppTurnedDownPlatform (const juce::String&, bool) { return "Only available on Windows."; }
 juce::String setAppOutputDevice (const juce::String&, const juce::String&) { return "Only available on Windows."; }
 
 struct ProcessCapture::Impl {};
@@ -675,6 +813,8 @@ juce::String ProcessCapture::start (const juce::String& exe, double sampleRate, 
 }
 void ProcessCapture::stop() { stopTone(); }
 bool ProcessCapture::isRunning() const noexcept { return toneRunning(); }
+void ProcessCapture::setBoost (bool) noexcept {}
+bool ProcessCapture::takeLoud() noexcept { return false; }
 std::uint32_t ProcessCapture::getPackets() const noexcept { return tonePackets(); }
 juce::String ProcessCapture::getError() const { return {}; }
 

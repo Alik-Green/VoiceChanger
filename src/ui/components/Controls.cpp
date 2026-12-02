@@ -89,6 +89,8 @@ int ToggleChip::getIdealWidth() const
     if (compact)
         return 26;
     const float tw = getButtonText().isEmpty() ? 0.0f : textWidth (Theme::get().body (true), getButtonText());
+    if (checkStyle)
+        return (int) tw + 22 + 22;
     return (int) tw + (icon != Icon::none ? 22 : 0) + 24;
 }
 
@@ -97,6 +99,43 @@ void ToggleChip::paintButton (juce::Graphics& g, bool highlighted, bool down)
     const auto& t = Theme::get();
     auto r = getLocalBounds().toFloat().reduced (0.5f);
     const bool on = getToggleState();
+    if (checkStyle)
+    {
+        const auto accent = roleColour (onRole, Role::accent);
+        auto fill = col (Role::raised);
+        if (down)
+            fill = t.pressedOf (fill);
+        else if (highlighted && isEnabled())
+            fill = t.hoverOf (fill);
+        const float rad = t.m().radiusControl;
+        g.setColour (fill);
+        g.fillRoundedRectangle (r, rad);
+        g.setColour (on && isEnabled() ? accent : col (Role::divider));
+        g.drawRoundedRectangle (r, rad, on ? 1.5f : t.m().divider);
+        if (hasKeyboardFocus (false))
+        {
+            g.setColour (col (Role::focus));
+            g.drawRoundedRectangle (r.expanded (1.0f), rad + 1.0f, 1.5f);
+        }
+        auto content = r.reduced (8.0f, 0.0f);
+        const auto box = content.removeFromLeft (16.0f).withSizeKeepingCentre (16.0f, 16.0f);
+        if (on)
+        {
+            g.setColour (isEnabled() ? accent : col (Role::textDisabled));
+            g.fillRoundedRectangle (box, 3.0f);
+            drawIcon (g, Icon::check, box.reduced (2.0f), juce::Colour (theme::readableOn (accent.getARGB())));
+        }
+        else
+        {
+            g.setColour (isEnabled() ? col (Role::textSecondary) : col (Role::textDisabled));
+            g.drawRoundedRectangle (box.reduced (0.75f), 3.0f, 1.5f);
+        }
+        content.removeFromLeft (7.0f);
+        g.setColour (! isEnabled() ? col (Role::textDisabled) : on ? col (Role::text) : col (Role::textSecondary));
+        g.setFont (t.body (true));
+        g.drawFittedText (getButtonText(), content.toNearestInt(), juce::Justification::centredLeft, 1);
+        return;
+    }
     const auto onColour = roleColour (onRole, Role::accent);
     auto fill = on ? onColour : col (Role::raised);
     if (! isEnabled())

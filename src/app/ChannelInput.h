@@ -49,10 +49,12 @@ public:
     /** "" = no device chosen (the channel is silent). "app:<exe>" records
         that app instead of a device (D32, Windows process loopback). */
     void setDevice (const juce::String& name);
-    /** App sources: keep the app's own sound muted in the Windows volume
-        mixer (re-applied every few seconds, undone when turned off, when the
-        source changes and on close). */
-    void setMuteApp (bool mute);
+    /** App sources: keep the app turned down in the Windows volume mixer and
+        boost its recording back (D39: process loopback records after the
+        app's Windows volume, so muting it would record silence). Re-applied
+        every few seconds, undone when turned off, when the source changes and
+        on close. */
+    void setTurnDownApp (bool down);
     bool isAppSource() const noexcept { return device.startsWith ("app:"); }
     const juce::String& getDevice() const noexcept { return device; }
     /** Message thread, regularly: opens / watches / retries. `mainInput` is the
@@ -72,9 +74,9 @@ private:
     juce::String appExe() const { return device.fromFirstOccurrenceOf ("app:", false, false); }
     apps::ProcessCapture appCapture;
     juce::String appOpen;          // exe being captured
-    bool muteApp = false;
-    juce::String mutedApp;         // exe whose sound we muted
-    double nextMuteCheck = 0.0;
+    bool turnDownApp = false;
+    juce::String turnedDownApp;    // exe we turned down in Windows
+    double nextTurnDownCheck = 0.0;
     std::uint32_t lastPackets = 0;
     double lastPacketAt = 0.0;
     juce::String chooseTypeName();
