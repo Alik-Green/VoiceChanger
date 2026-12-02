@@ -3,7 +3,11 @@
 A low-latency desktop voice changer and soundboard for Windows, written in C++20 with
 [JUCE](https://juce.com) 8 and CMake.
 
-> **Status: Stage 3 (`v0.3.0`).** The microphone runs through a node graph inside the audio
+![The Mixer: one row per channel, apps on channels, Master with "Take over all audio"](docs/screenshots/dark_mixer_take_over.png)
+
+**Screenshots of every view, theme and dialog:** [docs/screenshots](docs/screenshots/README.md).
+
+> **Status: `v0.6.0`.** The microphone runs through a node graph inside the audio
 > callback with **zero added latency** when no latency-adding effect is on. There are 27 voice effects
 > (including a 4-mode pitch shifter, noise reduction and neural **voice isolation**), **triggers**
 > ("say a word / clap / go above a pitch → play a sound, mute, switch voice"), reusable
