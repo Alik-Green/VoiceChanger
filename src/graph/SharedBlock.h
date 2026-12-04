@@ -46,6 +46,11 @@ struct InputChannelTable
     std::array<Slot, kMaxChannels> slots {};
 };
 
+/** Source id of the soundboard (D41): a fixed input of the main graph that
+    carries every soundboard sound (the pads and unwired Play Sound nodes).
+    It isn't a Mixer channel, so it has no slot (sourceSlotOf gives -1). */
+inline constexpr const char* kSoundboardSourceId = "soundboard";
+
 /** "in_3" -> 2, "master" -> 8, "app_2" -> 9; "" -> 0 (the graph's own input);
     -1 for anything else. */
 int sourceSlotOf (const std::string& id) noexcept;

@@ -113,6 +113,8 @@ private:
     IconButton settingsButton { Icon::gear, "Settings" }, aboutButton { Icon::info, "About VoiceChanger" };
     ToggleChip bypassChip { "Bypass", Icon::power }, muteChip { "Mute mic", Icon::micOff }, eqChip { "EQ", Icon::eq },
         monitorChip { "Monitor", Icon::headphones };
+    ToggleChip powerChip { "VoiceChanger", Icon::power };   // D41: THE on / off switch, always shown
+    void syncPowerChip();
     void toggleMonitor();
     void updateMonitorChip();
     PushButton stopAllButton { "Stop all", PushButton::Kind::ghost, Icon::stop };

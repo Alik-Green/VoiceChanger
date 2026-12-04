@@ -35,7 +35,7 @@ PortLayout portLayoutOf (const NodeGraph& graph, const NodeSpec& node, const Nod
     in port order (top to bottom, then left to right, then id). */
 std::vector<const NodeSpec*> subgraphPortNodes (const std::vector<NodeSpec>& nodes, bool inputs);
 
-/** Kind of a Subgraph Input / Output node ("signal" param: 0 audio, 1 trigger). */
+/** Kind of a Subgraph Input / Output node ("signal" param: 0 audio, 1 trigger, 2 control). */
 PortKind subgraphPortKind (const NodeSpec& portNode);
 /** Its label: the "name" property, or "In 1" / "Out 2". */
 std::string subgraphPortName (const NodeSpec& portNode, int index, bool input);

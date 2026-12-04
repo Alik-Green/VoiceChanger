@@ -62,6 +62,14 @@ struct Route
 std::vector<Route> routesFrom (const NodeGraph& main, const std::string& sourceId);
 bool reachesAnOutput (const NodeGraph& main, const std::string& sourceId);
 
+/** D41: makes sure the main graph has its ONE Soundboard input (a Channel node,
+    "channel" = "soundboard") and that every soundboard sound goes through it.
+    Older graphs are migrated: Soundboard nodes at the top level are merged
+    into it (their wires move over); Soundboard nodes inside subgraphs are
+    removed and the Soundboard input is wired to each output those subgraphs
+    reach. Returns true if `main` changed. */
+bool ensureSoundboardInput (NodeGraph& main);
+
 /** Channel / Output nodes of a channel at the top level. */
 std::vector<std::string> nodesOf (const NodeGraph& main, const std::string& channelId);
 /** Adds a node for a channel (sources on the left, outputs on the right). Returns its id. */

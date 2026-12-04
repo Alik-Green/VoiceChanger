@@ -110,6 +110,7 @@ AudioEngine::AudioEngine (juce::File graphFileToUse, juce::File settingsFileToUs
     else
     {
         NodeGraph main = graphFile.existsAsFile() && ! live.failSafe ? live.graph : maingraph::buildDefault ({});
+        const bool migrated = maingraph::ensureSoundboardInput (main);   // D41: every soundboard sound through the Soundboard input
         if (! graphFile.existsAsFile())
             pendingAppsOutput = true;   // fresh install: Master's output is picked once devices are known
         if (live.failSafe && graphFile.existsAsFile())
@@ -133,7 +134,9 @@ AudioEngine::AudioEngine (juce::File graphFileToUse, juce::File settingsFileToUs
             graph.setGraph (safe);
             pendingAppsOutput = true;
         }
-        lastSavedGraph = graph.snapshotGraph().toJson();
+        lastSavedGraph = {};
+        if (! migrated)
+            lastSavedGraph = graph.snapshotGraph().toJson();
     }
     graphChanged();
 }
@@ -345,7 +348,9 @@ void AudioEngine::processAll (const float* const* in, int numIn, float* const* o
             const auto& os = outputTable.slots[(size_t) k];
             if (! os.valid)
                 continue;
-            if (! os.written)
+            // D41: VoiceChanger off = nothing to the headphones / other outputs
+            // (the apps play through Windows); the virtual mic keeps working.
+            if (! os.written || (k > 0 && ! outputsLive.load (std::memory_order_relaxed)))
                 for (int c = 0; c < 2; ++c)
                     std::fill (oc.buf[c], oc.buf[c] + n, 0.0f);
             if (k == 0 && ! sbMix.silent && ! soundboardInGraphs.load (std::memory_order_relaxed))
@@ -899,13 +904,13 @@ void AudioEngine::graphChanged()
     // After any change to the main graph: bypass state for new nodes, the
     // soundboard fallback, the mic mute, which apps are recorded.
     applyBypassToEffects();
-    bool sb = false;
+    bool sb = false;   // no Soundboard input / node anywhere (tests, very old graphs): the main output still plays it
     for (const auto& n : graph.getFlatGraph().nodes)
-        sb = sb || n.type == "soundboard_source";
+        sb = sb || n.type == "soundboard_source" || (n.type == "input" && maingraph::sourceOf (n) == kSoundboardSourceId);
     soundboardInGraphs.store (sb, std::memory_order_relaxed);
     ++channelsChange;
     if (started)
-        updateTaps();   // an app channel that no longer reaches an output gives its apps back
+        updateTaps();
 }
 
 juce::String AudioEngine::applyLibraryVoice (const std::string& id)
@@ -1831,8 +1836,8 @@ std::vector<AudioEngine::ChannelInfo> AudioEngine::getChannels() const
             {
                 i.running = runApps && apps::isCaptureSupported();
                 i.status = ! apps::isCaptureSupported() ? juce::String ("Recording apps needs Windows 10 version 2004 or later.")
-                         : ! runApps ? juce::String ("Apps play normally: \"Run apps through VoiceChanger\" is off in Settings.")
-                         : i.routes.empty() ? juce::String ("Not connected to an output: these apps play normally through Windows.")
+                         : ! runApps ? juce::String ("VoiceChanger is off: apps play normally through Windows.")
+                         : i.routes.empty() ? juce::String ("Not connected to an output in the graph: these apps are silent while VoiceChanger is on.")
                                             : juce::String();
             }
             out.push_back (std::move (i));
@@ -2143,6 +2148,7 @@ void AudioEngine::loadChannels (bool& legacy)
     if (schema > 2)
         return;   // a newer version's file: defaults, and it isn't overwritten until something changes
     runApps = (bool) v.getProperty ("runApps", true);
+    outputsLive.store (runApps, std::memory_order_relaxed);
     if (auto* arr = v.getProperty ("channels", {}).getArray())
         for (const auto& item : *arr)
         {
@@ -2286,6 +2292,7 @@ void AudioEngine::migrateLegacy (const juce::var& v1, const NodeGraph& voice)
                     break;
                 }
     }
+    maingraph::ensureSoundboardInput (main);
     if (const auto error = graph.setGraph (main); ! error.empty())
     {
         graph.setGraph (maingraph::buildDefault ({}));
@@ -2408,6 +2415,7 @@ void AudioEngine::setRunApps (bool on)
     if (on == runApps)
         return;
     runApps = on;
+    outputsLive.store (on, std::memory_order_relaxed);
     ++appsChange;
     ++channelsChange;
     updateTaps();
@@ -2447,12 +2455,12 @@ void AudioEngine::releaseTap (AppTap& t)
 
 void AudioEngine::updateTaps()
 {
-    // Every app plays through its channel (Master unless moved), unless that
-    // channel reaches no output: then Windows keeps playing it.
+    // D41: while VoiceChanger is on, EVERY playing app is recorded and plays
+    // only through its channel (Master unless moved): a channel the graph
+    // doesn't send anywhere is silent. Off: no app is recorded (Windows plays
+    // them all normally).
     struct Want { juce::String exe; int source = -1; };
     std::vector<Want> want;
-    const auto& g = graph.getGraph();
-    std::map<std::string, bool> heard;
     auto channelOf = [this] (const juce::String& exe)
     {
         const auto* r = findRoute (exe);
@@ -2463,10 +2471,7 @@ void AudioEngine::updateTaps()
         if (std::any_of (want.begin(), want.end(), [&exe] (const Want& w) { return w.exe.equalsIgnoreCase (exe); }))
             return;
         const auto ch = channelOf (exe);
-        if (heard.count (ch) == 0)
-            heard[ch] = maingraph::reachesAnOutput (g, ch);
-        if (heard[ch])
-            want.push_back ({ exe, sourceSlotOf (ch) });
+        want.push_back ({ exe, sourceSlotOf (ch) });
     };
     if (runApps)
     {

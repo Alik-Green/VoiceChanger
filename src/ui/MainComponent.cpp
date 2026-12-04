@@ -57,6 +57,15 @@ MainComponent::MainComponent (AudioEngine& e)
         updateTrackContent();
     };
     monitorChip.onClick = [this] { toggleMonitor(); };
+    powerChip.setOnColourRole ((int) Role::success);
+    powerChip.setTitle ("VoiceChanger on / off");
+    powerChip.onClick = [this]
+    {
+        engine.setRunApps (powerChip.getToggleState());
+        syncPowerChip();
+    };
+    addAndMakeVisible (powerChip);
+    syncPowerChip();
     stopAllButton.setTooltip ("Stop every soundboard sound (Esc)");
     stopAllButton.onClick = [this] { engine.getSoundboard().stopAll(); };
     stopAllButton.setEnabled (false);
@@ -329,6 +338,15 @@ void MainComponent::changeListenerCallback (juce::ChangeBroadcaster*)
     repaint();
 }
 
+void MainComponent::syncPowerChip()
+{
+    const bool on = engine.isRunApps();
+    powerChip.setToggleState (on, juce::dontSendNotification);
+    powerChip.setButtonText (on ? "VoiceChanger ON" : "VoiceChanger OFF");
+    powerChip.setTooltip (on ? "ON: every app plays through VoiceChanger's main graph. Click to turn off (apps play normally through Windows)."
+                             : "OFF: apps play normally through Windows; nothing is sent to your headphones (the virtual mic keeps working). Click to turn on.");
+}
+
 void MainComponent::rebuildToolbar()
 {
     for (auto* c : toolbarItems)
@@ -492,6 +510,8 @@ void MainComponent::timerCallback()
 
     if (tickCount % 2 == 0)
     {
+        if (powerChip.getToggleState() != engine.isRunApps())
+            syncPowerChip();   // changed in the Mixer or the tray
         stopAllButton.setEnabled (engine.getSoundboard().isAnyPlaying());
         if (workspace == Workspace::soundboard)
             soundboardPanel->tick();
@@ -841,8 +861,11 @@ void MainComponent::resized()
     settingsButton.setBounds (top.removeFromRight (top.getHeight()));
     top.removeFromRight (m.space3);
     // Workspace switcher keeps at least its icons-only width; toolbar items that
-    // still don't fit are hidden until the window is wider.
+    // still don't fit are hidden until the window is wider. The VoiceChanger
+    // switch always stays.
     const int wsMin = workspaces.getMinimumWidth();
+    powerChip.setBounds (top.removeFromRight (powerChip.getIdealWidth()));
+    top.removeFromRight (m.space2);
     for (int i = toolbarItems.size(); --i >= 0;)
     {
         auto* c = toolbarItems[i];

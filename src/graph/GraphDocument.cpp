@@ -4,6 +4,7 @@
 
 #include "GraphFlatten.h"
 #include "PortLayout.h"
+#include "SharedBlock.h"
 #include "VoiceChain.h"
 
 #include <algorithm>
@@ -105,8 +106,9 @@ bool GraphDocument::removeNodes (const std::vector<std::string>& ids)
 {
     std::vector<std::string> present;
     for (const auto& id : ids)
-        if (doc.findNode (id) != nullptr)
-            present.push_back (id);
+        if (const auto* n = doc.findNode (id); n != nullptr)
+            if (! (n->type == "input" && maingraph::sourceOf (*n) == kSoundboardSourceId && ! inSubgraph()))   // D41: fixed input
+                present.push_back (id);
     if (present.empty())
         return false;
     record (present.size() == 1 ? "Delete " + displayName (doc, *doc.findNode (present[0]), registry)
@@ -428,8 +430,8 @@ std::string GraphDocument::collapseToSubgraph (const std::vector<std::string>& i
         port.type = "sub_in";
         port.x = minX - 200.0f;
         port.y = minY + 110.0f * (float) k;
-        if (kindOf (inSources[k]) == PortKind::event)
-            port.params["signal"] = 1.0f;
+        if (const auto kind = kindOf (inSources[k]); kind != PortKind::audio)
+            port.params["signal"] = kind == PortKind::control ? 2.0f : 1.0f;
         if (const auto* src = doc.findNode (inSources[k].node))
             port.props["name"] = displayName (doc, *src, registry);
         inIds.push_back (port.id);
@@ -441,8 +443,8 @@ std::string GraphDocument::collapseToSubgraph (const std::vector<std::string>& i
         port.type = "sub_out";
         port.x = maxX + 200.0f;
         port.y = minY + 110.0f * (float) k;
-        if (kindOf (outSources[k]) == PortKind::event)
-            port.params["signal"] = 1.0f;
+        if (const auto kind = kindOf (outSources[k]); kind != PortKind::audio)
+            port.params["signal"] = kind == PortKind::control ? 2.0f : 1.0f;
         outIds.push_back (port.id);
     }
 
@@ -866,13 +868,18 @@ std::string GraphDocument::displayName (const NodeGraph& g, const NodeSpec& n, c
         if (! custom.empty())
             name = custom;
         else if (n.type == "input")
-            name = channel == "in_1" ? std::string ("Microphone")
+            name = channel == kSoundboardSourceId ? std::string ("Soundboard")
+                 : channel == "in_1" ? std::string ("Microphone")
                  : channel == "master" ? std::string ("Master")
                  : channel.rfind ("app_", 0) == 0 ? "Apps " + channel.substr (4)
                                                   : "Input " + channel.substr (3);
         else
             name = channel == "out_1" ? std::string ("Output") : "Output " + channel.substr (4);
     }
+    // A Button with a label (templates: "Record", "Stop"): "Button: Record".
+    if (n.type == "trig_button")
+        if (auto it = n.props.find ("name"); it != n.props.end() && ! it->second.empty())
+            return name + ": " + it->second;
     int sameType = 0, index = 0;
     for (const auto& other : g.nodes)
         if (other.type == n.type

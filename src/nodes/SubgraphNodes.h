@@ -13,8 +13,8 @@ namespace vc {
     Inside a definition, each Subgraph Input node is one input of every
     instance (ordered top to bottom), each Subgraph Output node one output.
     At run time the instance is flattened away and these stay in as
-    pass-through nodes: audio is copied (in place, so free), trigger events
-    are forwarded. "Signal" picks Audio or Trigger; the "name" text property
+    pass-through nodes: audio and control values are copied (in place, so
+    free), trigger events are forwarded. "Signal" picks Audio, Trigger or Control; the "name" text property
     labels the instance's port.
 */
 class SubgraphPortNode final : public IAudioNode
@@ -40,7 +40,11 @@ public:
     enum Param { signal };
 
 private:
-    PortKind kind() const noexcept { return param (signal) >= 0.5f ? PortKind::event : PortKind::audio; }
+    PortKind kind() const noexcept
+    {
+        const float v = param (signal);
+        return v >= 1.5f ? PortKind::control : v >= 0.5f ? PortKind::event : PortKind::audio;
+    }
     const bool input;
     mutable std::mutex nameLock;   // message thread only (never the audio thread)
     std::string name;

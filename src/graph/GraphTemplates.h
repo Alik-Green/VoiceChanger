@@ -30,6 +30,8 @@ struct GraphTemplate
       reverb_send  Dry voice + 100 % wet reverb, blended
       clap_sound / keyword_sound / high_pitch_robot   trigger examples (D23)
       clean_voice  Hum remover, voice isolation, de-esser, compressor
+      left_ear / pitch_direction / circling / fly_by / looper / freeze_drone
+                   stereo, HRTF 3D and creative examples (D40)
 */
 const std::vector<GraphTemplate>& graphTemplates (const NodeRegistry& registry = builtinNodeRegistry());
 /** The Graph editor's "New > Clear" graph: just Microphone -> Output (ids

@@ -25,6 +25,9 @@ struct AudioView
     int numChannels = 0;
     int numSamples = 0;
     bool silent = false;
+    /** False for an input port with no wire (the plan clears it). Control
+        inputs use it to fall back to the node's own setting. */
+    bool connected = true;
 
     float* channel (int c) const noexcept { return channels[c]; }
 

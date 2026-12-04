@@ -49,8 +49,20 @@ subgraphs), the Mixer with Sources / Outputs and Heard-on buttons, every app in 
 first start, app channels that start empty.
 
 Still open:
-- [ ] Drag a Mixer source onto an output to route it (today: the Send-to checkboxes).
+- [ ] Drag a Mixer source onto an output to route it (today: wires in the Graph view; the Send-to
+  checkboxes were removed in `v0.8.0`, D41).
 - [ ] Per-route volume (a gain on a direct wire) without adding a Gain node.
+
+### The VoiceChanger switch, Soundboard input, 3D and 35 new nodes — [x] `v0.8.0` ([D40](DECISIONS.md), [D41](DECISIONS.md))
+
+Still open:
+- [ ] Auto-tune (pitch correction to a key / scale), formant shifter, convolution reverb with your
+  own impulse responses.
+- [ ] Personalised HRTFs (load a SOFA file) instead of the one MIT KEMAR head.
+- [ ] Direction Detector: front / back from head-tracking or more than two channels (7.1 game
+  audio as separate channels would make it exact).
+- [ ] Control wires into any effect parameter (today: only nodes with control inputs).
+- [ ] Knob typed value entry (double-click a knob to type a number).
 
 ### Apps as input channels — done (`v0.5.0`, D32)
 

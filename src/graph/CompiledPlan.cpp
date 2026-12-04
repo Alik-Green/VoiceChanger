@@ -48,8 +48,10 @@ std::unique_ptr<CompiledPlan> CompiledPlan::compile (const NodeGraph& graph, con
     std::vector<std::vector<std::vector<std::pair<int, int>>>> incoming (n); // [node][port] -> (srcNode, srcPort), audio
     std::vector<std::vector<std::vector<std::pair<int, int>>>> evIncoming (n); // same, trigger wires
     std::vector<std::vector<int>> lastReaderStep (n);                        // [node][outPort]
+    std::vector<std::vector<char>> controlPort (n);                          // [node][port] fed by a control wire
     for (size_t i = 0; i < n; ++i)
     {
+        controlPort[i].assign ((size_t) instance[i]->getNumInputPorts(), 0);
         incoming[i].resize ((size_t) instance[i]->getNumInputPorts());
         evIncoming[i].resize ((size_t) instance[i]->getNumInputPorts());
         lastReaderStep[i].assign ((size_t) instance[i]->getNumOutputPorts(), -1);
@@ -67,13 +69,16 @@ std::unique_ptr<CompiledPlan> CompiledPlan::compile (const NodeGraph& graph, con
         const auto kindFrom = instance[(size_t) a]->getOutputPortKind (c.from.port);
         const auto kindTo = instance[(size_t) b]->getInputPortKind (c.to.port);
         if (kindFrom != kindTo)
-            return fail ("a trigger wire can only join trigger ports (" + NodeGraph::formatPort (c.from, true) + ")");
+            return fail (std::string ("a ") + portKindName (kindFrom) + " wire can only join " + portKindName (kindFrom)
+                         + " ports (" + NodeGraph::formatPort (c.from, true) + ")");
         if (kindFrom == PortKind::event)
         {
             evIncoming[(size_t) b][(size_t) c.to.port].push_back ({ a, c.from.port });
             continue;
         }
         incoming[(size_t) b][(size_t) c.to.port].push_back ({ a, c.from.port });
+        if (kindFrom == PortKind::control)
+            controlPort[(size_t) b][(size_t) c.to.port] = 1;
         auto& lr = lastReaderStep[(size_t) a][(size_t) c.from.port];
         lr = std::max (lr, stepOfNode[(size_t) b]);
     }
@@ -84,9 +89,11 @@ std::unique_ptr<CompiledPlan> CompiledPlan::compile (const NodeGraph& graph, con
     for (int ni : *topo)
     {
         bool any = false;
-        for (auto& port : incoming[(size_t) ni])
-            for (auto& [sn, sp] : port)
+        for (size_t p = 0; p < incoming[(size_t) ni].size(); ++p)
+            for (auto& [sn, sp] : incoming[(size_t) ni][p])
             {
+                if (controlPort[(size_t) ni][p])
+                    continue;   // control values never align audio (D40)
                 any = true;
                 for (size_t r = 0; r < n; ++r)
                     roots[(size_t) ni][r] |= roots[(size_t) sn][r];
@@ -149,8 +156,9 @@ std::unique_ptr<CompiledPlan> CompiledPlan::compile (const NodeGraph& graph, con
         // get an alignment slot (delay line + own buffer).
         std::vector<std::pair<int, int>> allIncoming;   // (srcNode, srcPort) over every port
         for (int p = 0; p < numIn; ++p)
-            for (auto& src : incoming[(size_t) ni][(size_t) p])
-                allIncoming.push_back (src);
+            if (! controlPort[(size_t) ni][(size_t) p])
+                for (auto& src : incoming[(size_t) ni][(size_t) p])
+                    allIncoming.push_back (src);
         auto needsSlot = [&] (int srcNode, int srcPort)
         {
             int peers = 0;
@@ -193,8 +201,10 @@ std::unique_ptr<CompiledPlan> CompiledPlan::compile (const NodeGraph& graph, con
                 continue;
             }
             const auto& srcs = incoming[(size_t) ni][(size_t) p];
-            for (auto& [sn, sp] : srcs)
-                step.sourceSteps.push_back (stepOfNode[(size_t) sn]);
+            const bool control = controlPort[(size_t) ni][(size_t) p] != 0;
+            if (! control)
+                for (auto& [sn, sp] : srcs)
+                    step.sourceSteps.push_back (stepOfNode[(size_t) sn]);
 
             if (srcs.size() == 1)
             {
@@ -203,7 +213,7 @@ std::unique_ptr<CompiledPlan> CompiledPlan::compile (const NodeGraph& graph, con
                 step.inputBuffer[(size_t) p] = b;
                 if (lastReaderStep[(size_t) sn][(size_t) sp] == (int) s)
                     toFree.push_back (b);
-                if (needsSlot (sn, sp))
+                if (! control && needsSlot (sn, sp))
                 {
                     const int d = makeSlot (p, sn, sp, b);
                     slotSrcNode.push_back (sn);
@@ -227,7 +237,7 @@ std::unique_ptr<CompiledPlan> CompiledPlan::compile (const NodeGraph& graph, con
                         const int sb = outBuf[(size_t) sn][(size_t) sp];
                         if (lastReaderStep[(size_t) sn][(size_t) sp] == (int) s)
                             toFree.push_back (sb);
-                        if (needsSlot (sn, sp))
+                        if (! control && needsSlot (sn, sp))
                         {
                             const int d = makeSlot (p, sn, sp, sb);
                             slotSrcNode.push_back (sn);
@@ -268,7 +278,7 @@ std::unique_ptr<CompiledPlan> CompiledPlan::compile (const NodeGraph& graph, con
                 step.evOut[(size_t) q] = evOutOf[(size_t) ni][(size_t) q] = eventCount++;
                 continue;
             }
-            if (q == 0 && numIn > 0 && node->supportsInPlace() && node->getInputPortKind (0) == PortKind::audio)
+            if (q == 0 && numIn > 0 && node->supportsInPlace() && node->getInputPortKind (0) != PortKind::event)
             {
                 const int b0 = step.inputBuffer[0];
                 const bool freeable = std::find (toFree.begin(), toFree.end(), b0) != toFree.end();
@@ -289,7 +299,7 @@ std::unique_ptr<CompiledPlan> CompiledPlan::compile (const NodeGraph& graph, con
 
         // Outputs nobody reads are free again after this step.
         for (int q = 0; q < numOut; ++q)
-            if (lastReaderStep[(size_t) ni][(size_t) q] < 0 && node->getOutputPortKind (q) == PortKind::audio)
+            if (lastReaderStep[(size_t) ni][(size_t) q] < 0 && node->getOutputPortKind (q) != PortKind::event)
                 freeList.push_back (step.outputBuffer[(size_t) q]);
 
         outBuf[(size_t) ni] = step.outputBuffer;
@@ -394,6 +404,8 @@ void CompiledPlan::bindViews()
         s.outputs.clear();
         for (int b : s.inputBuffer)
             s.inputs.push_back (viewFor (b));
+        for (int p : s.clearInputs)
+            s.inputs[(size_t) p].connected = false;
         for (int b : s.outputBuffer)
             s.outputs.push_back (viewFor (b));
     }

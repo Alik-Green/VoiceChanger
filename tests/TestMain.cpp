@@ -13,12 +13,22 @@ int main (int argc, char** argv)
         return 0;
     }
 
+    // Arguments: test names to run (any number; none = all).
     const char* filter = argc > 1 ? argv[1] : nullptr;
+    auto wanted = [argc, argv] (const char* name)
+    {
+        if (argc <= 1)
+            return true;
+        for (int a = 1; a < argc; ++a)
+            if (std::strcmp (argv[a], name) == 0)
+                return true;
+        return false;
+    };
     int ran = 0;
 
     for (auto& t : tests)
     {
-        if (filter != nullptr && std::strcmp (filter, t.name) != 0)
+        if (! wanted (t.name))
             continue;
 
         const int before = vctest::failureCount();

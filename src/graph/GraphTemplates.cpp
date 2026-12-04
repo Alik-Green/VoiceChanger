@@ -21,11 +21,7 @@ NodeGraph build (const NodeRegistry& registry, int bodyColumns, Body body)
     const float mx = colW * (float) (bodyColumns + 1);
     g.addNode (chain::mixer, "mixer", mx, 0.0f);
     g.connect (last, 0, chain::mixer, 0);
-    if (registry.find ("soundboard_source") != nullptr)
-    {
-        g.addNode (chain::soundboard, "soundboard_source", mx - colW, rowH * 2.0f);
-        g.connect (chain::soundboard, 0, chain::mixer, 1);
-    }
+    (void) registry;   // D41: the soundboard is the main graph's Soundboard input
     g.addNode (chain::limiter, "limiter", mx + colW, 0.0f);
     g.addNode (chain::out, "output", mx + colW * 2.0f, 0.0f);
     g.connect (chain::mixer, 0, chain::limiter, 0);
@@ -155,6 +151,72 @@ std::vector<GraphTemplate> makeTemplates (const NodeRegistry& r)
                        g.connect ("de_esser_1", 0, "compressor_1", 0);
                        return std::string ("compressor_1");
                    }) });
+
+    // 0.8.0 (D40): stereo, 3D sound, control values, creative nodes.
+    t.push_back ({ "left_ear", "Only in the left ear", "Your voice comes out of the left side only (the Channels node; pick right, swap, mono...).",
+                   build (r, 1, [] (NodeGraph& g)
+                   {
+                       node (g, "channels_1", "channels", 1.0f, 0.0f, { { "mode", 0.0f } });
+                       g.connect (chain::mic, 0, "channels_1", 0);
+                       return std::string ("channels_1");
+                   }) });
+    t.push_back ({ "pitch_direction", "Pitch picks the direction", "Low notes come from your left, high notes from your right: Pitch follower -> Map range -> 3D panner (HRTF, best on headphones).",
+                   build (r, 3, [] (NodeGraph& g)
+                   {
+                       node (g, "ctl_pitch_1", "ctl_pitch", 1.0f, 1.0f, { { "idle", 200.0f } });
+                       node (g, "ctl_map_1", "ctl_map", 2.0f, 1.0f, { { "in_min", 90.0f }, { "in_max", 350.0f }, { "out_min", -90.0f }, { "out_max", 90.0f }, { "curve", 3.0f } });
+                       node (g, "panner_3d_1", "panner_3d", 3.0f, 0.0f, { { "glide", 120.0f } });
+                       g.connect (chain::mic, 0, "ctl_pitch_1", 0);
+                       g.connect ("ctl_pitch_1", 0, "ctl_map_1", 0);
+                       g.connect ("ctl_map_1", 0, "panner_3d_1", 1);
+                       g.connect (chain::mic, 0, "panner_3d_1", 0);
+                       return std::string ("panner_3d_1");
+                   }) });
+    t.push_back ({ "circling", "Circling around your head", "Your voice flies around you once every 5 seconds: an LFO turns the 3D panner. Best on headphones.",
+                   build (r, 2, [] (NodeGraph& g)
+                   {
+                       node (g, "ctl_lfo_1", "ctl_lfo", 1.0f, 1.0f, { { "shape", 2.0f }, { "rate", 0.2f }, { "from", -180.0f }, { "to", 180.0f } });
+                       node (g, "panner_3d_1", "panner_3d", 2.0f, 0.0f, { { "glide", 0.0f } });
+                       g.connect ("ctl_lfo_1", 0, "panner_3d_1", 1);
+                       g.connect (chain::mic, 0, "panner_3d_1", 0);
+                       return std::string ("panner_3d_1");
+                   }) });
+    t.push_back ({ "fly_by", "Siren fly-by", "Your voice passes by left to right with a Doppler pitch bend, every 4 seconds.",
+                   build (r, 4, [] (NodeGraph& g)
+                   {
+                       node (g, "ctl_lfo_1", "ctl_lfo", 1.0f, 1.2f, { { "shape", 0.0f }, { "rate", 0.25f }, { "from", -90.0f }, { "to", 90.0f } });
+                       node (g, "ctl_math_1", "ctl_math", 2.0f, 1.2f, { { "op", 7.0f } });   // |direction| = distance-ish
+                       node (g, "doppler_1", "doppler", 3.0f, 0.0f, { { "max", 100.0f } });
+                       node (g, "panner_3d_1", "panner_3d", 4.0f, 0.0f, { { "glide", 0.0f } });
+                       g.connect ("ctl_lfo_1", 0, "ctl_math_1", 0);
+                       g.connect ("ctl_math_1", 0, "doppler_1", 1);
+                       g.connect ("ctl_lfo_1", 0, "panner_3d_1", 1);
+                       g.connect (chain::mic, 0, "doppler_1", 0);
+                       g.connect ("doppler_1", 0, "panner_3d_1", 0);
+                       return std::string ("panner_3d_1");
+                   }) });
+    t.push_back ({ "looper", "Loop yourself", "Press Record to start a loop, press it again and it repeats under your voice. Press Stop to end it.",
+                   build (r, 2, [] (NodeGraph& g)
+                   {
+                       node (g, "trig_button_1", "trig_button", 0.0f, 1.2f).props["name"] = "Record";
+                       node (g, "trig_button_2", "trig_button", 0.0f, 2.2f).props["name"] = "Stop";
+                       node (g, "looper_1", "looper", 2.0f, 0.0f, { { "mode", 1.0f } });
+                       g.connect (chain::mic, 0, "looper_1", 0);
+                       g.connect ("trig_button_1", 0, "looper_1", 1);
+                       g.connect ("trig_button_2", 0, "looper_1", 2);
+                       return std::string ("looper_1");
+                   }) });
+    t.push_back ({ "freeze_drone", "Freeze a note", "Press the button and the sound of that moment hangs on as a drone while you keep talking over it. Press again to let go.",
+                   build (r, 2, [] (NodeGraph& g)
+                   {
+                       node (g, "trig_button_1", "trig_button", 0.0f, 1.2f).props["name"] = "Freeze";
+                       node (g, "trig_toggle_1", "trig_toggle", 1.0f, 1.2f);
+                       node (g, "freeze_1", "freeze", 2.0f, 0.0f, { { "mix", 50.0f } });
+                       g.connect (chain::mic, 0, "freeze_1", 0);
+                       g.connect ("trig_button_1", 0, "trig_toggle_1", 0);
+                       g.connect ("trig_toggle_1", 0, "freeze_1", 1);
+                       return std::string ("freeze_1");
+                   }) });
     return t;
 }
 
@@ -203,6 +265,28 @@ std::vector<SubgraphTemplate> makeSubgraphTemplates()
                           { { "trig_level_1", 1 }, { "trig_logic_1", 0 } }, { { "trig_pitch_1", 1 }, { "trig_logic_1", 1 } },
                           { { "trig_logic_1", 0 }, { "sub_out_1", 0 } } };
         t.push_back ({ "scream", "Scream detector", "Fires when you are loud AND high-pitched (Level + Pitch + AND).", d });
+    }
+    // 0.8.0: put these between an app channel (a game, music) and an output.
+    t.push_back ({ "footsteps", "Game footsteps enhancer", "Clearer directions and punchier steps: Direction enhancer, transient shaper, multiband compressor. Put it on a game's channel.",
+                   chainDef ("footsteps", "Footsteps enhancer", { { "direction_enhance", { { "amount", 220.0f }, { "keep_bass", 1.0f } } },
+                                                                  { "transient", { { "attack", 40.0f } } },
+                                                                  { "multiband", { { "threshold", -30.0f }, { "ratio", 3.0f } } } }) });
+    t.push_back ({ "left_only", "Left ear only", "Whatever goes in comes out of the left side only.",
+                   chainDef ("left_only", "Left ear only", { { "channels", { { "mode", 0.0f } } } }) });
+    t.push_back ({ "headphone_room", "Speakers on headphones", "Crossfeed and a little 3D: music sounds less \"inside your head\" on headphones.",
+                   chainDef ("headphone_room", "Speakers on headphones", { { "crossfeed", {} } }) });
+    {
+        // Where is that sound? Direction in, readout + a control value out.
+        SubgraphDef d;
+        d.id = "where";
+        d.name = "Where is it?";
+        d.nodes.push_back ({ "sub_in_1", "sub_in", {}, { { "name", "Sound" } }, 0.0f, 0.0f });
+        d.nodes.push_back ({ "direction_detect_1", "direction_detect", {}, {}, colW, 0.0f });
+        d.nodes.push_back ({ "sub_out_1", "sub_out", {}, { { "name", "Sound" } }, colW * 2.0f, -rowH * 0.6f });
+        d.nodes.push_back ({ "sub_out_2", "sub_out", { { "signal", 2.0f } }, { { "name", "Direction" } }, colW * 2.0f, rowH * 0.6f });
+        d.connections = { { { "sub_in_1", 0 }, { "direction_detect_1", 0 } }, { { "direction_detect_1", 0 }, { "sub_out_1", 0 } },
+                          { { "direction_detect_1", 1 }, { "sub_out_2", 0 } } };
+        t.push_back ({ "where", "Where is it? (direction)", "Detects which direction a game sound comes from and outputs it as a control value (-90 left .. 90 right).", d });
     }
     return t;
 }

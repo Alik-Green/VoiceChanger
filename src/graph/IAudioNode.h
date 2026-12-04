@@ -13,8 +13,17 @@ namespace vc {
 
 enum class ParamKind { continuous, toggle, choice };
 
-/** What a port carries: audio (kGraphChannels channels) or trigger events. */
-enum class PortKind { audio, event };
+/** What a port carries: audio (kGraphChannels channels), trigger events, or a
+    control value (D40): a number per sample (degrees, Hz, 0..1...) carried in
+    an audio-sized buffer, both channels equal. Control wires drive settings
+    (pitch -> direction, LFO -> pan) and never count for latency. */
+enum class PortKind { audio, event, control };
+
+/** Short user-facing name of a port kind ("audio", "trigger", "control"). */
+inline const char* portKindName (PortKind k) noexcept
+{
+    return k == PortKind::event ? "trigger" : k == PortKind::control ? "control" : "audio";
+}
 
 /** Describes one node parameter. UIs are generated from these, so adding a
     node or effect type needs no UI code. */

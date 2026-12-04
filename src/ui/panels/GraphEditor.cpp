@@ -5,6 +5,7 @@
 #include "EffectInspector.h"
 #include "graph/GraphTemplates.h"
 #include "graph/PortLayout.h"
+#include "graph/SharedBlock.h"
 #include "nodes/KeywordTrigger.h"
 #include "nodes/SoundMatch.h"
 #include "nodes/TriggerNodes.h"
@@ -64,6 +65,14 @@ bool clipboardHasNodes()
 {
     const auto text = juce::SystemClipboard::getTextFromClipboard().trimStart();
     return text.startsWith ("{") && text.contains ("\"nodes\"");
+}
+
+/** Channel nodes: the Mixer's icons (microphone, Master / apps, soundboard). */
+Icon channelIcon (const std::string& source)
+{
+    if (source == kSoundboardSourceId) return Icon::grid;
+    if (source == "master" || source.rfind ("app_", 0) == 0) return Icon::layers;
+    return Icon::mic;
 }
 
 /** Name shown on a node: a subgraph instance shows its definition's name. */
@@ -147,8 +156,8 @@ private:
 /** Add-menu category order: voice effects first, plumbing last. */
 int categoryRank (const juce::String& c)
 {
-    static const juce::StringArray order { "Pitch", "Character", "Space", "Modulation", "Dynamics", "Cleanup",
-                                           "EQ", "Trigger", "Action", "Utility", "Mix", "Source", "IO", "Subgraph", "Effect" };
+    static const juce::StringArray order { "Pitch", "Character", "Space", "Spatial", "Stereo", "Modulation", "Dynamics", "Cleanup",
+                                           "EQ", "Control", "Trigger", "Action", "Utility", "Mix", "Source", "IO", "Subgraph", "Effect" };
     const int i = order.indexOf (c);
     return i < 0 ? order.size() : i;
 }
@@ -159,6 +168,8 @@ juce::String categoryLabel (const juce::String& c)
     if (c == "Trigger") return "Triggers (when...)";
     if (c == "Action") return "Actions (then...)";
     if (c == "Subgraph") return "Subgraphs";
+    if (c == "Spatial") return "3D / Spatial";
+    if (c == "Control") return "Control (values)";
     if (c == "Effect") return "Neural (coming soon)";
     return c;
 }
@@ -342,6 +353,7 @@ public:
         // Wires. Trigger (event) wires are dashed in the trigger hue and light
         // up while their source is on.
         const auto triggerHue = t.nodeHue ("Trigger");
+        const auto controlHue = t.nodeHue ("Control");
         for (const auto& c : graph.connections)
         {
             const auto* a = graph.findNode (c.from.node);
@@ -351,7 +363,8 @@ public:
             const auto p0 = portPos (*a, true, c.from.port), p1 = portPos (*b, false, c.to.port);
             const auto path = wirePath (p0, p1);
             const bool sel = selectedWire && *selectedWire == c;
-            const bool event = portKind (layoutOf (graph, *a), true, c.from.port) == PortKind::event;
+            const auto wireKind = portKind (layoutOf (graph, *a), true, c.from.port);
+            const bool event = wireKind == PortKind::event;
             const float width = (sel ? 2.6f : m.graphWireWidth) * juce::jmax (0.75f, zoom);
             if (event)
             {
@@ -362,6 +375,12 @@ public:
                 const float dashes[] = { 6.0f * juce::jmax (0.75f, zoom), 4.0f * juce::jmax (0.75f, zoom) };
                 juce::PathStrokeType (lit ? width * 1.5f : width).createDashedStroke (dashed, path, dashes, 2);
                 g.fillPath (dashed);
+            }
+            else if (wireKind == PortKind::control)
+            {
+                // Control wires (D40): solid, in the control hue, dotted ends.
+                g.setColour (sel ? col (Role::accent) : controlHue.withAlpha (0.85f));
+                g.strokePath (path, juce::PathStrokeType (width * 0.85f));
             }
             else
             {
@@ -678,7 +697,7 @@ public:
             const float icon = juce::jmax (9.0f, m.iconSmall * zoom);
             if (box.getWidth() >= 70.0f)
             {
-                drawIcon (g, iconForNodeType (n.type), top.removeFromLeft (icon + 2.0f).withSizeKeepingCentre (icon, icon),
+                drawIcon (g, n.type == "input" ? channelIcon (maingraph::sourceOf (n)) : iconForNodeType (n.type), top.removeFromLeft (icon + 2.0f).withSizeKeepingCentre (icon, icon),
                           off ? col (Role::textDisabled) : hue);
                 top.removeFromLeft (juce::jmax (2.0f, (float) m.space1 * zoom));
             }
@@ -701,7 +720,7 @@ public:
                         info << ", " << msText (rt.latency, sampleRate);
                 }
                 else if (n.type == "sub_in" || n.type == "sub_out")
-                    info = portKind (layout, n.type == "sub_in", 0) == PortKind::event ? "trigger port" : "audio port";
+                    info = juce::String (portKindName (portKind (layout, n.type == "sub_in", 0))) + " port";
                 else if (! rt.running)
                     info = "not running";
                 else if (n.bypassed)
@@ -756,12 +775,18 @@ public:
         // Ports: audio = circles, trigger = diamonds in the trigger hue.
         const float pr = m.graphPortRadius * juce::jmax (0.75f, zoom);
         const auto triggerHue = t.nodeHue ("Trigger");
-        auto portDot = [&] (juce::Point<float> p, bool connected, bool highlight, bool event)
+        const auto controlHue = t.nodeHue ("Control");
+        auto portDot = [&] (juce::Point<float> p, bool connected, bool highlight, PortKind kind)
         {
+            const bool event = kind == PortKind::event;
             const auto rect = juce::Rectangle<float> (pr * 2.0f, pr * 2.0f).withCentre (p);
-            const auto edge = highlight ? col (Role::accent) : event ? triggerHue : col (Role::textSecondary);
+            const auto edge = highlight ? col (Role::accent) : event ? triggerHue : kind == PortKind::control ? controlHue : col (Role::textSecondary);
             juce::Path shape;
-            if (event)
+            if (kind == PortKind::control)
+            {
+                shape.addRectangle (rect.reduced (pr * 0.1f));   // control: a square
+            }
+            else if (event)
             {
                 const float d = pr * 1.25f;
                 shape.addQuadrilateral (p.x, p.y - d, p.x + d, p.y, p.x, p.y + d, p.x - d, p.y);
@@ -780,14 +805,14 @@ public:
             const bool connected = std::any_of (doc().connections.begin(), doc().connections.end(),
                                                 [&] (const Connection& c) { return c.to.node == n.id && c.to.port == i; });
             const bool hl = hoverPort && hoverPort->node == n.id && ! hoverPort->output && hoverPort->port == i;
-            portDot (portPos (n, false, i), connected, hl, portKind (layout, false, i) == PortKind::event);
+            portDot (portPos (n, false, i), connected, hl, portKind (layout, false, i));
         }
         for (int i = 0; i < portCount (layout, true); ++i)
         {
             const bool connected = std::any_of (doc().connections.begin(), doc().connections.end(),
                                                 [&] (const Connection& c) { return c.from.node == n.id && c.from.port == i; });
             const bool hl = hoverPort && hoverPort->node == n.id && hoverPort->output && hoverPort->port == i;
-            portDot (portPos (n, true, i), connected, hl, portKind (layout, true, i) == PortKind::event);
+            portDot (portPos (n, true, i), connected, hl, portKind (layout, true, i));
         }
     }
 
@@ -1587,6 +1612,10 @@ public:
             juce::String name = hp->port < (int) v.size() ? juce::String (v[(size_t) hp->port].name) : juce::String();
             if (name.isEmpty() && ! hp->output)
                 name = GraphDocument::inputPortName (n->type, hp->port);
+            if (portKind (l, hp->output, hp->port) == PortKind::control)
+                return (hp->output ? "Control output" : "Control input") + (name.isNotEmpty() ? " (" + name + ")" : juce::String())
+                       + (hp->output ? ": a changing value (a number, not sound). Wire it into a square control input, e.g. a 3D Panner's Azimuth."
+                                     : ": wire a control output here (LFO, Pitch Follower, Map Range...). Unwired, the node's own setting is used.");
             if (event)
                 return (hp->output ? "Trigger output" : "Trigger input") + (name.isNotEmpty() && name != "Trigger" ? " (" + name + ")" : juce::String())
                        + (hp->output ? ": fires when this node detects its event. Connect it to an action (Play Sound...) or trigger logic."
@@ -1953,7 +1982,8 @@ void GraphEditor::updateInspector()
         else
             help = "Click a node to see its settings. Drag from an output (right) to an input (left) to connect. "
                    "An input takes one wire (a new one replaces it); mix signals with Add or Blend, or hear the difference between two with Subtract. Dashed wires carry triggers "
-                   "(\"when this happens\") to actions (\"do that\").\n\n"
+                   "(\"when this happens\") to actions (\"do that\"). Square ports carry control values (a number such as a direction or a pitch): "
+                   "e.g. Pitch Follower -> Map Range -> 3D Panner's Azimuth.\n\n"
                    "Right-click empty space, Add node or Ctrl+F (search) to add a node. Shift+drag selects several; Ctrl+C / Ctrl+V copy and paste, "
                    "Ctrl+G makes a subgraph. Drag empty space to move around, mouse wheel to zoom, F to fit.\n\n"
                    "Your own subgraphs: Graph > Subgraph > New empty subgraph (or Ctrl+G on selected nodes). "
@@ -2049,7 +2079,7 @@ void GraphEditor::buildNodeExtras (const NodeSpec* spec, const std::shared_ptr<I
         { "trig_match", "sound", "Reference sound file", "a short WAV / MP3 / FLAC, or record one below", "Choose file..." },
         { "act_sound", "pad", "Soundboard pad", "name of a pad", "Pick pad..." },
         { "act_notify", "message", "Message", "shown as a notification", nullptr },
-        { "input", "channel", "Channel", "in_1 = the microphone, master = every app", "Pick channel..." },
+        { "input", "channel", "Channel", "in_1 = the microphone, master = every app, soundboard", "Pick channel..." },
         { "output", "output", "Output", "out_1 = the main output (virtual mic)", "Pick output..." },
         { "sub_in", "name", "Port name", "e.g. Voice, Sidechain, Trigger", nullptr },
         { "sub_out", "name", "Port name", "e.g. Wet, Trigger", nullptr },
@@ -2100,6 +2130,11 @@ void GraphEditor::buildNodeExtras (const NodeSpec* spec, const std::shared_ptr<I
                                                                                          : juce::String ("input device");
                             menu.addItem ((int) ids.size(), c.name + "  (" + kind + ")", true, current == c.id);
                         }
+                    if (! output)
+                    {
+                        ids.push_back (kSoundboardSourceId);   // D41
+                        menu.addItem ((int) ids.size(), "Soundboard  (every soundboard sound)", true, current == kSoundboardSourceId);
+                    }
                     menu.addSeparator();
                     menu.addItem (-1, "Add channels in the Mixer (Add channel)", false, false);
                     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (pickRaw),

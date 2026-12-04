@@ -60,6 +60,9 @@ for title, note, path in SECTIONS:
     text = path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n").strip()
     out.append(text + "\n\n")
 
+# Appended by hand when the file is regenerated (not from build/_deps): the
+# Lucide icon licence and the MIT KEMAR HRTF credit (see the current file).
+
 if agpl:
     out.append("-" * 78 + "\nGNU AFFERO GENERAL PUBLIC LICENSE, Version 3\n" + "-" * 78 + "\n")
     out.append(agpl.read_text(encoding="utf-8").replace("\r\n", "\n").strip() + "\n")

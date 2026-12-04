@@ -16,6 +16,7 @@ add_executable(vc_tests
   test_triggers.cpp
   test_main_graph.cpp
   test_app_boost.cpp
+  test_spatial.cpp
 )
 target_link_libraries(vc_tests PRIVATE VoiceChanger::vc_core)
 target_include_directories(vc_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -31,6 +32,19 @@ endif()
 # Register each test case separately with CTest. The list is kept here (rather
 # than discovered at build time) so `ctest -N` works right after configure.
 set(VC_TEST_CASES
+  control_math_and_map_range
+  unwired_control_inputs_fall_back_and_reject_nan
+  only_left_ear_and_pan_put_sound_on_one_side
+  hrtf_set_is_left_right_symmetric_and_has_cues
+  panner_3d_puts_the_sound_where_asked
+  direction_detector_finds_a_binaural_source
+  direction_enhancer_at_100_percent_is_transparent
+  crossover_bands_add_back_up_to_the_input
+  looper_records_then_plays_the_loop_back
+  reverse_plays_slices_backwards_with_the_stated_delay
+  new_nodes_survive_fuzz_and_stay_finite
+  soundboard_input_is_ensured_once_and_old_soundboard_nodes_migrate
+  soundboard_input_node_plays_the_shared_soundboard_mix
   hotkeys_text_round_trips_and_parses_loosely
   hotkeys_rules_find_conflicts_and_mistakes
   hotkeys_latch_and_talk_gate

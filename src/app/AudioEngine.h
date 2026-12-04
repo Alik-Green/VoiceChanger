@@ -291,6 +291,11 @@ public:
     bool assignApp (const juce::String& exe, const std::string& channelId);
     /** Settings > General "Run apps through VoiceChanger" (default on). Off:
         apps play normally through Windows and app channels are silent. */
+    /** D41: THE VoiceChanger switch (Mixer top bar, toolbar, tray). On: every
+        app is recorded and heard only through the main graph (a channel wired
+        to no output is silent). Off: apps play normally through Windows and
+        nothing is sent to the headphones / other outputs; the main output
+        (virtual mic) keeps working. Saved in channels.json ("runApps"). */
     void setRunApps (bool on);
     bool isRunApps() const noexcept { return runApps; }
     /** False when Windows can't record single apps (before Windows 10 2004). */
@@ -504,6 +509,7 @@ private:
     std::vector<apps::AudioApp> playingApps;
     std::map<juce::String, juce::String> appNames;   // exe (lower case) -> the program's own name, as last seen
     bool runApps = true;
+    std::atomic<bool> outputsLive { true };        // audio thread copy of runApps
     bool pendingAppsOutput = false;               // Master has no output yet: pick one when devices are known
     double lastAppScan = -100.0;
     std::uint64_t appsChange = 0;
